@@ -1,0 +1,1000 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Film,
+  Music2,
+  Pause,
+  Play,
+  Radio,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Upload,
+  Video,
+} from 'lucide-react';
+import { CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
+import { getFilterClassName, NATURAL_BRIGHT_CLASS, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
+import { SoundTrack, User, VideoCategory, VideoFilterId, VideoQualityPreset } from '../types';
+
+interface CreateViewProps {
+  currentUser: User;
+  initialMode?: 'video' | 'live';
+  onPostVideo: (payload: {
+    title: string;
+    caption: string;
+    hashtags: string[];
+    category: VideoCategory;
+    mediaUrl: string;
+    isVideoFile: boolean;
+    soundId?: string;
+    soundName?: string;
+    filterId?: VideoFilterId;
+    qualityLabel?: string;
+  }) => void;
+  onStartLive: (title: string, category: VideoCategory) => void;
+}
+
+const QUALITY_CONFIGS: Record<
+  VideoQualityPreset,
+  {
+    label: string;
+    badge: string;
+    width: number;
+    height: number;
+    frameRate: number;
+    videoBitsPerSecond: number;
+    audioBitsPerSecond: number;
+  }
+> = {
+  '720p': {
+    label: '720p HD',
+    badge: '720p HD',
+    width: 1280,
+    height: 720,
+    frameRate: 30,
+    videoBitsPerSecond: 5_000_000,
+    audioBitsPerSecond: 128_000,
+  },
+  '1080p': {
+    label: '1080p Full HD',
+    badge: '1080p HD',
+    width: 1920,
+    height: 1080,
+    frameRate: 60,
+    videoBitsPerSecond: 10_000_000,
+    audioBitsPerSecond: 192_000,
+  },
+  '4k': {
+    label: '4K Ultra HD',
+    badge: '4K UHD',
+    width: 3840,
+    height: 2160,
+    frameRate: 60,
+    videoBitsPerSecond: 16_000_000,
+    audioBitsPerSecond: 256_000,
+  },
+};
+
+function getResolutionLabelFromDims(width?: number, height?: number): string {
+  const maxDim = Math.max(width || 0, height || 0);
+  const minDim = Math.min(width || 0, height || 0);
+  if (maxDim >= 3800 || minDim >= 2100) return '4K UHD';
+  if (maxDim >= 1900 || minDim >= 1060) return '1080p HD';
+  if (maxDim >= 1260 || minDim >= 700) return '720p HD';
+  return 'HD';
+}
+
+const STUDIO_SAMPLE_CLIPS: { label: string; url: string; category: VideoCategory }[] = [
+  {
+    label: 'Dance Studio Reel',
+    url: '/src/assets/images/creator_dance_stage_1796742345627.jpg',
+    category: 'Dance',
+  },
+  {
+    label: 'Vocal Booth Session',
+    url: '/src/assets/images/creator_music_studio_1796742346053.jpg',
+    category: 'Music',
+  },
+  {
+    label: 'Beauty Ring-Light Clip',
+    url: '/src/assets/images/creator_beauty_glam_1796742346912.jpg',
+    category: 'Beauty',
+  },
+];
+
+export const CreateView: React.FC<CreateViewProps> = ({
+  currentUser,
+  initialMode = 'video',
+  onPostVideo,
+  onStartLive,
+}) => {
+  const [mode, setMode] = useState<'video' | 'live'>(initialMode);
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
+
+  // Video Source: camera record vs upload vs preset
+  const [sourceTab, setSourceTab] = useState<'upload' | 'camera'>('upload');
+  const [uploadedUrl, setUploadedUrl] = useState<string>('');
+  const [isVideoFile, setIsVideoFile] = useState(false);
+  const [sampleUrl, setSampleUrl] = useState(STUDIO_SAMPLE_CLIPS[0].url);
+  const [caption, setCaption] = useState('');
+  const [hashtagsRaw, setHashtagsRaw] = useState('#KampalaCreators #SparkLive');
+  const [category, setCategory] = useState<VideoCategory>('Dance');
+  const [selectedFilter, setSelectedFilter] = useState<VideoFilterId>('none');
+  const [selectedSound, setSelectedSound] = useState<SoundTrack>(TRENDING_SOUNDS[0]);
+  const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
+  const [videoError, setVideoError] = useState<string | null>(null);
+
+  // Camera Recorder state
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [videoQuality, setVideoQuality] = useState<VideoQualityPreset>('1080p');
+  const [detectedQuality, setDetectedQuality] = useState<string>('1080p HD');
+  const [recordCameraReady, setRecordCameraReady] = useState(false);
+  const [recordCameraError, setRecordCameraError] = useState<string | null>(null);
+  const [cameraRetryTick, setCameraRetryTick] = useState(0);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const recordVideoRef = useRef<HTMLVideoElement | null>(null);
+  const recordStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+
+  // Go Live setup state
+  const [liveTitle, setLiveTitle] = useState(`${currentUser.name}'s Live Hangout`);
+  const [liveCategory, setLiveCategory] = useState<VideoCategory>('Music');
+  const [cameraReady, setCameraReady] = useState(false);
+
+  const liveVideoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  // Cleanup audio on unmount
+  useEffect(() => {
+    return () => {
+      soundEngine.stop();
+    };
+  }, []);
+
+  // Go Live Camera preview
+  useEffect(() => {
+    if (mode !== 'live') {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      if (liveVideoRef.current) {
+        liveVideoRef.current.srcObject = null;
+      }
+      setCameraReady(false);
+      return;
+    }
+
+    let cancelled = false;
+    if (navigator.mediaDevices?.getUserMedia) {
+      navigator.mediaDevices
+        .getUserMedia({
+          video: {
+            facingMode: 'user',
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            frameRate: { ideal: 60, min: 24 },
+          },
+          audio: false,
+        })
+        .catch(() =>
+          navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false,
+          })
+        )
+        .catch(() => navigator.mediaDevices.getUserMedia({ video: true, audio: false }))
+        .then((stream) => {
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          streamRef.current = stream;
+          if (liveVideoRef.current) {
+            liveVideoRef.current.srcObject = stream;
+            liveVideoRef.current.muted = true;
+            liveVideoRef.current.play().catch(() => {});
+          }
+          setCameraReady(true);
+        })
+        .catch(() => {
+          setCameraReady(false);
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+  }, [mode]);
+
+  // Video Camera Recording stream (Full HD / 4K studio constraints)
+  useEffect(() => {
+    if (mode !== 'video' || sourceTab !== 'camera') {
+      recordStreamRef.current?.getTracks().forEach((t) => t.stop());
+      recordStreamRef.current = null;
+      if (recordVideoRef.current) {
+        recordVideoRef.current.srcObject = null;
+      }
+      setRecordCameraReady(false);
+      setRecordCameraError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setRecordCameraReady(false);
+    setRecordCameraError(null);
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setRecordCameraError('Camera API is unavailable in this browser.');
+      return;
+    }
+
+    const q = QUALITY_CONFIGS[videoQuality];
+    const hdVideoConstraints: MediaTrackConstraints = {
+      facingMode: { ideal: facingMode },
+      width: { ideal: q.width },
+      height: { ideal: q.height },
+    };
+    const studioAudioConstraints: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+
+    navigator.mediaDevices
+      .getUserMedia({ video: hdVideoConstraints, audio: studioAudioConstraints })
+      .catch(() =>
+        navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: true,
+        })
+      )
+      .catch(() =>
+        navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facingMode } }, audio: false })
+      )
+      .catch(() =>
+        navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+      )
+      .then((stream) => {
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        recordStreamRef.current = stream;
+        const videoTrack = stream.getVideoTracks()[0];
+        const settings = videoTrack?.getSettings();
+        setDetectedQuality(
+          settings?.width || settings?.height
+            ? getResolutionLabelFromDims(settings.width, settings.height)
+            : q.badge
+        );
+        if (recordVideoRef.current) {
+          recordVideoRef.current.srcObject = stream;
+          recordVideoRef.current.defaultMuted = true;
+          recordVideoRef.current.muted = true;
+          recordVideoRef.current.playsInline = true;
+          recordVideoRef.current.play().catch(() => {});
+        }
+        setRecordCameraReady(true);
+        setRecordCameraError(null);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRecordCameraReady(false);
+          setRecordCameraError(
+            'Camera permission was blocked or no camera was detected. Allow camera access and tap Retry.'
+          );
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+        recordTimerRef.current = null;
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      recordStreamRef.current?.getTracks().forEach((t) => t.stop());
+      recordStreamRef.current = null;
+    };
+  }, [mode, sourceTab, facingMode, videoQuality, cameraRetryTick]);
+
+  // Ensure srcObject stays attached if element re-renders while stream is active
+  useEffect(() => {
+    if (recordCameraReady && recordVideoRef.current && recordStreamRef.current) {
+      if (recordVideoRef.current.srcObject !== recordStreamRef.current) {
+        recordVideoRef.current.srcObject = recordStreamRef.current;
+      }
+      recordVideoRef.current.muted = true;
+      recordVideoRef.current.play().catch(() => {});
+    }
+  }, [recordCameraReady, sourceTab, mode]);
+
+  useEffect(() => {
+    if (cameraReady && liveVideoRef.current && streamRef.current) {
+      if (liveVideoRef.current.srcObject !== streamRef.current) {
+        liveVideoRef.current.srcObject = streamRef.current;
+      }
+      liveVideoRef.current.muted = true;
+      liveVideoRef.current.play().catch(() => {});
+    }
+  }, [cameraReady, mode]);
+
+  const startRecording = () => {
+    if (!recordStreamRef.current) {
+      setVideoError('Camera access is required to record. Or switch to Upload / Presets.');
+      return;
+    }
+    setVideoError(null);
+    recordedChunksRef.current = [];
+    setRecordSeconds(0);
+
+    try {
+      const q = QUALITY_CONFIGS[videoQuality];
+      const preferredTypes = [
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=h264,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+        'video/mp4',
+      ];
+      const supportedMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t))
+          : undefined;
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(recordStreamRef.current, {
+          ...(supportedMime ? { mimeType: supportedMime } : {}),
+          videoBitsPerSecond: q.videoBitsPerSecond,
+          audioBitsPerSecond: q.audioBitsPerSecond,
+        });
+      } catch {
+        recorder = supportedMime
+          ? new MediaRecorder(recordStreamRef.current, { mimeType: supportedMime })
+          : new MediaRecorder(recordStreamRef.current);
+      }
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          recordedChunksRef.current.push(e.data);
+        }
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunksRef.current, {
+          type: supportedMime || 'video/webm',
+        });
+        const url = URL.createObjectURL(blob);
+        setUploadedUrl(url);
+        setIsVideoFile(true);
+        setSourceTab('upload');
+        setIsRecording(false);
+        if (recordTimerRef.current !== null) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setIsRecording(true);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setVideoError('Camera recording is not supported in this browser. Try uploading a video file.');
+    }
+  };
+
+  const stopRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  };
+
+  const handleToggleSoundPreview = (track: SoundTrack) => {
+    if (playingSoundId === track.id) {
+      soundEngine.stop();
+      setPlayingSoundId(null);
+    } else {
+      soundEngine.playLoop(track);
+      setPlayingSoundId(track.id);
+      setSelectedSound(track);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const detectedVideo =
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
+    setUploadedUrl(url);
+    setIsVideoFile(detectedVideo);
+    setSourceTab('upload');
+    setVideoError(null);
+  };
+
+  const handlePost = (e: React.FormEvent) => {
+    e.preventDefault();
+    setVideoError(null);
+    if (!caption.trim()) {
+      setVideoError('Please add a caption for your post.');
+      return;
+    }
+
+    const parsedTags = hashtagsRaw
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .map((t) => (t.startsWith('#') ? t : `#${t}`));
+
+    const mediaUrl = uploadedUrl || sampleUrl;
+    soundEngine.stop();
+    setPlayingSoundId(null);
+
+    onPostVideo({
+      title: caption.trim().slice(0, 40),
+      caption: caption.trim(),
+      hashtags: parsedTags.length ? parsedTags : ['#SparkLive'],
+      category,
+      mediaUrl,
+      isVideoFile: uploadedUrl ? isVideoFile : false,
+      soundId: selectedSound.id,
+      soundName: `${selectedSound.title} · ${selectedSound.artist}`,
+      filterId: selectedFilter,
+      qualityLabel: uploadedUrl ? detectedQuality : '1080p HD',
+    });
+  };
+
+  const filterClass = getFilterClassName(selectedFilter);
+
+  return (
+    <div className="h-full w-full overflow-y-auto bg-black text-white px-4 py-5 lg:px-10 lg:py-8">
+      <div className="max-w-2xl mx-auto space-y-6 pb-8">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h1 className="font-display text-2xl font-extrabold tracking-tight">
+              Creator Studio
+            </h1>
+            <p className="text-xs text-zinc-400">
+              Record with filters, pick trending music, or Go Live
+            </p>
+          </div>
+
+          {/* Mode Toggle: Post Video vs Go Live */}
+          <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-900 border border-zinc-800 rounded-xl sm:w-64">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.stop();
+                setPlayingSoundId(null);
+                setMode('video');
+              }}
+              className={`min-h-[42px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                mode === 'video'
+                  ? 'bg-white text-black'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Film className="h-4 w-4" />
+              Post Video
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.stop();
+                setPlayingSoundId(null);
+                setMode('live');
+              }}
+              className={`min-h-[42px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                mode === 'live'
+                  ? 'bg-[#7C3AED] text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Radio className="h-4 w-4" />
+              Go Live
+            </button>
+          </div>
+        </div>
+
+        {mode === 'video' ? (
+          <form onSubmit={handlePost} className="space-y-5">
+            {/* Source Switch: Upload / Presets vs Record Camera */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setSourceTab('upload')}
+                className={`min-h-[44px] rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+                  sourceTab === 'upload'
+                    ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Upload className="h-4 w-4 text-[#A78BFA]" />
+                Upload / Studio Clips
+              </button>
+              <button
+                type="button"
+                onClick={() => setSourceTab('camera')}
+                className={`min-h-[44px] rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
+                  sourceTab === 'camera'
+                    ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Camera className="h-4 w-4 text-[#A78BFA]" />
+                Record with Camera
+              </button>
+            </div>
+
+            {/* Preview / Recorder Stage */}
+            <div className="grid sm:grid-cols-2 gap-4 items-start">
+              <div className="aspect-[9/16] max-h-[360px] w-full mx-auto rounded-2xl overflow-hidden bg-zinc-950 border border-zinc-800 relative">
+                {sourceTab === 'camera' ? (
+                  <>
+                    <video
+                      ref={recordVideoRef}
+                      autoPlay
+                      muted
+                      playsInline
+                      onLoadedMetadata={(e) => {
+                        e.currentTarget.muted = true;
+                        e.currentTarget.play().catch(() => {});
+                      }}
+                      className={`h-full w-full object-cover ${
+                        facingMode === 'user' ? 'scale-x-[-1]' : ''
+                      } ${filterClass}`}
+                    />
+                    {!recordCameraReady && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-3 bg-zinc-950">
+                        <Camera className="h-8 w-8 text-[#A78BFA]" />
+                        <p className="text-xs font-semibold text-white">
+                          {recordCameraError ? 'Camera Unavailable' : 'Starting camera preview...'}
+                        </p>
+                        <p className="text-[11px] text-zinc-400">
+                          {recordCameraError ||
+                            'Allow camera access in your browser to see yourself and record directly.'}
+                        </p>
+                        {recordCameraError && (
+                          <button
+                            type="button"
+                            onClick={() => setCameraRetryTick((n) => n + 1)}
+                            className="px-4 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-xs font-semibold text-white"
+                          >
+                            Retry Camera
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Top Camera Controls: Timer, Quality & Flip */}
+                    <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
+                      {isRecording ? (
+                        <span className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-mono font-bold flex items-center gap-1.5">
+                          <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+                          00:{String(recordSeconds).padStart(2, '0')} · {detectedQuality}
+                        </span>
+                      ) : (
+                        <span className="px-2.5 py-1 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 text-[11px] font-semibold text-white">
+                          {recordCameraReady ? `${detectedQuality} Ready` : 'Camera'}
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        disabled={isRecording}
+                        onClick={() =>
+                          setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))
+                        }
+                        aria-label="Flip camera"
+                        className="h-9 w-9 rounded-full bg-black/65 backdrop-blur-md border border-white/20 flex items-center justify-center text-white disabled:opacity-50"
+                      >
+                        <RefreshCw className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    {/* Quality Selector Bar (720p / 1080p HD / 4K UHD) */}
+                    {!isRecording && (
+                      <div className="absolute bottom-20 left-3 right-3 flex items-center justify-center gap-1.5">
+                        {(['720p', '1080p', '4k'] as VideoQualityPreset[]).map((preset) => {
+                          const active = videoQuality === preset;
+                          return (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setVideoQuality(preset)}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-colors border ${
+                                active
+                                  ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                                  : 'bg-black/65 border-white/15 text-zinc-300 hover:text-white'
+                              }`}
+                            >
+                              {preset === '4k' ? '4K UHD' : preset === '1080p' ? '1080p HD' : '720p'}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Record / Stop Button */}
+                    <div className="absolute bottom-4 left-0 right-0 flex justify-center">
+                      {isRecording ? (
+                        <button
+                          type="button"
+                          onClick={stopRecording}
+                          className="h-14 px-5 rounded-full bg-red-600 hover:bg-red-700 text-white text-xs font-bold flex items-center gap-2 shadow-xl"
+                        >
+                          <Square className="h-4 w-4 fill-white" />
+                          Stop Recording
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={startRecording}
+                          className="h-14 w-14 rounded-full bg-red-600 hover:bg-red-500 border-4 border-white/80 shadow-xl flex items-center justify-center"
+                          aria-label="Start recording"
+                        >
+                          <span className="h-5 w-5 rounded-full bg-white" />
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {uploadedUrl && isVideoFile ? (
+                      <video
+                        src={uploadedUrl}
+                        controls
+                        playsInline
+                        preload="auto"
+                        onLoadedMetadata={(e) => {
+                          const v = e.currentTarget;
+                          setDetectedQuality(
+                            getResolutionLabelFromDims(v.videoWidth, v.videoHeight)
+                          );
+                        }}
+                        className={`h-full w-full object-cover transform-gpu ${filterClass}`}
+                      />
+                    ) : (
+                      <img
+                        src={uploadedUrl || sampleUrl}
+                        alt="Video preview"
+                        onLoad={(e) => {
+                          if (uploadedUrl) {
+                            const img = e.currentTarget;
+                            setDetectedQuality(
+                              getResolutionLabelFromDims(img.naturalWidth, img.naturalHeight)
+                            );
+                          } else {
+                            setDetectedQuality('1080p HD');
+                          }
+                        }}
+                        className={`h-full w-full object-cover ${filterClass}`}
+                        referrerPolicy="no-referrer"
+                      />
+                    )}
+                    <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 text-[10px] font-bold text-[#C4B5FD]">
+                      {uploadedUrl ? `${detectedQuality} · Lossless` : '1080p HD Studio'}
+                    </div>
+                    <div className="absolute bottom-3 left-3 right-3">
+                      <label className="w-full min-h-[44px] rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer hover:border-[#7C3AED]">
+                        <Upload className="h-4 w-4 text-[#A78BFA]" />
+                        {uploadedUrl ? 'Change Photo / Video' : 'Upload Photo or Video'}
+                        <input
+                          type="file"
+                          accept="video/*,image/*"
+                          onChange={handleFileChange}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="space-y-4">
+                {/* Photo & Video Filters (20 Presets with Live Preview) */}
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <p className="text-xs font-medium text-zinc-400 flex items-center gap-1.5">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-[#A78BFA]" />
+                      Photo &amp; Video Filters ({VIDEO_FILTERS.length})
+                    </p>
+                    <span className="text-[11px] font-semibold text-[#C4B5FD]">
+                      {VIDEO_FILTERS.find((f) => f.id === selectedFilter)?.label || 'Original'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 max-h-56 overflow-y-auto pr-1">
+                    {VIDEO_FILTERS.map((f) => {
+                      const active = selectedFilter === f.id;
+                      const previewImg = !isVideoFile && (uploadedUrl || sampleUrl) ? (uploadedUrl || sampleUrl) : sampleUrl;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setSelectedFilter(f.id)}
+                          className={`rounded-xl overflow-hidden border text-left transition-all ${
+                            active
+                              ? 'border-[#7C3AED] ring-2 ring-[#7C3AED]/50 bg-[#7C3AED]/15'
+                              : 'border-zinc-800 bg-zinc-900 hover:border-zinc-700'
+                          }`}
+                        >
+                          <div className="aspect-square w-full overflow-hidden bg-zinc-950">
+                            <img
+                              src={previewImg}
+                              alt={f.label}
+                              className={`h-full w-full object-cover ${f.className}`}
+                              referrerPolicy="no-referrer"
+                            />
+                          </div>
+                          <p
+                            className={`px-1.5 py-1 text-[10px] font-semibold truncate text-center ${
+                              active ? 'text-white' : 'text-zinc-300'
+                            }`}
+                          >
+                            {f.label}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Studio Presets */}
+                <div>
+                  <p className="text-xs font-medium text-zinc-400 mb-2">
+                    Or pick a studio reel preset
+                  </p>
+                  <div className="space-y-2">
+                    {STUDIO_SAMPLE_CLIPS.map((clip) => (
+                      <button
+                        key={clip.label}
+                        type="button"
+                        onClick={() => {
+                          setSourceTab('upload');
+                          setUploadedUrl('');
+                          setIsVideoFile(false);
+                          setSampleUrl(clip.url);
+                          setCategory(clip.category);
+                        }}
+                        className={`w-full min-h-[42px] px-3 rounded-xl border text-left text-xs font-medium flex items-center justify-between transition-colors ${
+                          !uploadedUrl && sampleUrl === clip.url
+                            ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
+                            : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <Video className="h-3.5 w-3.5 text-[#A78BFA]" />
+                          {clip.label}
+                        </span>
+                        <span className="text-zinc-500">{clip.category}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Category */}
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    Category
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CATEGORIES.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setCategory(cat)}
+                        className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                          category === cat
+                            ? 'bg-white text-black'
+                            : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-white'
+                        }`}
+                      >
+                        {cat === 'Business' ? 'BUSINESS' : cat}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Trending Sounds / Music Picker */}
+            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
+                  <Music2 className="h-4 w-4 text-[#A78BFA]" />
+                  Add Trending Sound
+                </p>
+                <span className="text-[11px] text-[#C4B5FD] font-semibold">
+                  Selected: {selectedSound.title}
+                </span>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-2">
+                {TRENDING_SOUNDS.map((track) => {
+                  const isSelected = selectedSound.id === track.id;
+                  const isPlaying = playingSoundId === track.id;
+                  return (
+                    <div
+                      key={track.id}
+                      className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                        isSelected
+                          ? 'border-[#7C3AED] bg-[#7C3AED]/15'
+                          : 'border-zinc-800 bg-zinc-900'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSound(track)}
+                        className="flex-1 min-w-0 text-left"
+                      >
+                        <p className="text-xs font-semibold text-white truncate">
+                          {track.title}
+                        </p>
+                        <p className="text-[11px] text-zinc-400 truncate">
+                          {track.artist} · {track.duration}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSoundPreview(track)}
+                        aria-label={isPlaying ? `Stop ${track.title}` : `Preview ${track.title}`}
+                        className="h-8 w-8 rounded-full bg-zinc-800 hover:bg-[#7C3AED] text-white flex items-center justify-center shrink-0 transition-colors"
+                      >
+                        {isPlaying ? (
+                          <Pause className="h-3.5 w-3.5" />
+                        ) : (
+                          <Play className="h-3.5 w-3.5 ml-0.5" />
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                Caption
+              </label>
+              <textarea
+                rows={3}
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                placeholder="Describe your video, talent, or availability..."
+                className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                Hashtags
+              </label>
+              <input
+                type="text"
+                value={hashtagsRaw}
+                onChange={(e) => setHashtagsRaw(e.target.value)}
+                placeholder="#AfrobeatsUG #KampalaCreators"
+                className="w-full min-h-[46px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+              />
+            </div>
+
+            {videoError && (
+              <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                {videoError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold text-sm transition-colors"
+            >
+              Post to Home Feed &amp; Profile
+            </button>
+          </form>
+        ) : (
+          /* Go Live Setup */
+          <div className="space-y-5">
+            <div className="grid sm:grid-cols-2 gap-5 items-center">
+              <div className="aspect-[9/16] max-h-[360px] w-full mx-auto rounded-3xl overflow-hidden bg-zinc-950 border border-[#7C3AED]/40 relative">
+                <video
+                  ref={liveVideoRef}
+                  autoPlay
+                  muted
+                  playsInline
+                  className={`h-full w-full object-cover scale-x-[-1] ${NATURAL_BRIGHT_CLASS} ${
+                    cameraReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                />
+                {!cameraReady && (
+                  <img
+                    src={currentUser.avatar}
+                    alt="Live camera preview"
+                    className={`absolute inset-0 h-full w-full object-cover ${NATURAL_BRIGHT_CLASS}`}
+                    referrerPolicy="no-referrer"
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
+                <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/60 backdrop-blur-md border border-white/15 flex items-center gap-1.5 text-xs text-white">
+                  <Camera className="h-3.5 w-3.5 text-[#A78BFA]" />
+                  <span>{cameraReady ? 'Camera Live Preview' : 'Studio Preview Ready'}</span>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div className="rounded-2xl bg-[#7C3AED]/10 border border-[#7C3AED]/30 p-4 space-y-1.5">
+                  <p className="text-xs font-bold text-[#C4B5FD] flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Earn Real Diamonds Live
+                  </p>
+                  <p className="text-xs text-zinc-300 leading-relaxed">
+                    Viewers send Roses (10), Stars (50), Fires (100), Crowns (500), and Diamonds (1,000). You earn 50% Diamonds and SPARK earns 50%.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    Live Stream Title
+                  </label>
+                  <input
+                    type="text"
+                    value={liveTitle}
+                    onChange={(e) => setLiveTitle(e.target.value)}
+                    placeholder="What are you doing live?"
+                    className="w-full min-h-[46px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                    Category
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {CATEGORIES.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setLiveCategory(cat)}
+                        className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                          liveCategory === cat
+                            ? 'bg-[#7C3AED] text-white'
+                            : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-white'
+                        }`}
+                      >
+                        {cat === 'Business' ? 'BUSINESS' : cat}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartLive(
+                      liveTitle.trim() || `${currentUser.name} Live`,
+                      liveCategory
+                    )
+                  }
+                  className="w-full min-h-[50px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#7C3AED]/30 transition-colors"
+                >
+                  <Radio className="h-4 w-4" />
+                  Start Live Now
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

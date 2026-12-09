@@ -1,0 +1,1337 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  Check,
+  Clock,
+  Film,
+  Gauge,
+  Image as ImageIcon,
+  Layers,
+  Music2,
+  Pause,
+  Play,
+  Radio,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Smile,
+  Sparkles,
+  Upload,
+  X,
+  Zap,
+  ZapOff,
+} from 'lucide-react';
+import { TRENDING_SOUNDS } from '../data/seedData';
+import { soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
+import { FaceEffectId, MediaOverlayItem, SoundTrack, VideoFilterId } from '../types';
+import { InteractiveOverlayStage, OverlayControlPanel } from './OverlayStudioLayer';
+
+export interface CapturedMediaPayload {
+  mediaUrl: string;
+  isVideoFile: boolean;
+  filterId: VideoFilterId;
+  soundId?: string;
+  soundName?: string;
+  playbackRate: number;
+  qualityLabel: string;
+  overlays: MediaOverlayItem[];
+}
+
+interface CameraRecordScreenProps {
+  onClose: () => void;
+  onCaptureComplete: (payload: CapturedMediaPayload) => void;
+  onOpenGoLive: () => void;
+}
+
+type LengthMode = '3m' | '60s' | '15s' | 'photo';
+
+const LENGTH_OPTIONS: { id: LengthMode; label: string; seconds: number }[] = [
+  { id: '3m', label: '3m', seconds: 180 },
+  { id: '60s', label: '60s', seconds: 60 },
+  { id: '15s', label: '15s', seconds: 15 },
+  { id: 'photo', label: 'Photo', seconds: 0 },
+];
+
+const SPEED_OPTIONS = [0.3, 0.5, 1, 2, 3];
+
+export const FACE_EFFECTS: {
+  id: FaceEffectId;
+  label: string;
+  emoji: string;
+}[] = [
+  { id: 'none', label: 'None', emoji: '🚫' },
+  { id: 'shades', label: 'Shades', emoji: '😎' },
+  { id: 'crown', label: 'Crown', emoji: '👑' },
+  { id: 'bunny', label: 'Bunny', emoji: '🐰' },
+  { id: 'hearts', label: 'Hearts', emoji: '😍' },
+  { id: 'neon', label: 'Cyber', emoji: '🕶️' },
+  { id: 'sparkles', label: 'Glow', emoji: '✨' },
+  { id: 'cat', label: 'Kitty', emoji: '🐱' },
+  { id: 'alien', label: 'Alien', emoji: '👽' },
+];
+
+function drawFaceEffectOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  effect: FaceEffectId,
+  w: number,
+  h: number,
+  tick: number
+) {
+  if (effect === 'none') return;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const bob = Math.sin(tick * 0.08) * (h * 0.012);
+  const cx = w * 0.5;
+  const cy = h * 0.42;
+
+  if (effect === 'crown') {
+    ctx.font = `${Math.round(w * 0.2)}px serif`;
+    ctx.fillText('👑', cx, cy - h * 0.19 + bob);
+  } else if (effect === 'shades') {
+    ctx.font = `${Math.round(w * 0.24)}px serif`;
+    ctx.fillText('🕶️', cx, cy - h * 0.03);
+  } else if (effect === 'bunny') {
+    ctx.font = `${Math.round(w * 0.22)}px serif`;
+    ctx.fillText('🐰', cx, cy - h * 0.22 + bob);
+    ctx.font = `${Math.round(w * 0.09)}px serif`;
+    ctx.fillText('🌸', cx - w * 0.16, cy + h * 0.04);
+    ctx.fillText('🌸', cx + w * 0.16, cy + h * 0.04);
+  } else if (effect === 'hearts') {
+    ctx.font = `${Math.round(w * 0.12)}px serif`;
+    ctx.fillText('❤️', cx - w * 0.13, cy - h * 0.04 + bob * 0.6);
+    ctx.fillText('❤️', cx + w * 0.13, cy - h * 0.04 + bob * 0.6);
+    ctx.font = `${Math.round(w * 0.08)}px serif`;
+    ctx.fillText('💕', cx - w * 0.24, cy - h * 0.16 - bob);
+    ctx.fillText('💕', cx + w * 0.24, cy - h * 0.16 - bob);
+  } else if (effect === 'neon') {
+    ctx.strokeStyle = '#A78BFA';
+    ctx.lineWidth = Math.max(4, w * 0.01);
+    ctx.shadowColor = '#7C3AED';
+    ctx.shadowBlur = 18;
+    ctx.strokeRect(cx - w * 0.22, cy - h * 0.07, w * 0.19, h * 0.07);
+    ctx.strokeRect(cx + w * 0.03, cy - h * 0.07, w * 0.19, h * 0.07);
+    ctx.beginPath();
+    ctx.moveTo(cx - w * 0.03, cy - h * 0.035);
+    ctx.lineTo(cx + w * 0.03, cy - h * 0.035);
+    ctx.stroke();
+  } else if (effect === 'sparkles') {
+    ctx.font = `${Math.round(w * 0.1)}px serif`;
+    ctx.fillText('✨', cx - w * 0.25, cy - h * 0.16 + bob);
+    ctx.fillText('✨', cx + w * 0.26, cy - h * 0.12 - bob);
+    ctx.fillText('🌟', cx, cy - h * 0.25 + bob * 0.8);
+    ctx.fillText('💫', cx + w * 0.22, cy + h * 0.12 + bob);
+  } else if (effect === 'cat') {
+    ctx.font = `${Math.round(w * 0.2)}px serif`;
+    ctx.fillText('🐱', cx, cy - h * 0.2 + bob);
+    ctx.strokeStyle = 'rgba(255,255,255,0.88)';
+    ctx.lineWidth = 3;
+    [-1, 1].forEach((dir) => {
+      for (let i = -1; i <= 1; i++) {
+        ctx.beginPath();
+        ctx.moveTo(cx + dir * w * 0.08, cy + h * 0.05 + i * 10);
+        ctx.lineTo(cx + dir * w * 0.26, cy + h * 0.03 + i * 16);
+        ctx.stroke();
+      }
+    });
+  } else if (effect === 'alien') {
+    ctx.font = `${Math.round(w * 0.24)}px serif`;
+    ctx.fillText('👽', cx, cy - h * 0.02 + bob);
+    ctx.font = `${Math.round(w * 0.09)}px serif`;
+    ctx.fillText('🛸', cx + w * 0.26, cy - h * 0.22 - bob);
+  }
+
+  ctx.restore();
+}
+
+function getCanvasCssFilter(filterId: VideoFilterId, beautify: boolean): string {
+  const map: Record<VideoFilterId, string> = {
+    none: 'brightness(1.16) contrast(1.03) saturate(1.06)',
+    vivid: 'brightness(1.12) saturate(1.75) contrast(1.15)',
+    purple: 'brightness(1.1) saturate(1.5) contrast(1.1) hue-rotate(255deg)',
+    warm: 'sepia(0.25) saturate(1.45) contrast(1.05) brightness(1.14)',
+    noir: 'grayscale(1) contrast(1.2) brightness(1.08)',
+    sunset: 'sepia(0.3) saturate(1.55) hue-rotate(-15deg) brightness(1.14)',
+    cool: 'saturate(1.25) contrast(1.05) hue-rotate(185deg) brightness(1.14)',
+    vintage: 'sepia(0.4) contrast(0.95) brightness(1.14) saturate(0.95)',
+    cinematic: 'contrast(1.2) saturate(1.15) brightness(1.08) hue-rotate(-10deg)',
+    neon: 'brightness(1.12) saturate(2) contrast(1.2) hue-rotate(290deg)',
+    rose: 'sepia(0.2) saturate(1.45) hue-rotate(325deg) brightness(1.14)',
+    emerald: 'brightness(1.12) saturate(1.4) contrast(1.1) hue-rotate(85deg)',
+    fade: 'contrast(0.95) brightness(1.18) saturate(0.85)',
+    dramatic: 'contrast(1.4) saturate(1.1) brightness(1.06)',
+    silver: 'grayscale(1) contrast(1.1) brightness(1.16)',
+    cyber: 'brightness(1.12) saturate(1.75) contrast(1.15) hue-rotate(150deg)',
+    peach: 'sepia(0.16) brightness(1.18) saturate(1.3) hue-rotate(-8deg)',
+    mocha: 'sepia(0.45) contrast(1.05) brightness(1.1) saturate(1.1)',
+    hdr: 'contrast(1.25) saturate(1.35) brightness(1.14)',
+    dream: 'brightness(1.2) saturate(1.25) contrast(0.95) blur(0.4px)',
+  };
+  const base = map[filterId] || map.none;
+  return beautify ? `${base} brightness(1.06) contrast(0.96) blur(0.45px)` : base;
+}
+
+function playCountdownBeep(high = false) {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = high ? 880 : 580;
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.13);
+  } catch {
+    // Ignore audio errors
+  }
+}
+
+export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
+  onClose,
+  onCaptureComplete,
+  onOpenGoLive,
+}) => {
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [flashOn, setFlashOn] = useState(false);
+  const [flashPulse, setFlashPulse] = useState(false);
+  const [timerOption, setTimerOption] = useState<0 | 3 | 10>(0);
+  const [countdownLeft, setCountdownLeft] = useState<number | null>(null);
+  const [speed, setSpeed] = useState<number>(1);
+  const [selectedFilter, setSelectedFilter] = useState<VideoFilterId>('none');
+  const [beautifyOn, setBeautifyOn] = useState(false);
+  const [faceEffect, setFaceEffect] = useState<FaceEffectId>('none');
+  const [lengthMode, setLengthMode] = useState<LengthMode>('15s');
+  const [selectedSound, setSelectedSound] = useState<SoundTrack | null>(null);
+  const [overlays, setOverlays] = useState<MediaOverlayItem[]>([]);
+  const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
+
+  // Panels
+  const [activeTray, setActiveTray] = useState<'none' | 'speed' | 'filters' | 'effects' | 'sounds' | 'overlay'>('none');
+  const [soundSearch, setSoundSearch] = useState('');
+  const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
+
+  // Camera & Recording
+  const [cameraReady, setCameraReady] = useState(false);
+  const [needsPlayTap, setNeedsPlayTap] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const countdownTimerRef = useRef<number | null>(null);
+  const canvasRafRef = useRef<number | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraVideoInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const activeRequestIdRef = useRef(0);
+
+  const maxSeconds = LENGTH_OPTIONS.find((o) => o.id === lengthMode)?.seconds || 15;
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      activeRequestIdRef.current += 1;
+      soundEngine.stop();
+      if (countdownTimerRef.current !== null) window.clearInterval(countdownTimerRef.current);
+      if (recordTimerRef.current !== null) window.clearInterval(recordTimerRef.current);
+      if (canvasRafRef.current !== null) cancelAnimationFrame(canvasRafRef.current);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+  }, []);
+
+  const attachStreamToVideo = async (stream: MediaStream) => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    videoEl.srcObject = stream;
+    videoEl.defaultMuted = true;
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    videoEl.setAttribute('playsinline', '');
+    videoEl.setAttribute('webkit-playsinline', '');
+    videoEl.setAttribute('muted', '');
+    try {
+      await videoEl.play();
+      setNeedsPlayTap(false);
+    } catch {
+      setNeedsPlayTap(true);
+    }
+  };
+
+  const startCameraStream = async (targetFacing: 'user' | 'environment') => {
+    const reqId = ++activeRequestIdRef.current;
+    setCameraReady(false);
+    setNeedsPlayTap(false);
+    setCameraError(null);
+
+    // Stop any previous stream before opening a fresh one so hardware releases cleanly
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(
+        'Live browser camera requires HTTPS or camera support. Use Device Camera or Upload below.'
+      );
+      return;
+    }
+
+    const attempts: MediaStreamConstraints[] = [
+      {
+        video: {
+          facingMode: { ideal: targetFacing },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      },
+      {
+        video: {
+          facingMode: { ideal: targetFacing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: true,
+      },
+      {
+        video: { facingMode: { ideal: targetFacing } },
+        audio: false,
+      },
+      {
+        video: true,
+        audio: false,
+      },
+    ];
+
+    let acquiredStream: MediaStream | null = null;
+    let lastError: unknown = null;
+
+    for (const constraints of attempts) {
+      if (reqId !== activeRequestIdRef.current) return;
+      try {
+        acquiredStream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (err) {
+        lastError = err;
+        const name = err instanceof DOMException ? err.name : '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+          break;
+        }
+      }
+    }
+
+    if (reqId !== activeRequestIdRef.current) {
+      acquiredStream?.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    if (!acquiredStream) {
+      const errName = lastError instanceof DOMException ? lastError.name : '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        setCameraError(
+          'Camera permission is blocked by your browser or iframe. Click the lock/camera icon in your browser bar to Allow Camera, then tap Retry Camera — or use Open Device Camera below.'
+        );
+      } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        setCameraError(
+          'No webcam or camera device was detected on this device. Use Open Device Camera or Upload below.'
+        );
+      } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+        setCameraError(
+          'Your camera is currently in use by another app or tab. Close it and tap Retry Camera.'
+        );
+      } else {
+        setCameraError(
+          'Could not start live camera preview in this browser. Tap Retry Camera, or use Open Device Camera / Upload below.'
+        );
+      }
+      setCameraReady(false);
+      return;
+    }
+
+    streamRef.current = acquiredStream;
+    await attachStreamToVideo(acquiredStream);
+    setCameraReady(true);
+    setCameraError(null);
+  };
+
+  // Initialize HD Camera Stream when facing mode changes
+  useEffect(() => {
+    startCameraStream(facingMode);
+    return () => {
+      activeRequestIdRef.current += 1;
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [facingMode]);
+
+  // Keep srcObject bound if video element updates
+  useEffect(() => {
+    if (cameraReady && videoRef.current && streamRef.current) {
+      if (videoRef.current.srcObject !== streamRef.current) {
+        attachStreamToVideo(streamRef.current);
+      }
+    }
+  }, [cameraReady]);
+
+  // Hardware torch support for Flash On/Off
+  useEffect(() => {
+    const videoTrack = streamRef.current?.getVideoTracks()[0];
+    if (!videoTrack || typeof videoTrack.applyConstraints !== 'function') return;
+    const caps = videoTrack.getCapabilities ? (videoTrack.getCapabilities() as { torch?: boolean }) : {};
+    if (caps.torch) {
+      videoTrack
+        .applyConstraints({ advanced: [{ torch: flashOn } as MediaTrackConstraintSet] })
+        .catch(() => {});
+    }
+  }, [flashOn, cameraReady]);
+
+  const stopAllTimersAndRecording = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (canvasRafRef.current !== null) {
+      cancelAnimationFrame(canvasRafRef.current);
+      canvasRafRef.current = null;
+    }
+  };
+
+  const snapPhoto = () => {
+    const videoEl = videoRef.current;
+    if (!videoEl || !cameraReady) {
+      setCameraError('Camera is not ready yet. Allow camera access or tap Upload.');
+      return;
+    }
+    if (flashOn) {
+      setFlashPulse(true);
+      setTimeout(() => setFlashPulse(false), 260);
+    }
+
+    const w = videoEl.videoWidth || 1080;
+    const h = videoEl.videoHeight || 1920;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.filter = getCanvasCssFilter(selectedFilter, beautifyOn);
+    if (facingMode === 'user') {
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+    }
+    ctx.drawImage(videoEl, 0, 0, w, h);
+    ctx.restore();
+
+    drawFaceEffectOnCanvas(ctx, faceEffect, w, h, 0);
+
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        soundEngine.stop();
+        setPlayingSoundId(null);
+        onCaptureComplete({
+          mediaUrl: url,
+          isVideoFile: false,
+          filterId: selectedFilter,
+          soundId: selectedSound?.id,
+          soundName: selectedSound ? `${selectedSound.title} · ${selectedSound.artist}` : undefined,
+          playbackRate: 1,
+          qualityLabel: '1080p HD',
+          overlays,
+        });
+      },
+      'image/jpeg',
+      0.95
+    );
+  };
+
+  const beginActualRecording = () => {
+    const rawStream = streamRef.current;
+    const videoEl = videoRef.current;
+    if (!rawStream || !videoEl) {
+      setCameraError('Camera stream unavailable. Please allow camera access or upload a video.');
+      return;
+    }
+
+    recordedChunksRef.current = [];
+    setRecordSeconds(0);
+    setActiveTray('none');
+
+    if (selectedSound) {
+      soundEngine.playLoop(selectedSound);
+    }
+
+    // Composite video stream through canvas when filter/beautify/effect is active so it bakes cleanly
+    let streamToRecord: MediaStream = rawStream;
+    const shouldComposite =
+      typeof HTMLCanvasElement.prototype.captureStream === 'function' &&
+      (faceEffect !== 'none' || beautifyOn || selectedFilter !== 'none' || facingMode === 'user');
+
+    if (shouldComposite) {
+      try {
+        const vw = videoEl.videoWidth || 1080;
+        const vh = videoEl.videoHeight || 1920;
+        const canvas = document.createElement('canvas');
+        canvas.width = vw;
+        canvas.height = vh;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          let tick = 0;
+          const renderFrame = () => {
+            tick += 1;
+            ctx.save();
+            ctx.filter = getCanvasCssFilter(selectedFilter, beautifyOn);
+            if (facingMode === 'user') {
+              ctx.translate(vw, 0);
+              ctx.scale(-1, 1);
+            }
+            ctx.drawImage(videoEl, 0, 0, vw, vh);
+            ctx.restore();
+            drawFaceEffectOnCanvas(ctx, faceEffect, vw, vh, tick);
+            canvasRafRef.current = requestAnimationFrame(renderFrame);
+          };
+          renderFrame();
+          const canvasStream = canvas.captureStream(30);
+          const audioTracks = rawStream.getAudioTracks();
+          streamToRecord = new MediaStream([
+            ...canvasStream.getVideoTracks(),
+            ...audioTracks,
+          ]);
+        }
+      } catch {
+        streamToRecord = rawStream;
+      }
+    }
+
+    try {
+      const preferredTypes = [
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=h264,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+        'video/mp4',
+      ];
+      const supportedMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? preferredTypes.find((t) => MediaRecorder.isTypeSupported(t))
+          : undefined;
+
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(streamToRecord, {
+          ...(supportedMime ? { mimeType: supportedMime } : {}),
+          videoBitsPerSecond: 10_000_000,
+          audioBitsPerSecond: 192_000,
+        });
+      } catch {
+        recorder = supportedMime
+          ? new MediaRecorder(streamToRecord, { mimeType: supportedMime })
+          : new MediaRecorder(streamToRecord);
+      }
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          recordedChunksRef.current.push(e.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        stopAllTimersAndRecording();
+        soundEngine.stop();
+        setPlayingSoundId(null);
+        setIsRecording(false);
+        const blob = new Blob(recordedChunksRef.current, {
+          type: supportedMime || 'video/webm',
+        });
+        const url = URL.createObjectURL(blob);
+        onCaptureComplete({
+          mediaUrl: url,
+          isVideoFile: true,
+          filterId: shouldComposite ? 'none' : selectedFilter,
+          soundId: selectedSound?.id,
+          soundName: selectedSound ? `${selectedSound.title} · ${selectedSound.artist}` : undefined,
+          playbackRate: speed,
+          qualityLabel: '1080p HD',
+          overlays,
+        });
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setIsRecording(true);
+
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((prev) => {
+          const next = prev + 1;
+          if (next >= maxSeconds) {
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+              mediaRecorderRef.current.stop();
+            }
+          }
+          return next;
+        });
+      }, 1000);
+    } catch {
+      stopAllTimersAndRecording();
+      setCameraError('Recording failed in this browser. Try uploading a video from Gallery.');
+    }
+  };
+
+  const handleBigCirclePress = () => {
+    if (countdownLeft !== null) {
+      if (countdownTimerRef.current !== null) window.clearInterval(countdownTimerRef.current);
+      setCountdownLeft(null);
+      return;
+    }
+
+    if (isRecording) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      return;
+    }
+
+    if (timerOption > 0) {
+      let remaining = timerOption;
+      setCountdownLeft(remaining);
+      playCountdownBeep(false);
+      countdownTimerRef.current = window.setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          if (countdownTimerRef.current !== null) {
+            window.clearInterval(countdownTimerRef.current);
+            countdownTimerRef.current = null;
+          }
+          setCountdownLeft(null);
+          playCountdownBeep(true);
+          if (lengthMode === 'photo') {
+            snapPhoto();
+          } else {
+            beginActualRecording();
+          }
+        } else {
+          setCountdownLeft(remaining);
+          playCountdownBeep(false);
+        }
+      }, 1000);
+      return;
+    }
+
+    if (lengthMode === 'photo') {
+      snapPhoto();
+    } else {
+      beginActualRecording();
+    }
+  };
+
+  const handleGalleryUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const detectedVideo =
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
+    soundEngine.stop();
+    setPlayingSoundId(null);
+    onCaptureComplete({
+      mediaUrl: url,
+      isVideoFile: detectedVideo,
+      filterId: selectedFilter,
+      soundId: selectedSound?.id,
+      soundName: selectedSound ? `${selectedSound.title} · ${selectedSound.artist}` : undefined,
+      playbackRate: speed,
+      qualityLabel: '1080p HD',
+      overlays,
+    });
+  };
+
+  const filteredSounds = TRENDING_SOUNDS.filter(
+    (s) =>
+      s.title.toLowerCase().includes(soundSearch.toLowerCase()) ||
+      s.artist.toLowerCase().includes(soundSearch.toLowerCase())
+  );
+  const progressPct = maxSeconds > 0 ? Math.min(100, (recordSeconds / maxSeconds) * 100) : 0;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black text-white flex items-center justify-center">
+      <div className="relative h-full w-full lg:max-w-[460px] lg:h-[calc(100dvh-24px)] lg:rounded-3xl overflow-hidden bg-zinc-950 lg:border lg:border-zinc-800 flex flex-col">
+        {/* Live Camera Video Surface (always rendered visible so hardware decoding never stalls) */}
+        <video
+          ref={videoRef}
+          autoPlay
+          muted
+          playsInline
+          onLoadedMetadata={(e) => {
+            e.currentTarget.muted = true;
+            e.currentTarget.play().catch(() => setNeedsPlayTap(true));
+          }}
+          onPlaying={() => {
+            setNeedsPlayTap(false);
+            setCameraReady(true);
+          }}
+          style={{ filter: getCanvasCssFilter(selectedFilter, beautifyOn) }}
+          className={`absolute inset-0 h-full w-full object-cover ${
+            facingMode === 'user' ? 'scale-x-[-1]' : ''
+          }`}
+        />
+
+        {/* Soft Beautify Skin-Glow Layer */}
+        {cameraReady && beautifyOn && (
+          <div className="absolute inset-0 pointer-events-none backdrop-blur-[0.6px] bg-rose-100/5" />
+        )}
+
+        {/* Screen Ring-Light Flash Overlay when Flash is On */}
+        {flashOn && facingMode === 'user' && (
+          <div
+            className={`absolute inset-0 pointer-events-none transition-opacity duration-150 ${
+              flashPulse
+                ? 'bg-white/90'
+                : 'border-[10px] border-white/60 shadow-[inset_0_0_80px_rgba(255,255,255,0.45)]'
+            }`}
+          />
+        )}
+
+        {/* Live Funny Face Effect Preview Overlay */}
+        {cameraReady && faceEffect !== 'none' && (
+          <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+            <div className="relative -translate-y-12 flex flex-col items-center">
+              {faceEffect === 'crown' && <span className="text-7xl -mt-20 animate-bounce">👑</span>}
+              {faceEffect === 'shades' && <span className="text-7xl">🕶️</span>}
+              {faceEffect === 'bunny' && (
+                <div className="flex flex-col items-center">
+                  <span className="text-7xl -mt-20">🐰</span>
+                  <div className="flex gap-16 mt-4">
+                    <span className="text-3xl">🌸</span>
+                    <span className="text-3xl">🌸</span>
+                  </div>
+                </div>
+              )}
+              {faceEffect === 'hearts' && (
+                <div className="flex flex-col items-center gap-2">
+                  <div className="flex gap-16">
+                    <span className="text-3xl animate-pulse">💕</span>
+                    <span className="text-3xl animate-pulse">💕</span>
+                  </div>
+                  <div className="flex gap-8">
+                    <span className="text-4xl">❤️</span>
+                    <span className="text-4xl">❤️</span>
+                  </div>
+                </div>
+              )}
+              {faceEffect === 'neon' && (
+                <div className="flex items-center gap-2">
+                  <div className="w-14 h-7 rounded-md border-2 border-[#A78BFA] bg-[#7C3AED]/20 shadow-[0_0_20px_#7C3AED]" />
+                  <div className="w-3 h-0.5 bg-[#A78BFA]" />
+                  <div className="w-14 h-7 rounded-md border-2 border-[#A78BFA] bg-[#7C3AED]/20 shadow-[0_0_20px_#7C3AED]" />
+                </div>
+              )}
+              {faceEffect === 'sparkles' && (
+                <div className="flex flex-col items-center gap-4 -mt-12">
+                  <span className="text-5xl animate-pulse">🌟</span>
+                  <div className="flex gap-24">
+                    <span className="text-4xl">✨</span>
+                    <span className="text-4xl">✨</span>
+                  </div>
+                </div>
+              )}
+              {faceEffect === 'cat' && (
+                <div className="flex flex-col items-center">
+                  <span className="text-7xl -mt-20">🐱</span>
+                  <span className="text-xs font-bold text-white/90 tracking-widest mt-6">
+                    ══ 🐾 ══
+                  </span>
+                </div>
+              )}
+              {faceEffect === 'alien' && (
+                <div className="flex flex-col items-center">
+                  <span className="text-4xl -mt-20 ml-24">🛸</span>
+                  <span className="text-7xl mt-4">👽</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Tap to start video preview if browser autoplay blocked stream */}
+        {cameraReady && needsPlayTap && (
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/50">
+            <button
+              type="button"
+              onClick={() => {
+                if (videoRef.current) {
+                  videoRef.current.muted = true;
+                  videoRef.current
+                    .play()
+                    .then(() => setNeedsPlayTap(false))
+                    .catch(() => {});
+                }
+              }}
+              className="px-5 py-3 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold shadow-xl flex items-center gap-2"
+            >
+              <Play className="h-4 w-4 fill-white" />
+              Tap to Start Camera Preview
+            </button>
+          </div>
+        )}
+
+        {/* Camera Loading / Permission / Native Fallback State */}
+        {!cameraReady && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center p-6 text-center space-y-3 bg-zinc-950/95">
+            <Camera className="h-10 w-10 text-[#A78BFA]" />
+            <p className="text-sm font-bold text-white">
+              {cameraError ? 'Camera Access Needed' : 'Opening Camera...'}
+            </p>
+            <p className="text-xs text-zinc-400 max-w-xs leading-relaxed">
+              {cameraError || 'Allow camera and microphone permissions to see yourself and record.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => startCameraStream(facingMode)}
+                className="px-4 py-2.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-xs font-bold text-white"
+              >
+                {cameraError ? 'Retry Camera' : 'Enable Camera'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  lengthMode === 'photo'
+                    ? nativeCameraPhotoInputRef.current?.click()
+                    : nativeCameraVideoInputRef.current?.click()
+                }
+                className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-white/15 text-xs font-semibold text-white"
+              >
+                Open Device Camera
+              </button>
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-zinc-200"
+              >
+                Upload from Gallery
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Interactive Photo / Video / Text Overlays */}
+        <InteractiveOverlayStage
+          overlays={overlays}
+          selectedId={selectedOverlayId}
+          isEditing={activeTray === 'overlay'}
+          onSelect={(id) => {
+            setSelectedOverlayId(id);
+            setActiveTray('overlay');
+          }}
+          onChange={setOverlays}
+        />
+
+        {/* Countdown Overlay (3s / 10s Timer) */}
+        {countdownLeft !== null && (
+          <div className="absolute inset-0 z-40 bg-black/45 flex flex-col items-center justify-center pointer-events-none">
+            <span className="font-display text-8xl font-extrabold text-white drop-shadow-2xl animate-pulse">
+              {countdownLeft}
+            </span>
+            <p className="text-xs font-semibold text-zinc-200 mt-2">Get ready...</p>
+          </div>
+        )}
+
+        {/* Top Bar: X Close + Sounds Button */}
+        <div className="relative z-30 flex items-center justify-between px-4 pt-4">
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.stop();
+              onClose();
+            }}
+            aria-label="Close camera"
+            className="h-10 w-10 rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-black/80"
+          >
+            <X className="h-5 w-5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={isRecording}
+            onClick={() => setActiveTray((t) => (t === 'sounds' ? 'none' : 'sounds'))}
+            className="min-h-[40px] px-4 rounded-xl bg-black/60 backdrop-blur-md border border-white/20 flex items-center gap-2 text-xs font-bold text-white hover:border-[#7C3AED] disabled:opacity-50 max-w-[220px]"
+          >
+            <Music2 className="h-4 w-4 text-[#A78BFA] shrink-0" />
+            <span className="truncate">
+              {selectedSound ? selectedSound.title : 'Sounds'}
+            </span>
+          </button>
+
+          <div className="w-10 flex justify-end">
+            {isRecording && (
+              <span className="px-2 py-1 rounded-lg bg-red-600 text-white text-[11px] font-mono font-bold tabular-nums">
+                {recordSeconds}s
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Recording Progress Bar */}
+        {isRecording && (
+          <div className="relative z-30 mx-4 mt-2.5 h-1.5 rounded-full bg-white/20 overflow-hidden">
+            <div
+              style={{ width: `${progressPct}%` }}
+              className="h-full bg-[#7C3AED] transition-all duration-300"
+            />
+          </div>
+        )}
+
+        {/* Right Side Action Rail */}
+        <div className="relative z-30 flex-1 flex justify-end items-start pr-3 pt-3 pointer-events-none">
+          <div className="pointer-events-auto flex flex-col items-center gap-2.5">
+            {/* Flip */}
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={() => setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))}
+              className="flex flex-col items-center gap-0.5 disabled:opacity-40"
+            >
+              <div className="h-9 w-9 rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center text-white">
+                <RefreshCw className="h-4 w-4" />
+              </div>
+              <span className="text-[10px] font-semibold text-white drop-shadow">Flip</span>
+            </button>
+
+            {/* Flash */}
+            <button
+              type="button"
+              onClick={() => setFlashOn((f) => !f)}
+              className="flex flex-col items-center gap-0.5"
+            >
+              <div
+                className={`h-9 w-9 rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                  flashOn
+                    ? 'bg-amber-400 border-amber-200 text-black'
+                    : 'bg-black/55 border-white/15 text-white'
+                }`}
+              >
+                {flashOn ? <Zap className="h-4 w-4" /> : <ZapOff className="h-4 w-4" />}
+              </div>
+              <span className="text-[10px] font-semibold text-white drop-shadow">
+                {flashOn ? 'Flash On' : 'Flash'}
+              </span>
+            </button>
+
+            {/* Timer 3s / 10s */}
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={() =>
+                setTimerOption((t) => (t === 0 ? 3 : t === 3 ? 10 : 0))
+              }
+              className="flex flex-col items-center gap-0.5 disabled:opacity-40"
+            >
+              <div
+                className={`h-9 w-9 rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                  timerOption > 0
+                    ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                    : 'bg-black/55 border-white/15 text-white'
+                }`}
+              >
+                <Clock className="h-4 w-4" />
+              </div>
+              <span className="text-[10px] font-semibold text-white drop-shadow">
+                {timerOption > 0 ? `${timerOption}s` : 'Timer'}
+              </span>
+            </button>
+
+            {/* Speed */}
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={() => setActiveTray((t) => (t === 'speed' ? 'none' : 'speed'))}
+              className="flex flex-col items-center gap-0.5 disabled:opacity-40"
+            >
+              <div
+                className={`h-9 w-9 rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                  speed !== 1 || activeTray === 'speed'
+                    ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                    : 'bg-black/55 border-white/15 text-white'
+                }`}
+              >
+                <Gauge className="h-4 w-4" />
+              </div>
+              <span className="text-[10px] font-semibold text-white drop-shadow">
+                {speed === 1 ? 'Speed' : `${speed}x`}
+              </span>
+            </button>
+
+            {/* Filters */}
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={() => setActiveTray((t) => (t === 'filters' ? 'none' : 'filters'))}
+              className="flex flex-col items-center gap-0.5 disabled:opacity-40"
+            >
+              <div
+                className={`h-9 w-9 rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                  selectedFilter !== 'none' || activeTray === 'filters'
+                    ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                    : 'bg-black/55 border-white/15 text-white'
+                }`}
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+              </div>
+              <span className="text-[10px] font-semibold text-white drop-shadow">Filters</span>
+            </button>
+
+            {/* Beautify */}
+            <button
+              type="button"
+              onClick={() => setBeautifyOn((b) => !b)}
+              className="flex flex-col items-center gap-0.5"
+            >
+              <div
+                className={`h-9 w-9 rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                  beautifyOn
+                    ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                    : 'bg-black/55 border-white/15 text-white'
+                }`}
+              >
+                <Sparkles className="h-4 w-4" />
+              </div>
+              <span className="text-[10px] font-semibold text-white drop-shadow">
+                {beautifyOn ? 'Smooth On' : 'Beautify'}
+              </span>
+            </button>
+
+            {/* Overlay */}
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={() => setActiveTray((t) => (t === 'overlay' ? 'none' : 'overlay'))}
+              className="flex flex-col items-center gap-0.5 disabled:opacity-40"
+            >
+              <div
+                className={`h-9 w-9 rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                  overlays.length > 0 || activeTray === 'overlay'
+                    ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                    : 'bg-black/55 border-white/15 text-white'
+                }`}
+              >
+                <Layers className="h-4 w-4" />
+              </div>
+              <span className="text-[10px] font-semibold text-white drop-shadow">Overlay</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Active Interactive Tray Above Bottom Bar */}
+        {activeTray === 'overlay' && (
+          <OverlayControlPanel
+            overlays={overlays}
+            selectedId={selectedOverlayId}
+            onSelect={setSelectedOverlayId}
+            onChange={setOverlays}
+            onClose={() => setActiveTray('none')}
+          />
+        )}
+
+        {activeTray === 'speed' && (
+          <div className="relative z-30 mx-4 mb-3 p-2 rounded-2xl bg-black/75 backdrop-blur-md border border-white/15 grid grid-cols-5 gap-1">
+            {SPEED_OPTIONS.map((sp) => (
+              <button
+                key={sp}
+                type="button"
+                onClick={() => setSpeed(sp)}
+                className={`py-2 rounded-xl text-xs font-bold transition-colors ${
+                  speed === sp ? 'bg-white text-black' : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                {sp}x
+              </button>
+            ))}
+          </div>
+        )}
+
+        {activeTray === 'filters' && (
+          <div className="relative z-30 mx-4 mb-3 p-2.5 rounded-2xl bg-black/80 backdrop-blur-md border border-white/15">
+            <div className="flex gap-2 overflow-x-auto no-scrollbar">
+              {VIDEO_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setSelectedFilter(f.id)}
+                  className={`shrink-0 px-3 py-2 rounded-xl border text-[11px] font-semibold transition-colors ${
+                    selectedFilter === f.id
+                      ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                      : 'bg-zinc-900 border-zinc-700 text-zinc-300'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeTray === 'effects' && (
+          <div className="relative z-30 mx-4 mb-3 p-2.5 rounded-2xl bg-black/80 backdrop-blur-md border border-white/15">
+            <div className="flex gap-2 overflow-x-auto no-scrollbar">
+              {FACE_EFFECTS.map((ef) => (
+                <button
+                  key={ef.id}
+                  type="button"
+                  onClick={() => setFaceEffect(ef.id)}
+                  className={`shrink-0 w-16 py-2 rounded-xl border flex flex-col items-center gap-1 transition-colors ${
+                    faceEffect === ef.id
+                      ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                      : 'bg-zinc-900 border-zinc-700 text-zinc-300'
+                  }`}
+                >
+                  <span className="text-xl leading-none">{ef.emoji}</span>
+                  <span className="text-[10px] font-semibold">{ef.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {activeTray === 'sounds' && (
+          <div className="absolute inset-x-0 bottom-0 top-16 z-40 bg-zinc-950/95 backdrop-blur-md p-4 flex flex-col space-y-3">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-bold text-white flex items-center gap-2">
+                <Music2 className="h-4 w-4 text-[#A78BFA]" />
+                Select Sound
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.stop();
+                  setPlayingSoundId(null);
+                  setActiveTray('none');
+                }}
+                className="text-xs font-semibold text-zinc-400 hover:text-white px-2 py-1"
+              >
+                Done
+              </button>
+            </div>
+            <div className="relative">
+              <Search className="h-4 w-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={soundSearch}
+                onChange={(e) => setSoundSearch(e.target.value)}
+                placeholder="Search sounds..."
+                className="w-full min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-800 pl-9 pr-3 text-xs text-white focus:outline-none focus:border-[#7C3AED]"
+              />
+            </div>
+            <div className="flex-1 overflow-y-auto space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedSound(null);
+                  soundEngine.stop();
+                  setPlayingSoundId(null);
+                  setActiveTray('none');
+                }}
+                className={`w-full p-3 rounded-xl border text-left text-xs font-semibold flex items-center justify-between ${
+                  !selectedSound
+                    ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-300'
+                }`}
+              >
+                <span>Original Camera Audio</span>
+                {!selectedSound && <Check className="h-4 w-4 text-[#A78BFA]" />}
+              </button>
+              {filteredSounds.map((track) => {
+                const isSelected = selectedSound?.id === track.id;
+                const isPlaying = playingSoundId === track.id;
+                return (
+                  <div
+                    key={track.id}
+                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                      isSelected
+                        ? 'border-[#7C3AED] bg-[#7C3AED]/15'
+                        : 'border-zinc-800 bg-zinc-900'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSound(track);
+                        soundEngine.stop();
+                        setPlayingSoundId(null);
+                        setActiveTray('none');
+                      }}
+                      className="flex-1 text-left min-w-0"
+                    >
+                      <p className="text-xs font-bold text-white truncate">{track.title}</p>
+                      <p className="text-[11px] text-zinc-400 truncate">
+                        {track.artist} · {track.duration}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isPlaying) {
+                          soundEngine.stop();
+                          setPlayingSoundId(null);
+                        } else {
+                          soundEngine.playLoop(track);
+                          setPlayingSoundId(track.id);
+                        }
+                      }}
+                      className="h-9 w-9 rounded-full bg-zinc-800 hover:bg-[#7C3AED] flex items-center justify-center text-white shrink-0"
+                    >
+                      {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Bottom Camera Controls: Duration Strip + Effects / Record Circle / Upload */}
+        <div className="relative z-30 pb-6 pt-3 px-5 bg-gradient-to-t from-black/85 via-black/45 to-transparent space-y-4">
+          {/* Duration / Photo / LIVE Strip */}
+          <div className="flex items-center justify-center gap-4">
+            {LENGTH_OPTIONS.map((opt) => {
+              const active = lengthMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={isRecording}
+                  onClick={() => setLengthMode(opt.id)}
+                  className={`text-xs font-bold px-2 py-1 rounded-lg transition-colors ${
+                    active ? 'bg-white text-black' : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={() => {
+                soundEngine.stop();
+                onOpenGoLive();
+              }}
+              className="text-xs font-bold px-2 py-1 rounded-lg text-[#C4B5FD] hover:text-white flex items-center gap-1"
+            >
+              <Radio className="h-3 w-3" />
+              LIVE
+            </button>
+          </div>
+
+          {/* Bottom Row: Effects · Big White Circle · Upload */}
+          <div className="flex items-center justify-around">
+            {/* Effects Button */}
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={() => setActiveTray((t) => (t === 'effects' ? 'none' : 'effects'))}
+              className="flex flex-col items-center gap-1 min-w-[60px] disabled:opacity-40"
+            >
+              <div
+                className={`h-11 w-11 rounded-2xl border flex items-center justify-center transition-colors ${
+                  faceEffect !== 'none' || activeTray === 'effects'
+                    ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                    : 'bg-black/60 border-white/25 text-white'
+                }`}
+              >
+                <Smile className="h-5 w-5" />
+              </div>
+              <span className="text-[11px] font-semibold text-white">Effects</span>
+            </button>
+
+            {/* Big White Circle Record / Photo Button */}
+            <button
+              type="button"
+              onClick={handleBigCirclePress}
+              aria-label={
+                isRecording
+                  ? 'Stop recording'
+                  : lengthMode === 'photo'
+                  ? 'Take photo'
+                  : 'Start recording'
+              }
+              className={`h-20 w-20 rounded-full border-4 flex items-center justify-center transition-transform active:scale-95 ${
+                isRecording
+                  ? 'border-red-500 bg-black/40'
+                  : 'border-white/90 bg-white shadow-[0_0_25px_rgba(255,255,255,0.35)]'
+              }`}
+            >
+              {isRecording ? (
+                <span className="h-7 w-7 rounded-md bg-red-600 animate-pulse" />
+              ) : lengthMode === 'photo' ? (
+                <span className="h-16 w-16 rounded-full border-2 border-zinc-300 bg-white flex items-center justify-center">
+                  <ImageIcon className="h-6 w-6 text-zinc-900" />
+                </span>
+              ) : (
+                <span className="h-16 w-16 rounded-full border-2 border-zinc-300 bg-white flex items-center justify-center">
+                  <Film className="h-6 w-6 text-zinc-900 opacity-0" />
+                </span>
+              )}
+            </button>
+
+            {/* Upload from Gallery */}
+            <button
+              type="button"
+              disabled={isRecording}
+              onClick={() => galleryInputRef.current?.click()}
+              className="flex flex-col items-center gap-1 min-w-[60px] disabled:opacity-40"
+            >
+              <div className="h-11 w-11 rounded-2xl bg-black/60 border border-white/25 flex items-center justify-center text-white hover:border-[#7C3AED]">
+                <Upload className="h-5 w-5 text-[#A78BFA]" />
+              </div>
+              <span className="text-[11px] font-semibold text-white">Upload</span>
+            </button>
+
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="video/*,image/*"
+              onChange={handleGalleryUpload}
+              className="hidden"
+            />
+            <input
+              ref={nativeCameraVideoInputRef}
+              type="file"
+              accept="video/*"
+              capture={facingMode}
+              onChange={handleGalleryUpload}
+              className="hidden"
+            />
+            <input
+              ref={nativeCameraPhotoInputRef}
+              type="file"
+              accept="image/*"
+              capture={facingMode}
+              onChange={handleGalleryUpload}
+              className="hidden"
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

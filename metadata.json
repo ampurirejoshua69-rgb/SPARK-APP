@@ -1,0 +1,6 @@
+{
+  "name": "SPARK",
+  "description": "Mobile-first creator video feed, live gifting, and free encrypted WhatsApp-style creator hiring.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
