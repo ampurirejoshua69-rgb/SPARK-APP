@@ -33,6 +33,7 @@ class SoundPreviewEngine {
   private ctx: AudioContext | null = null;
   private timer: number | null = null;
   private activeId: string | null = null;
+  private captureDestination: MediaStreamAudioDestinationNode | null = null;
 
   stop() {
     if (this.timer !== null) {
@@ -44,6 +45,17 @@ class SoundPreviewEngine {
 
   getActiveSoundId() {
     return this.activeId;
+  }
+
+  getCaptureAudioTrack(): MediaStreamTrack | null {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!this.ctx) this.ctx = new AudioCtx();
+    if (!this.captureDestination) this.captureDestination = this.ctx.createMediaStreamDestination();
+    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+    return this.captureDestination.stream.getAudioTracks()[0] || null;
   }
 
   playLoop(track: SoundTrack) {
@@ -80,6 +92,7 @@ class SoundPreviewEngine {
 
       osc.connect(gain);
       gain.connect(this.ctx.destination);
+      if (this.captureDestination) gain.connect(this.captureDestination);
       osc.start();
       osc.stop(this.ctx.currentTime + 0.3);
     };
