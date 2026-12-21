@@ -126,6 +126,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
   }, [initialMode]);
 
   useEffect(() => {
+    if (remixSource) setSourceTab('camera');
+  }, [remixSource?.id]);
+
+  useEffect(() => {
     if (!initialSoundId) return;
     const sound = TRENDING_SOUNDS.find((item) => item.id === initialSoundId);
     if (sound) setSelectedSound(sound);
@@ -156,6 +160,11 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const recordVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remixSourceVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remixSourceImageRef = useRef<HTMLImageElement | null>(null);
+  const remixCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const remixAnimationRef = useRef<number | null>(null);
+  const remixCaptureStreamRef = useRef<MediaStream | null>(null);
   const recordStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
@@ -358,6 +367,72 @@ export const CreateView: React.FC<CreateViewProps> = ({
 
     try {
       const q = QUALITY_CONFIGS[videoQuality];
+      let recordingStream = recordStreamRef.current;
+      if (remixSource && remixType) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1080;
+        canvas.height = 1920;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Could not prepare the remix video layout.');
+        remixCanvasRef.current = canvas;
+        const canvasStream = canvas.captureStream(30);
+        recordStreamRef.current.getAudioTracks().forEach((track) => canvasStream.addTrack(track));
+        remixCaptureStreamRef.current = canvasStream;
+        recordingStream = canvasStream;
+
+        const drawCover = (
+          source: HTMLVideoElement | HTMLImageElement,
+          x: number,
+          y: number,
+          width: number,
+          height: number
+        ) => {
+          const sourceWidth = source instanceof HTMLVideoElement ? source.videoWidth : source.naturalWidth;
+          const sourceHeight = source instanceof HTMLVideoElement ? source.videoHeight : source.naturalHeight;
+          if (!sourceWidth || !sourceHeight) return;
+          const scale = Math.max(width / sourceWidth, height / sourceHeight);
+          const cropWidth = width / scale;
+          const cropHeight = height / scale;
+          const cropX = (sourceWidth - cropWidth) / 2;
+          const cropY = (sourceHeight - cropHeight) / 2;
+          ctx.drawImage(source, cropX, cropY, cropWidth, cropHeight, x, y, width, height);
+        };
+
+        const sourceVideo = remixSourceVideoRef.current;
+        const sourceImage = remixSourceImageRef.current;
+        const sourceElement = remixSource.isVideoFile ? sourceVideo : sourceImage;
+        if (remixType === 'stitch' && sourceVideo) {
+          sourceVideo.currentTime = 0;
+          sourceVideo.play().catch(() => {});
+        }
+
+        const stitchStartedAt = performance.now();
+        const drawFrame = () => {
+          ctx.fillStyle = '#090612';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          if (remixType === 'duet') {
+            if (sourceElement) drawCover(sourceElement, 0, 0, 540, 1920);
+            if (recordVideoRef.current) drawCover(recordVideoRef.current, 540, 0, 540, 1920);
+            ctx.fillStyle = '#7C3AED';
+            ctx.fillRect(534, 0, 12, 1920);
+          } else {
+            const elapsed = (performance.now() - stitchStartedAt) / 1000;
+            if (elapsed < 3 && sourceElement) {
+              drawCover(sourceElement, 0, 0, 1080, 1920);
+              ctx.fillStyle = 'rgba(0,0,0,0.55)';
+              ctx.fillRect(36, 48, 250, 62);
+              ctx.fillStyle = '#FFFFFF';
+              ctx.font = 'bold 34px sans-serif';
+              ctx.fillText('ORIGINAL CLIP', 58, 91);
+            } else if (recordVideoRef.current) {
+              drawCover(recordVideoRef.current, 0, 0, 1080, 1920);
+            }
+          }
+          remixAnimationRef.current = requestAnimationFrame(drawFrame);
+        };
+        drawFrame();
+      }
+
       const preferredTypes = [
         'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
         'video/webm;codecs=vp9,opus',
@@ -372,15 +447,15 @@ export const CreateView: React.FC<CreateViewProps> = ({
           : undefined;
       let recorder: MediaRecorder;
       try {
-        recorder = new MediaRecorder(recordStreamRef.current, {
+        recorder = new MediaRecorder(recordingStream || recordStreamRef.current, {
           ...(supportedMime ? { mimeType: supportedMime } : {}),
           videoBitsPerSecond: q.videoBitsPerSecond,
           audioBitsPerSecond: q.audioBitsPerSecond,
         });
       } catch {
         recorder = supportedMime
-          ? new MediaRecorder(recordStreamRef.current, { mimeType: supportedMime })
-          : new MediaRecorder(recordStreamRef.current);
+          ? new MediaRecorder(recordingStream || recordStreamRef.current, { mimeType: supportedMime })
+          : new MediaRecorder(recordingStream || recordStreamRef.current);
       }
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
@@ -388,6 +463,12 @@ export const CreateView: React.FC<CreateViewProps> = ({
         }
       };
       recorder.onstop = () => {
+        if (remixAnimationRef.current !== null) cancelAnimationFrame(remixAnimationRef.current);
+        remixAnimationRef.current = null;
+        remixCaptureStreamRef.current?.getTracks().forEach((track) => track.stop());
+        remixCaptureStreamRef.current = null;
+        remixCanvasRef.current = null;
+        remixSourceVideoRef.current?.pause();
         const blob = new Blob(recordedChunksRef.current, {
           type: supportedMime || 'video/webm',
         });
@@ -407,8 +488,12 @@ export const CreateView: React.FC<CreateViewProps> = ({
       recordTimerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => s + 1);
       }, 1000);
-    } catch {
-      setVideoError('Camera recording is not supported in this browser. Try uploading a video file.');
+    } catch (error) {
+      if (remixAnimationRef.current !== null) cancelAnimationFrame(remixAnimationRef.current);
+      remixAnimationRef.current = null;
+      remixCaptureStreamRef.current?.getTracks().forEach((track) => track.stop());
+      remixCaptureStreamRef.current = null;
+      setVideoError(error instanceof Error ? error.message : 'Camera recording is not supported in this browser. Try uploading a video file.');
     }
   };
 
@@ -541,9 +626,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
                 <div className="flex items-center gap-3">
                   <div className="h-20 w-14 shrink-0 overflow-hidden rounded-lg bg-black">
                     {remixSource.isVideoFile ? (
-                      <video src={remixSource.mediaUrl} muted playsInline className="h-full w-full object-cover" />
+                      <video ref={remixSourceVideoRef} src={remixSource.mediaUrl} muted autoPlay loop playsInline className="h-full w-full object-cover" />
                     ) : (
-                      <img src={remixSource.mediaUrl} alt={remixSource.title} className="h-full w-full object-cover" />
+                      <img ref={remixSourceImageRef} src={remixSource.mediaUrl} alt={remixSource.title} className="h-full w-full object-cover" />
                     )}
                   </div>
                   <div className="min-w-0">
