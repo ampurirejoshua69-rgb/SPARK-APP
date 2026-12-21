@@ -539,10 +539,20 @@ export const CreateView: React.FC<CreateViewProps> = ({
         soundEngine.stop();
         audioMixContextRef.current?.close().catch(() => {});
         audioMixContextRef.current = null;
-        const mime = supportedMime || 'video/webm';
-        const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+        const mime =
+          recorder.mimeType ||
+          recordedChunksRef.current.find((chunk) => chunk.type)?.type ||
+          supportedMime ||
+          'video/webm';
         const blob = new Blob(recordedChunksRef.current, { type: mime });
+        if (!blob.size) {
+          setVideoError('The camera did not produce a playable recording. Please record again.');
+          setIsRecording(false);
+          return;
+        }
+        const ext = mime.includes('mp4') ? 'mp4' : mime.includes('quicktime') ? 'mov' : 'webm';
         const recordedFile = new File([blob], `spark-cam-${Date.now()}.${ext}`, { type: mime });
+        recordedChunksRef.current = [];
         const url = URL.createObjectURL(recordedFile);
         setUploadedFile(recordedFile);
         setUploadedUrl(url);
