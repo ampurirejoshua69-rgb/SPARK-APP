@@ -410,6 +410,12 @@ export const CreateView: React.FC<CreateViewProps> = ({
         const sourceVideo = remixSourceVideoRef.current;
         const sourceImage = remixSourceImageRef.current;
         const sourceElement = remixSource.isVideoFile ? sourceVideo : sourceImage;
+        if (remixSource.isVideoFile && (!sourceVideo || sourceVideo.readyState < 2)) {
+          throw new Error('Wait for the original video to load before recording your remix.');
+        }
+        if (!remixSource.isVideoFile && (!sourceImage || !sourceImage.complete || !sourceImage.naturalWidth)) {
+          throw new Error('Wait for the original image to load before recording your remix.');
+        }
         if (remixType === 'stitch' && sourceVideo) {
           sourceVideo.currentTime = 0;
           sourceVideo.play().catch(() => {});
@@ -683,9 +689,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
                 <div className="flex items-center gap-3">
                   <div className="h-20 w-14 shrink-0 overflow-hidden rounded-lg bg-black">
                     {remixSource.isVideoFile ? (
-                      <video ref={remixSourceVideoRef} src={remixSource.mediaUrl} muted autoPlay loop playsInline className="h-full w-full object-cover" />
+                      <video ref={remixSourceVideoRef} src={remixSource.mediaUrl} crossOrigin="anonymous" muted autoPlay loop playsInline className="h-full w-full object-cover" />
                     ) : (
-                      <img ref={remixSourceImageRef} src={remixSource.mediaUrl} alt={remixSource.title} className="h-full w-full object-cover" />
+                      <img ref={remixSourceImageRef} src={remixSource.mediaUrl} crossOrigin="anonymous" alt={remixSource.title} className="h-full w-full object-cover" />
                     )}
                   </div>
                   <div className="min-w-0">
@@ -695,6 +701,13 @@ export const CreateView: React.FC<CreateViewProps> = ({
                       {remixType === 'duet'
                         ? 'Your camera recording is combined side-by-side with this source video.'
                         : 'SPARK places the first 3 seconds of this source before your recorded response.'}
+                    </p>
+                    <p className="mt-1 text-[10px] text-zinc-500">Your microphone and selected SPARK sound are recorded. Original source audio is muted in this first version.</p>
+                  </div>
+                </div>
+              </div>
+            )}
+            {/* Source Switch: Upload / Presets vs Record Camera */}
                     </p>
                   </div>
                 </div>
