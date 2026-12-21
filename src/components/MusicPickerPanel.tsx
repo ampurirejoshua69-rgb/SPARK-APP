@@ -12,12 +12,14 @@ import {
   Upload,
   Volume2,
   WifiOff,
+  Bookmark,
+  Scissors,
   X,
 } from 'lucide-react';
 import { MUSIC_SOUND_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getAuthToken } from '../lib/realtime';
 import { soundEngine, SoundPlayerSnapshot } from '../lib/soundPlayer';
-import { saveSoundToSupabase } from '../lib/supabase';
+import { saveSoundToSupabase, supabase } from '../lib/supabase';
 import { SoundTrack } from '../types';
 
 interface MusicPickerPanelProps {
@@ -34,6 +36,7 @@ interface MusicPickerPanelProps {
 }
 
 type MusicPickerTab = 'spark' | 'all' | 'uploaded';
+type SoundPageTab = 'discover' | 'favourites';
 
 function formatSecClock(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -56,6 +59,10 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<MusicPickerTab>('spark');
+  const [pageTab, setPageTab] = useState<SoundPageTab>('discover');
+  const [favouriteIds, setFavouriteIds] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('spark_sound_favourites') || '[]') as string[]; } catch { return []; } });
+  const [favouriteUserId, setFavouriteUserId] = useState<string | null>(null);
+  const [showTrim, setShowTrim] = useState(false);
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState<string>('Trending sounds');
   const [playerSnap, setPlayerSnap] = useState<SoundPlayerSnapshot>(() => soundEngine.getSnapshot());
@@ -72,9 +79,41 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
   const [manualSparkTabLock, setManualSparkTabLock] = useState(false);
   const fetchSeqRef = useRef(0);
 
+  useEffect(() => { return soundEngine.subscribe(setPlayerSnap); }, []);
+
   useEffect(() => {
-    return soundEngine.subscribe(setPlayerSnap);
+    let alive = true;
+    const load = async () => {
+      if (!supabase) return;
+      try {
+        const { data } = await supabase.auth.getUser();
+        const userId = data.user?.id;
+        if (!userId || !alive) return;
+        setFavouriteUserId(userId);
+        const { data: rows, error } = await supabase.from('sound_favourites').select('sound_id').eq('user_id', userId);
+        if (!error && rows && alive) {
+          const ids = rows.map((row: { sound_id: string }) => row.sound_id);
+          setFavouriteIds(ids);
+          localStorage.setItem(`spark_sound_favourites_${userId}`, JSON.stringify(ids));
+        }
+      } catch { /* Local bookmarks remain available if cloud sync is unavailable. */ }
+    };
+    void load();
+    return () => { alive = false; };
   }, []);
+
+  const toggleFavourite = async (track: SoundTrack) => {
+    const saved = favouriteIds.includes(track.id);
+    const next = saved ? favouriteIds.filter((id) => id !== track.id) : [...favouriteIds, track.id];
+    setFavouriteIds(next);
+    try {
+      localStorage.setItem(favouriteUserId ? `spark_sound_favourites_${favouriteUserId}` : 'spark_sound_favourites', JSON.stringify(next));
+      if (supabase && favouriteUserId) {
+        if (saved) await supabase.from('sound_favourites').delete().eq('user_id', favouriteUserId).eq('sound_id', track.id);
+        else await supabase.from('sound_favourites').upsert({ user_id: favouriteUserId, sound_id: track.id }, { onConflict: 'user_id,sound_id' });
+      }
+    } catch { /* Keep local bookmark. */ }
+  };
 
   // Load persisted user-uploaded full songs from backend
   useEffect(() => {
@@ -369,9 +408,11 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
             </span>
           </div>
           <p className="text-[11px] text-zinc-300 truncate mt-0.5 font-medium">{track.artist}</p>
-          <p className="text-[10px] text-zinc-400 truncate mt-0.5">
-            {track.duration} · {track.useCount || (fullSong ? 'Full Song' : 'Preview 30s')}
-          </p>
+          <p className="text-[10px] text-zinc-400 truncate mt-0.5">{track.duration}</p>
+        </button>
+
+        <button type="button" onClick={() => void toggleFavourite(track)} aria-label={favouriteIds.includes(track.id) ? 'Remove favourite' : 'Save favourite'} className={`p-2 shrink-0 ${favouriteIds.includes(track.id) ? 'text-[#C4B5FD]' : 'text-zinc-500'}`}>
+          <Bookmark className="h-4 w-4" fill={favouriteIds.includes(track.id) ? 'currentColor' : 'none'} />
         </button>
 
         <button
@@ -403,10 +444,8 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
         <div className="flex items-center gap-2">
           <Music2 className="h-4 w-4 text-[#A78BFA]" />
           <div>
-            <h3 className="text-sm font-bold text-white">Add Music / Full Songs</h3>
-            <p className="text-[10px] text-zinc-400">
-              Upload full songs or search tracks up to 3:00
-            </p>
+            <h3 className="text-base font-extrabold text-white">Sounds</h3>
+            <p className="text-[10px] text-zinc-400">Find the sound for your video</p>
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -458,30 +497,7 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
         </div>
       )}
 
-      {/* Now Using Banner */}
-      <div className="px-4 pt-3 shrink-0">
-        <div className="rounded-xl bg-[#8000FF]/15 border border-[#8000FF]/40 px-3 py-2 flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-[#E9D5FF] truncate">
-            Now using:{' '}
-            <strong className="text-white">
-              {selectedSound ? `${selectedSound.title} - ${selectedSound.artist}` : 'Original sound only'}
-            </strong>
-          </span>
-          {selectedSound && (
-            <button
-              type="button"
-              onClick={() => {
-                onSelectSound(null);
-                soundEngine.stop();
-              }}
-              className="text-[11px] font-bold text-zinc-300 hover:text-white flex items-center gap-0.5 shrink-0"
-            >
-              <X className="h-3 w-3" />
-              Remove
-            </button>
-          )}
-        </div>
-      </div>
+
 
       {/* Interactive Full Audio Player (Play/Pause + Progress Bar + Seek) */}
       {activePlayerTrack && (
@@ -557,9 +573,10 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
         </div>
       )}
 
-      {/* Three Tabs: Trending in SPARK · Full Uploads · Search All Songs */}
-      <div className="px-4 pt-3 shrink-0">
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800">
+      <div className="px-4 pt-3 shrink-0 border-b border-zinc-800"><div className="flex gap-7">
+        {(['discover', 'favourites'] as const).map((tab) => <button key={tab} type="button" onClick={() => setPageTab(tab)} className={`pb-2.5 text-sm font-bold capitalize border-b-2 ${pageTab === tab ? 'text-white border-[#A855F7]' : 'text-zinc-500 border-transparent'}`}>{tab === 'discover' ? 'Discover' : 'Favourites'}</button>)}
+      </div></div>
+      <div className="hidden">
           <button
             type="button"
             onClick={() => {
@@ -605,8 +622,7 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
         </div>
       </div>
 
-      {/* Search & Categories */}
-      <div className="px-4 pt-2.5 space-y-2.5 shrink-0">
+      <div className={`px-4 pt-2.5 space-y-2.5 shrink-0 ${pageTab === 'favourites' ? 'hidden' : ''}`}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -659,8 +675,8 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
         </div>
       </div>
 
-      {/* Sound List */}
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2 min-h-0">
+        {pageTab === 'favourites' ? <>{TRENDING_SOUNDS.concat(uploadedTracks, externalTracks).filter((track, index, all) => favouriteIds.includes(track.id) && all.findIndex((item) => item.id === track.id) === index).map(renderTrackRow)}{favouriteIds.length === 0 && <p className="py-12 text-center text-sm text-zinc-500">Your bookmarked sounds will appear here.</p>}</> : (
         <button
           type="button"
           onClick={() => {
@@ -772,8 +788,19 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
         )}
       </div>
 
-      {/* Volume Mixing & Trim Start Point Controls (matches video length up to 3:00 max) */}
-      {selectedSound && (
+        )}
+      </div>
+
+      <div className="px-4 py-3 border-t border-zinc-800 bg-zinc-950 shrink-0">
+        <div className="flex items-center gap-3">
+          <div className="h-10 w-10 rounded-lg bg-zinc-800 overflow-hidden flex items-center justify-center shrink-0">{selectedSound?.coverUrl ? <img src={selectedSound.coverUrl} alt="" className="h-full w-full object-cover" /> : <Music2 className="h-5 w-5 text-[#A78BFA]" />}</div>
+          <div className="min-w-0 flex-1"><p className="text-[10px] text-zinc-500 font-semibold">Current sound</p><p className="text-xs text-white font-bold truncate">{selectedSound?.title || 'Original video sound'}</p><p className="text-[10px] text-zinc-400 truncate">{selectedSound?.artist || 'No added sound selected'}</p></div>
+          <button type="button" disabled={!selectedSound} onClick={() => setShowTrim((v) => !v)} aria-label="Trim sound" className="p-2 text-zinc-300 disabled:opacity-30"><Scissors className="h-5 w-5" /></button>
+          <button type="button" onClick={() => { soundEngine.stop(); onClose(); }} className="px-4 py-2 rounded-full bg-[#8000FF] text-white text-xs font-extrabold">Use</button>
+        </div>
+      </div>
+
+      {selectedSound && showTrim && (
         <div className="px-4 py-3 border-t border-zinc-800 bg-zinc-900/90 space-y-2.5 shrink-0">
           <p className="text-[11px] font-bold text-[#C4B5FD] flex items-center justify-between gap-1.5">
             <span className="flex items-center gap-1.5">
