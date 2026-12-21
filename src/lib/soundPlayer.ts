@@ -44,6 +44,7 @@ class SoundPreviewEngine {
   private timer: number | null = null;
   private synthTickTimer: number | null = null;
   private audio: HTMLAudioElement | null = null;
+  private mediaElementSource: MediaElementAudioSourceNode | null = null;
   private activeId: string | null = null;
   private activeTrack: SoundTrack | null = null;
   private isPlayingState = false;
@@ -83,6 +84,14 @@ class SoundPreviewEngine {
     if (this.synthTickTimer !== null) {
       window.clearInterval(this.synthTickTimer);
       this.synthTickTimer = null;
+    }
+    if (this.mediaElementSource) {
+      try {
+        this.mediaElementSource.disconnect();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.mediaElementSource = null;
     }
     if (this.audio) {
       try {
@@ -187,6 +196,8 @@ class SoundPreviewEngine {
 
       const audio = new Audio();
       audio.preload = 'auto';
+      // Allow cross-origin preview audio to enter the Web Audio recording graph.
+      audio.crossOrigin = 'anonymous';
       const shouldLoop = opts?.loop ?? true;
       audio.loop = shouldLoop;
       audio.volume = this.volume;
@@ -266,6 +277,24 @@ class SoundPreviewEngine {
       });
       audio.src = track.previewUrl;
       this.audio = audio;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        try {
+          if (!this.ctx) this.ctx = new AudioCtx();
+          if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+          const source = this.ctx.createMediaElementSource(audio);
+          source.connect(this.ctx.destination);
+          if (this.captureDestination) {
+            source.connect(this.captureDestination);
+          }
+          this.mediaElementSource = source;
+        } catch {
+          // Keep direct preview playback available if Web Audio routing is unsupported.
+          this.mediaElementSource = null;
+        }
+      }
       audio.play().catch(() => {});
       this.emit();
       return;
