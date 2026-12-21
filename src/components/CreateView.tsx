@@ -708,12 +708,6 @@ export const CreateView: React.FC<CreateViewProps> = ({
               </div>
             )}
             {/* Source Switch: Upload / Presets vs Record Camera */}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-            {/* Source Switch: Upload / Presets vs Record Camera */}
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
