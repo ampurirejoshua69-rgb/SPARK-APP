@@ -300,7 +300,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               const creator = users.find((u) => u.id === vid.creatorId);
               const canRemix = !vid.privacy || vid.privacy === 'Everyone' ||
                 vid.creatorId === currentUser.id ||
-                (vid.privacy === 'Friends' && currentUser.followingIds.includes(vid.creatorId));
+                (vid.privacy === 'Friends' && currentUser.followingIds.includes(vid.creatorId) && (creator?.followingIds.includes(currentUser.id) ?? false));
               return (
                 <div
                   key={vid.id}
