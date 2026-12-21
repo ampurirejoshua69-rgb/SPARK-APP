@@ -15,11 +15,15 @@ import {
 } from 'lucide-react';
 import { CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getFilterClassName, NATURAL_BRIGHT_CLASS, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
-import { SoundTrack, User, VideoCategory, VideoFilterId, VideoQualityPreset } from '../types';
+import { SoundTrack, User, VideoCategory, VideoFilterId, VideoPost, VideoQualityPreset } from '../types';
 
 interface CreateViewProps {
   currentUser: User;
   initialMode?: 'video' | 'live';
+  initialSoundId?: string;
+  remixSource?: VideoPost | null;
+  remixType?: 'duet' | 'stitch' | null;
+  remixCreatorName?: string;
   onPostVideo: (payload: {
     title: string;
     caption: string;
@@ -31,6 +35,8 @@ interface CreateViewProps {
     soundName?: string;
     filterId?: VideoFilterId;
     qualityLabel?: string;
+    remixType?: 'duet' | 'stitch';
+    remixSourceId?: string;
   }) => void;
   onStartLive: (title: string, category: VideoCategory) => void;
 }
@@ -106,6 +112,10 @@ const STUDIO_SAMPLE_CLIPS: { label: string; url: string; category: VideoCategory
 export const CreateView: React.FC<CreateViewProps> = ({
   currentUser,
   initialMode = 'video',
+  initialSoundId,
+  remixSource,
+  remixType,
+  remixCreatorName,
   onPostVideo,
   onStartLive,
 }) => {
@@ -114,6 +124,12 @@ export const CreateView: React.FC<CreateViewProps> = ({
   useEffect(() => {
     setMode(initialMode);
   }, [initialMode]);
+
+  useEffect(() => {
+    if (!initialSoundId) return;
+    const sound = TRENDING_SOUNDS.find((item) => item.id === initialSoundId);
+    if (sound) setSelectedSound(sound);
+  }, [initialSoundId]);
 
   // Video Source: camera record vs upload vs preset
   const [sourceTab, setSourceTab] = useState<'upload' | 'camera'>('upload');
@@ -124,7 +140,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [hashtagsRaw, setHashtagsRaw] = useState('#KampalaCreators #SparkLive');
   const [category, setCategory] = useState<VideoCategory>('Dance');
   const [selectedFilter, setSelectedFilter] = useState<VideoFilterId>('none');
-  const [selectedSound, setSelectedSound] = useState<SoundTrack>(TRENDING_SOUNDS[0]);
+  const [selectedSound, setSelectedSound] = useState<SoundTrack>(
+    TRENDING_SOUNDS.find((sound) => sound.id === initialSoundId) || TRENDING_SOUNDS[0]
+  );
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
 
@@ -453,6 +471,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
       soundName: `${selectedSound.title} · ${selectedSound.artist}`,
       filterId: selectedFilter,
       qualityLabel: uploadedUrl ? detectedQuality : '1080p HD',
+      remixType: remixType || undefined,
+      remixSourceId: remixSource?.id,
     });
   };
 
@@ -510,6 +530,34 @@ export const CreateView: React.FC<CreateViewProps> = ({
 
         {mode === 'video' ? (
           <form onSubmit={handlePost} className="space-y-5">
+            {remixSource && remixType && (
+              <div className="rounded-2xl border border-[#7C3AED]/50 bg-[#7C3AED]/10 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold uppercase tracking-wide text-[#C4B5FD]">
+                    {remixType === 'duet' ? 'Duet with this creator' : 'Stitch this video'}
+                  </p>
+                  <span className="text-[10px] text-zinc-400">Original creator credited</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="h-20 w-14 shrink-0 overflow-hidden rounded-lg bg-black">
+                    {remixSource.isVideoFile ? (
+                      <video src={remixSource.mediaUrl} muted playsInline className="h-full w-full object-cover" />
+                    ) : (
+                      <img src={remixSource.mediaUrl} alt={remixSource.title} className="h-full w-full object-cover" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-white truncate">{remixSource.title}</p>
+                    <p className="text-xs text-zinc-300">By {remixCreatorName || 'SPARK creator'}</p>
+                    <p className="text-[11px] text-zinc-400 mt-1">
+                      {remixType === 'duet'
+                        ? 'Record your response alongside this reference video.'
+                        : 'Use this original video as the reference for your stitched response.'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
             {/* Source Switch: Upload / Presets vs Record Camera */}
             <div className="grid grid-cols-2 gap-2">
               <button
