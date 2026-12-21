@@ -51,12 +51,21 @@ export async function uploadMediaToSupabaseStorage(
     let ext = folder === 'covers' ? 'jpg' : 'mp4';
 
     if (typeof fileOrBlobUrl === 'string') {
-      if (!fileOrBlobUrl.startsWith('blob:') && !fileOrBlobUrl.startsWith('data:')) {
+      if (
+        !fileOrBlobUrl.startsWith('blob:') &&
+        !fileOrBlobUrl.startsWith('data:') &&
+        !fileOrBlobUrl.startsWith('/uploads/')
+      ) {
         return fileOrBlobUrl;
       }
-      const res = await fetch(fileOrBlobUrl);
+      const sourceUrl = fileOrBlobUrl.startsWith('/uploads/')
+        ? new URL(fileOrBlobUrl, window.location.origin).toString()
+        : fileOrBlobUrl;
+      const res = await fetch(sourceUrl);
+      if (!res.ok) return null;
       blob = await res.blob();
       if (blob.type.includes('webm')) ext = 'webm';
+      else if (blob.type.includes('quicktime')) ext = 'mov';
       else if (blob.type.includes('png')) ext = 'png';
     } else {
       blob = fileOrBlobUrl;
@@ -227,9 +236,10 @@ export async function saveVideoToSupabase(
 
   try {
     // Only fall back to Supabase Storage if we do NOT already have a permanent Cloudinary / server URL
+    // Server-local /uploads paths are not durable on serverless deployments.
+    // Prefer a permanent Supabase Storage URL for those files.
     const hasPermanentUrl =
       isCloudinaryUrl(finalVideoUrl) ||
-      finalVideoUrl.startsWith('/uploads/') ||
       (finalVideoUrl.startsWith('https://') && !finalVideoUrl.startsWith('blob:'));
 
     if (!hasPermanentUrl) {
@@ -250,7 +260,7 @@ export async function saveVideoToSupabase(
 
     // Never persist ephemeral blob: URLs into Supabase table
     const persistableUrl =
-      finalVideoUrl.startsWith('blob:')
+      finalVideoUrl.startsWith('blob:') || finalVideoUrl.startsWith('/uploads/')
         ? ''
         : finalVideoUrl.startsWith('/') && typeof window !== 'undefined'
         ? `${window.location.origin}${finalVideoUrl}`
@@ -360,7 +370,7 @@ export async function fetchVideosFromSupabase(limitCount = 20): Promise<VideoPos
           !row?.id ||
           !row?.video_url ||
           row.video_url.startsWith('blob:') ||
-          row.video_url.includes('.supabase.co/storage/') ||
+          row.video_url.startsWith('data:') ||
           /^https?:\/\/(example\.com|localhost|127\.0\.0\.1)/i.test(row.video_url) ||
           seenIds.has(row.id)
         ) {
