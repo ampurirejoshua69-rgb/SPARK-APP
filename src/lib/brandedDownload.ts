@@ -8,7 +8,7 @@ export interface BrandedDownloadOptions {
 
 export interface BrandedDownloadResult {
   blob: Blob;
-  extension: 'png' | 'webm';
+  extension: 'png' | 'webm' | 'mp4';
 }
 
 const OUTRO_SECONDS = 2.5;
@@ -146,6 +146,8 @@ async function downloadVideo(
     audioDestination.stream.getAudioTracks().forEach((track) => canvasStream.addTrack(track));
 
     const mimeType = [
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/mp4',
       'video/webm;codecs=vp9,opus',
       'video/webm;codecs=vp8,opus',
       'video/webm',
@@ -219,7 +221,7 @@ async function downloadVideo(
 
     if (recorder.state !== 'inactive') recorder.stop();
     const blob = await recorded;
-    return { blob, extension: 'webm' };
+    return { blob, extension: blob.type.includes('mp4') ? 'mp4' : 'webm' };
   } finally {
     if (animationFrame) cancelAnimationFrame(animationFrame);
     if (recorder && recorder.state !== 'inactive') recorder.stop();
