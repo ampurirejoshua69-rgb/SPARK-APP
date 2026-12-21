@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Bookmark,
@@ -97,7 +97,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
   const [notInterestedVideoId, setNotInterestedVideoId] = useState<string | null>(null);
-  const [, setRecommendationRevision] = useState(0);
+  const [recommendationRevision, setRecommendationRevision] = useState(0);
   const activeWatchSessionRef = useRef<{ videoId: string; seconds: number } | null>(null);
   const completedVideosRef = useRef<Record<string, boolean>>({});
 
@@ -115,18 +115,21 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     return false;
   };
 
-  const privacyFilteredVideos = videos.filter((v) =>
-    canViewByPrivacy(v.creatorId, v.privacy)
+  const privacyFilteredVideos = useMemo(
+    () => videos.filter((v) => canViewByPrivacy(v.creatorId, v.privacy)),
+    [videos, currentUser.id, currentUser.followingIds]
   );
 
-  const visibleVideos =
-    feedTab === 'following'
+  const visibleVideos = useMemo(
+    () => feedTab === 'following'
       ? privacyFilteredVideos.filter(
           (v) => currentUser.followingIds.includes(v.creatorId) || v.creatorId === currentUser.id
         )
       : feedTab === 'for-you'
         ? rankForYouVideos(privacyFilteredVideos, currentUser.id, currentUser.followingIds)
-        : privacyFilteredVideos;
+        : privacyFilteredVideos,
+    [feedTab, privacyFilteredVideos, currentUser.id, currentUser.followingIds, recommendationRevision]
+  );
 
   const nowMs = Date.now();
   const visibleStories = stories.filter(
@@ -165,8 +168,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       recordWatchTime(currentUser.id, activeVideo, 1);
       if (activeWatchSessionRef.current?.videoId === activeVideo.id) {
         activeWatchSessionRef.current.seconds += 1;
+        if (activeWatchSessionRef.current.seconds === 10) {
+          setRecommendationRevision((value) => value + 1);
+        }
       }
-      setRecommendationRevision((value) => value + 1);
     }, 1000);
     return () => window.clearInterval(timer);
   }, [activeVideoId, feedTab, pausedIds, videos, currentUser.id]);
