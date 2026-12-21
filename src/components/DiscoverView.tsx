@@ -343,7 +343,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   </div>
                 </div>
               );
-            })}}
+            })}
           </div>
         </section>
       </div>
