@@ -298,6 +298,9 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
             {filteredVideos.map((vid) => {
               const creator = users.find((u) => u.id === vid.creatorId);
+              const canRemix = !vid.privacy || vid.privacy === 'Everyone' ||
+                vid.creatorId === currentUser.id ||
+                (vid.privacy === 'Friends' && currentUser.followingIds.includes(vid.creatorId));
               return (
                 <div
                   key={vid.id}
@@ -325,22 +328,24 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       </div>
                     </div>
                   </button>
-                  <div className="absolute top-2 left-2 right-2 flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => onRemixVideo(vid, 'duet')}
-                      className="min-h-[34px] flex-1 rounded-lg border border-white/20 bg-black/75 px-2 text-[10px] font-bold text-white backdrop-blur"
-                    >
-                      Duet
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRemixVideo(vid, 'stitch')}
-                      className="min-h-[34px] flex-1 rounded-lg border border-white/20 bg-black/75 px-2 text-[10px] font-bold text-white backdrop-blur"
-                    >
-                      Stitch
-                    </button>
-                  </div>
+                  {canRemix && (
+                    <div className="absolute top-2 left-2 right-2 flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onRemixVideo(vid, 'duet')}
+                        className="min-h-[34px] flex-1 rounded-lg border border-white/20 bg-black/75 px-2 text-[10px] font-bold text-white backdrop-blur"
+                      >
+                        Duet
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemixVideo(vid, 'stitch')}
+                        className="min-h-[34px] flex-1 rounded-lg border border-white/20 bg-black/75 px-2 text-[10px] font-bold text-white backdrop-blur"
+                      >
+                        Stitch
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
