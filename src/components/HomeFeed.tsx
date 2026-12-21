@@ -18,7 +18,6 @@ import {
   ChevronRight,
   Plus,
   Trash2,
-  ThumbsDown,
 } from 'lucide-react';
 import { getFilterClassName } from '../lib/soundPlayer';
 import { createBrandedDownload } from '../lib/brandedDownload';
@@ -106,6 +105,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastTapRef = useRef<Record<string, number>>({});
   const prevTopVideoIdRef = useRef<string | null>(videos[0]?.id ?? null);
+  const previousVideoCountRef = useRef(videos.length);
 
   const canViewByPrivacy = (creatorId: string, privacy?: PrivacySetting) => {
     if (!privacy || privacy === 'Everyone') return true;
@@ -173,14 +173,19 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   // Jump to newly posted / top video when a new post is added
   useEffect(() => {
     const topId = visibleVideos[0]?.id ?? null;
-    if (topId && topId !== prevTopVideoIdRef.current) {
+    const hasNewVideo = videos.length > previousVideoCountRef.current;
+    previousVideoCountRef.current = videos.length;
+
+    // Re-ranking must not yank the viewer away from the video they are watching.
+    if (topId && hasNewVideo) {
       prevTopVideoIdRef.current = topId;
       setActiveVideoId(topId);
       feedContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     } else if (!activeVideoId && topId) {
+      prevTopVideoIdRef.current = topId;
       setActiveVideoId(topId);
     }
-  }, [visibleVideos, activeVideoId]);
+  }, [visibleVideos, activeVideoId, videos.length]);
 
   // Observe which video card is currently in view
   useEffect(() => {
