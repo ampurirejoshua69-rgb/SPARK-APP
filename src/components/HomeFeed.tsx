@@ -20,6 +20,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { getFilterClassName } from '../lib/soundPlayer';
+import { createBrandedDownload } from '../lib/brandedDownload';
+import { SPARK_LOGO } from '../data/seedData';
 import { FeedTab, LiveStream, PrivacySetting, StoryItem, User, VideoPost } from '../types';
 import { OverlayStaticRenderer } from './OverlayStudioLayer';
 import { getCropFrameClass } from './PostEditScreen';
@@ -248,16 +250,21 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   };
 
   const handleDownload = async (video: VideoPost) => {
+    const creator = getUserById(video.creatorId);
+    const username = creator?.handle || '@sparkcreator';
     try {
-      const ext = video.isVideoFile ? 'mp4' : 'jpg';
-      const safeName = (video.title || 'spark-video')
+      const { blob, extension } = await createBrandedDownload({
+        mediaUrl: video.mediaUrl,
+        username,
+        title: video.title,
+        isVideo: Boolean(video.isVideoFile),
+        logoUrl: SPARK_LOGO,
+      });
+      const safeName = (video.title || 'spark-download')
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/^-|-$/g, '');
-      const filename = `${safeName || 'spark-reel'}.${ext}`;
-
-      const response = await fetch(video.mediaUrl);
-      const blob = await response.blob();
+      const filename = `${safeName || 'spark-media'}-spark.${extension}`;
       const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = blobUrl;
@@ -265,18 +272,15 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-      setShareToast('Video downloaded to your device!');
-    } catch {
-      const link = document.createElement('a');
-      link.href = video.mediaUrl;
-      link.download = 'spark-video';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setShareToast('Download started!');
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30000);
+      setShareToast(video.isVideoFile
+        ? 'SPARK video exported with watermark and outro!'
+        : 'SPARK photo exported with watermark!');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Could not create the branded download.';
+      setShareToast(message);
     }
-    setTimeout(() => setShareToast(null), 2200);
+    setTimeout(() => setShareToast(null), 3500);
   };
 
   const scrollFeedBy = (direction: 1 | -1) => {
