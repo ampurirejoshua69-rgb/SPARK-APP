@@ -737,7 +737,15 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
               </button>
             )}
 
-            {filteredSpark.map((track) => renderTrackRow(track))}
+            {(['Hip Hop', 'Gengetone', 'Afrobeats', 'Amapiano'] as const).map((category) => {
+              const tracks = filteredSpark.filter((track) => {
+                const value = (track.category || '').toLowerCase().replace(/[^a-z]/g, '');
+                const wanted = category.toLowerCase().replace(/[^a-z]/g, '');
+                return value.includes(wanted) || (category === 'Hip Hop' && value === 'hiphop');
+              });
+              return tracks.length ? <section key={category} className="space-y-2"><div className="flex items-center justify-between"><h4 className="text-sm font-extrabold text-white">{category}</h4><button type="button" onClick={() => setActiveCategory(category)} className="text-[11px] font-bold text-[#C4B5FD]">See all</button></div>{tracks.map(renderTrackRow)}</section> : null;
+            })}
+            {filteredSpark.length > 0 && !filteredSpark.some((track) => ['hiphop','gengetone','afrobeats','amapiano'].includes((track.category || '').toLowerCase().replace(/[^a-z]/g, ''))) && filteredSpark.map(renderTrackRow)}
 
             {filteredSpark.length === 0 && (
               <div className="text-center py-8 space-y-2">
@@ -785,9 +793,6 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
               externalTracks.map((track) => renderTrackRow(track))
             )}
           </>
-        )}
-      </div>
-
         )}
       </div>
 
