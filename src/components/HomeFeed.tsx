@@ -606,10 +606,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     cardRefs.current[video.id] = el;
                   }}
                   data-video-id={video.id}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    setNotInterestedVideoId(video.id);
-                  }}
                   className="snap-start shrink-0 relative w-full h-full flex items-center justify-center bg-black"
                 >
                   <div className="relative w-full h-full lg:max-w-[430px] lg:h-[calc(100%-24px)] lg:rounded-3xl overflow-hidden bg-zinc-950 border-0 lg:border lg:border-zinc-800">
@@ -638,6 +634,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     {/* Media Surface (Video or Motion Reel) */}
                     <div
                       onClick={(e) => handleVideoStageTap(video.id, e)}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        setNotInterestedVideoId(video.id);
+                      }}
                       className="relative h-full w-full cursor-pointer select-none overflow-hidden bg-black flex items-center justify-center"
                     >
                       <div className={`${getCropFrameClass(video.cropAspect)} relative overflow-hidden flex items-center justify-center`}>
