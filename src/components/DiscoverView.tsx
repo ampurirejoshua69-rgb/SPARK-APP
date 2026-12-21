@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Briefcase, Heart, Radio, Search, Star, Users } from 'lucide-react';
 import { CATEGORIES, TRENDING_HASHTAGS, TRENDING_SOUNDS } from '../data/seedData';
-import { LiveStream, SoundTrack, User, VideoCategory, VideoPost } from '../types';
+import { LiveStream, User, VideoCategory, VideoPost } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface DiscoverViewProps {
