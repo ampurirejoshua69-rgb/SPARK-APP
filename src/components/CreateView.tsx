@@ -132,7 +132,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
   useEffect(() => {
     if (!initialSoundId) return;
     const sound = TRENDING_SOUNDS.find((item) => item.id === initialSoundId);
-    if (sound) setSelectedSound(sound);
+    if (sound) {
+      setSelectedSound(sound);
+      setSourceTab('camera');
+    }
   }, [initialSoundId]);
 
   // Video Source: camera record vs upload vs preset
