@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Briefcase, Heart, Radio, Search, Star, Users } from 'lucide-react';
-import { CATEGORIES, TRENDING_HASHTAGS } from '../data/seedData';
-import { LiveStream, User, VideoCategory, VideoPost } from '../types';
+import { CATEGORIES, TRENDING_HASHTAGS, TRENDING_SOUNDS } from '../data/seedData';
+import { LiveStream, SoundTrack, User, VideoCategory, VideoPost } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface DiscoverViewProps {
@@ -14,6 +14,8 @@ interface DiscoverViewProps {
   onOpenProfile: (userId: string) => void;
   onHireCreator: (userId: string) => void;
   onSelectVideo: () => void;
+  onUseSound: (soundId: string) => void;
+  onRemixVideo: (video: VideoPost, type: 'duet' | 'stitch') => void;
 }
 
 export const DiscoverView: React.FC<DiscoverViewProps> = ({
@@ -26,6 +28,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   onOpenProfile,
   onHireCreator,
   onSelectVideo,
+  onUseSound,
+  onRemixVideo,
 }) => {
   const [query, setQuery] = useState(initialSearch);
   const [selectedCategory, setSelectedCategory] = useState<'All' | VideoCategory>('All');
@@ -44,6 +48,19 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       c.bio.toLowerCase().includes(q)
     );
   });
+
+  const trendingSounds = useMemo(() => {
+    return [...TRENDING_SOUNDS]
+      .map((sound) => ({
+        sound,
+        uses: videos.filter((video) => video.soundId === sound.id).length,
+        engagement: videos
+          .filter((video) => video.soundId === sound.id)
+          .reduce((total, video) => total + video.likesCount + video.sharesCount * 2, 0),
+      }))
+      .sort((a, b) => b.uses - a.uses || b.engagement - a.engagement)
+      .slice(0, 6);
+  }, [videos]);
 
   const filteredVideos = videos.filter((v) => {
     const matchesCategory = selectedCategory === 'All' || v.category === selectedCategory;
@@ -183,6 +200,41 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           </div>
         </section>
 
+        {/* Trending Sounds */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+              <span className="text-[#A78BFA]">♫</span>
+              Trending Sounds
+            </h2>
+            <span className="text-[10px] text-zinc-500">Popular on SPARK</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {trendingSounds.map(({ sound, uses, engagement }, index) => (
+              <div key={sound.id} className="flex items-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-3">
+                <div className="h-11 w-11 shrink-0 rounded-xl bg-gradient-to-br from-[#7C3AED] to-[#312E81] flex items-center justify-center text-white font-bold">
+                  {index + 1}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold text-white">{sound.title}</p>
+                  <p className="truncate text-[11px] text-zinc-400">{sound.artist} · {sound.duration}</p>
+                  <p className="text-[10px] text-[#C4B5FD] mt-0.5">{uses} videos · {engagement.toLocaleString()} engagement</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUseSound(sound.id)}
+                  className="min-h-[38px] shrink-0 rounded-xl bg-[#7C3AED] px-3 text-[11px] font-bold text-white hover:bg-[#6D28D9]"
+                >
+                  Use sound
+                </button>
+              </div>
+            ))}
+          </div>
+          <p className="text-[10px] leading-relaxed text-zinc-500">
+            Sound trends are ranked from videos currently in SPARK. The starter sounds are studio-generated previews; licensed audio tracks can be connected in a later audio-library update.
+          </p>
+        </section>
+
         {/* Trending Creators (with Free Hire Me) */}
         <section className="space-y-3">
           <h2 className="font-display text-base font-bold text-white">
@@ -247,43 +299,51 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             {filteredVideos.map((vid) => {
               const creator = users.find((u) => u.id === vid.creatorId);
               return (
-                <button
+                <div
                   key={vid.id}
-                  type="button"
-                  onClick={onSelectVideo}
-                  className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 text-left group"
+                  className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 group"
                 >
-                  {vid.isVideoFile ? (
-                    <video
-                      src={vid.mediaUrl}
-                      muted
-                      playsInline
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <img
-                      src={vid.mediaUrl}
-                      alt={vid.title}
-                      className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      referrerPolicy="no-referrer"
-                    />
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent" />
-                  <div className="absolute bottom-2.5 left-2.5 right-2.5 space-y-1">
-                    <p className="text-xs font-semibold text-white line-clamp-2">
-                      {vid.caption}
-                    </p>
-                    <div className="flex items-center justify-between text-[11px] text-zinc-300">
-                      <span className="truncate">{creator?.name}</span>
-                      <span className="flex items-center gap-1 tabular-nums shrink-0">
-                        <Heart className="h-3 w-3" />
-                        {vid.likesCount.toLocaleString()}
-                      </span>
+                  <button
+                    type="button"
+                    onClick={onSelectVideo}
+                    aria-label={`Open ${vid.title}`}
+                    className="absolute inset-0 w-full h-full text-left"
+                  >
+                    {vid.isVideoFile ? (
+                      <video src={vid.mediaUrl} muted playsInline className="h-full w-full object-cover" />
+                    ) : (
+                      <img src={vid.mediaUrl} alt={vid.title} className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300" referrerPolicy="no-referrer" />
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-transparent to-transparent" />
+                    <div className="absolute bottom-2.5 left-2.5 right-2.5 space-y-1">
+                      <p className="text-xs font-semibold text-white line-clamp-2">{vid.caption}</p>
+                      <div className="flex items-center justify-between text-[11px] text-zinc-300">
+                        <span className="truncate">{creator?.name}</span>
+                        <span className="flex items-center gap-1 tabular-nums shrink-0">
+                          <Heart className="h-3 w-3" />{vid.likesCount.toLocaleString()}
+                        </span>
+                      </div>
                     </div>
+                  </button>
+                  <div className="absolute top-2 left-2 right-2 flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onRemixVideo(vid, 'duet')}
+                      className="min-h-[34px] flex-1 rounded-lg border border-white/20 bg-black/75 px-2 text-[10px] font-bold text-white backdrop-blur"
+                    >
+                      Duet
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onRemixVideo(vid, 'stitch')}
+                      className="min-h-[34px] flex-1 rounded-lg border border-white/20 bg-black/75 px-2 text-[10px] font-bold text-white backdrop-blur"
+                    >
+                      Stitch
+                    </button>
                   </div>
-                </button>
+                </div>
               );
-            })}
+            })}}
           </div>
         </section>
       </div>
