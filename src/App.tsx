@@ -99,6 +99,8 @@ export default function App() {
   const [boostVideoId, setBoostVideoId] = useState<string | null>(null);
   const [discoverInitialQuery, setDiscoverInitialQuery] = useState('');
   const [createInitialMode, setCreateInitialMode] = useState<'video' | 'live'>('video');
+  const [createInitialSoundId, setCreateInitialSoundId] = useState<string | undefined>(undefined);
+  const [remixDraft, setRemixDraft] = useState<{ source: VideoPost; type: 'duet' | 'stitch' } | null>(null);
   const [studioOverlay, setStudioOverlay] = useState<'none' | 'camera' | 'edit'>('none');
   const [capturedMedia, setCapturedMedia] = useState<CapturedMediaPayload | null>(null);
 
@@ -579,6 +581,8 @@ export default function App() {
     overlays?: MediaOverlayItem[];
     cropAspect?: CropAspect;
     playbackRate?: number;
+    remixType?: 'duet' | 'stitch';
+    remixSourceId?: string;
   }) => {
     if (!currentUser) return;
     const newVideo: VideoPost = {
@@ -597,6 +601,8 @@ export default function App() {
       createdAt: 'Just now',
       soundId: payload.soundId,
       soundName: payload.soundName || `Original Audio · ${currentUser.name}`,
+      remixType: payload.remixType,
+      remixSourceId: payload.remixSourceId,
       filterId: payload.filterId,
       qualityLabel: payload.qualityLabel,
       privacy: payload.privacy,
@@ -613,6 +619,8 @@ export default function App() {
     }));
     setStudioOverlay('none');
     setCapturedMedia(null);
+    setCreateInitialSoundId(undefined);
+    setRemixDraft(null);
     setActiveTab('home');
   };
 
@@ -1197,6 +1205,16 @@ export default function App() {
             }}
             onHireCreator={handleOpenBusinessTab}
             onSelectVideo={() => setActiveTab('home')}
+            onUseSound={(soundId) => {
+              setCreateInitialSoundId(soundId);
+              setRemixDraft(null);
+              setActiveTab('create');
+            }}
+            onRemixVideo={(video, type) => {
+              setRemixDraft({ source: video, type });
+              setCreateInitialSoundId(undefined);
+              setActiveTab('create');
+            }}
           />
         )}
 
@@ -1204,6 +1222,10 @@ export default function App() {
           <CreateView
             currentUser={currentUser}
             initialMode={createInitialMode}
+            initialSoundId={createInitialSoundId}
+            remixSource={remixDraft?.source || null}
+            remixType={remixDraft?.type || null}
+            remixCreatorName={remixDraft ? state.users.find((user) => user.id === remixDraft.source.creatorId)?.name : undefined}
             onPostVideo={handlePostVideo}
             onStartLive={handleStartLive}
           />
