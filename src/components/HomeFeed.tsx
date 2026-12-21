@@ -860,6 +860,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
                     {/* Bottom Info Overlay — Clean Non-Overlapping Lines */}
                     <div className="absolute bottom-4 left-4 right-20 z-20 flex flex-col gap-1.5">
+                      {video.remixType && (
+                        <span className="w-fit rounded-md border border-[#A78BFA]/40 bg-[#7C3AED]/80 px-2 py-1 text-[10px] font-bold uppercase text-white">
+                          {video.remixType === 'duet' ? 'Duet response' : 'Stitch response'}
+                        </span>
+                      )}
                       {/* Line 1: Creator Name + Verified Tick, bold white */}
                       <div className="flex items-center gap-1.5 min-w-0">
                         <button
