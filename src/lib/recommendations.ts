@@ -7,6 +7,7 @@ export interface VideoWatchSignal {
   hashtags: string[];
   soundId?: string;
   watchSeconds: number;
+  watchPercentage: number;
   completed: boolean;
   rewatchCount: number;
   skippedQuickly: boolean;
@@ -58,6 +59,7 @@ function updateSignal(
     hashtags: video.hashtags || [],
     soundId: video.soundId,
     watchSeconds: 0,
+    watchPercentage: 0,
     completed: false,
     rewatchCount: 0,
     skippedQuickly: false,
@@ -95,6 +97,13 @@ export function recordWatchTime(userId: string, video: VideoPost, seconds = 1) {
   });
 }
 
+export function recordWatchProgress(userId: string, video: VideoPost, percentage: number) {
+  const previous = readWatchSignals(userId)[video.id];
+  updateSignal(userId, video, {
+    watchPercentage: Math.max(previous?.watchPercentage || 0, Math.min(100, percentage)),
+  });
+}
+
 export function recordVideoCompletion(userId: string, video: VideoPost) {
   updateSignal(userId, video, { completed: true });
 }
@@ -126,6 +135,7 @@ function personalScore(video: VideoPost, signals: SignalMap) {
   let score = 0;
   if (own) {
     if (own.watchSeconds >= 10) score += 12;
+    if (own.watchPercentage >= 90) score += 8;
     if (own.completed) score += 16;
     score += Math.min(own.rewatchCount, 3) * 5;
     if (own.liked) score += 8;
