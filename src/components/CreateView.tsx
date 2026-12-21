@@ -449,12 +449,14 @@ export const CreateView: React.FC<CreateViewProps> = ({
       }
 
       let finalRecordingStream = recordingStream || recordStreamRef.current;
+      let pendingAudioMixContext: AudioContext | null = null;
       try {
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
         if (AudioCtx) {
           const mixContext = new AudioCtx();
+          pendingAudioMixContext = mixContext;
           const mixDestination = mixContext.createMediaStreamDestination();
           const microphoneTracks = recordStreamRef.current.getAudioTracks();
           if (microphoneTracks.length) {
@@ -476,13 +478,17 @@ export const CreateView: React.FC<CreateViewProps> = ({
               mixedAudioTrack,
             ]);
             audioMixContextRef.current = mixContext;
+            pendingAudioMixContext = null;
           } else {
             mixContext.close().catch(() => {});
+            pendingAudioMixContext = null;
           }
         } else if (remixCaptureStreamRef.current) {
           recordStreamRef.current.getAudioTracks().forEach((track) => remixCaptureStreamRef.current?.addTrack(track));
         }
       } catch {
+        pendingAudioMixContext?.close().catch(() => {});
+        pendingAudioMixContext = null;
         // If audio mixing is unavailable, preserve microphone audio in the remix canvas stream.
         if (remixCaptureStreamRef.current) {
           recordStreamRef.current.getAudioTracks().forEach((track) => remixCaptureStreamRef.current?.addTrack(track));
