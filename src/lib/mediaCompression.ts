@@ -217,7 +217,12 @@ export async function trimAndCompressVideo(
 
     const recordingFinished = new Promise<Blob>((resolve) => {
       recorder.onstop = () => {
-        resolve(new Blob(chunks, { type: mimeType || (isMp4 ? 'video/mp4' : 'video/webm') }));
+        const actualMimeType =
+          recorder.mimeType ||
+          chunks.find((chunk) => chunk.type)?.type ||
+          mimeType ||
+          (isMp4 ? 'video/mp4' : 'video/webm');
+        resolve(new Blob(chunks, { type: actualMimeType }));
       };
     });
 
@@ -280,9 +285,15 @@ export async function trimAndCompressVideo(
     const outputBlob = await recordingFinished;
     opts.onProgress?.(100);
 
-    const ext = isMp4 ? 'mp4' : 'webm';
+    const outputMimeType =
+      outputBlob.type || recorder.mimeType || mimeType || (isMp4 ? 'video/mp4' : 'video/webm');
+    const ext = outputMimeType.includes('mp4')
+      ? 'mp4'
+      : outputMimeType.includes('quicktime')
+      ? 'mov'
+      : 'webm';
     const outputFile = new File([outputBlob], `spark-480p-${Date.now()}.${ext}`, {
-      type: outputBlob.type || (isMp4 ? 'video/mp4' : 'video/webm'),
+      type: outputMimeType,
     });
 
     if (
