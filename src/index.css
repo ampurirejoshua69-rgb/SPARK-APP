@@ -98,8 +98,72 @@
   animation: doubleTapBurst 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes slideUpSheet {
+  0% {
+    opacity: 0.6;
+    transform: translateY(100%);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-slide-up {
+  animation: slideUpSheet 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes sparkOutroBackdrop {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.animate-spark-outro-bg {
+  animation: sparkOutroBackdrop 0.3s ease-out forwards;
+}
+
+@keyframes sparkOutroPopBounce {
+  0% {
+    opacity: 0;
+    transform: scale(0.6) translateY(14px);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(1.14) translateY(-10px);
+  }
+  48% {
+    opacity: 1;
+    transform: scale(0.96) translateY(2px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.02) translateY(0);
+  }
+  88% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  100% {
+    opacity: 0.92;
+    transform: scale(0.98) translateY(0);
+  }
+}
+
+.animate-spark-outro-pop {
+  animation: sparkOutroPopBounce 1.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-video-motion {
+  .animate-video-motion,
+  .animate-slide-up,
+  .animate-spark-outro-pop {
     animation: none;
   }
 }

@@ -1,6 +1,25 @@
-import React, { useState } from 'react';
-import { Briefcase, Heart, Radio, Search, Star, Users } from 'lucide-react';
-import { CATEGORIES, TRENDING_HASHTAGS } from '../data/seedData';
+import React, { useEffect, useState } from 'react';
+import {
+  Briefcase,
+  Compass,
+  Flame,
+  Heart,
+  MapPin,
+  Radio,
+  Search,
+  Sparkles,
+  Star,
+  TrendingUp,
+  Users,
+} from 'lucide-react';
+import {
+  CATEGORIES,
+  POPULAR_SKILLS,
+  TRENDING_HASHTAGS,
+  TRENDING_TOPICS,
+} from '../data/seedData';
+import { getCountryFlag } from '../lib/currency';
+import { recordSearchInterest } from '../lib/recommendationAlgorithm';
 import { LiveStream, User, VideoCategory, VideoPost } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
 
@@ -13,7 +32,9 @@ interface DiscoverViewProps {
   onJoinLive: (liveId: string) => void;
   onOpenProfile: (userId: string) => void;
   onHireCreator: (userId: string) => void;
-  onSelectVideo: () => void;
+  onSendEnquiry?: (userId: string) => void;
+  onSelectVideo: (videoId?: string) => void;
+  dataSaver?: boolean;
 }
 
 export const DiscoverView: React.FC<DiscoverViewProps> = ({
@@ -25,27 +46,83 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   onJoinLive,
   onOpenProfile,
   onHireCreator,
+  onSendEnquiry,
   onSelectVideo,
+  dataSaver = true,
 }) => {
   const [query, setQuery] = useState(initialSearch);
   const [selectedCategory, setSelectedCategory] = useState<'All' | VideoCategory>('All');
+  const [searchScope, setSearchScope] = useState<'all' | 'accounts' | 'videos' | 'businesses'>('all');
+
+  useEffect(() => {
+    setQuery(initialSearch);
+  }, [initialSearch]);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length >= 2) {
+      const t = window.setTimeout(() => {
+        recordSearchInterest(trimmed, selectedCategory !== 'All' ? selectedCategory : undefined);
+      }, 400);
+      return () => window.clearTimeout(t);
+    }
+  }, [query, selectedCategory]);
 
   const activeLives = liveStreams.filter((l) => l.isLive);
-  const creators = users.filter((u) => u.id !== currentUser.id && u.role === 'creator');
-
-  const q = query.trim().toLowerCase();
-
-  const filteredCreators = creators.filter((c) => {
-    if (!q) return true;
-    return (
-      c.name.toLowerCase().includes(q) ||
-      c.handle.toLowerCase().includes(q) ||
-      c.skills.some((s) => s.toLowerCase().includes(q)) ||
-      c.bio.toLowerCase().includes(q)
-    );
+  const blockedIds = new Set(currentUser.blockedUserIds || []);
+  const seenAccountIds = new Set<string>();
+  const searchableAccounts = users.filter((u) => {
+    if (!u?.id || seenAccountIds.has(u.id) || u.isBanned || blockedIds.has(u.id)) return false;
+    seenAccountIds.add(u.id);
+    return true;
   });
 
+  const q = query.trim().toLowerCase();
+  const cleanQ = q.replace(/^@+/, '');
+  const compactQ = cleanQ.replace(/\s+/g, '');
+
+  const matchesAccount = (u: User) => {
+    const nameLower = u.name.toLowerCase();
+    const handleLower = u.handle.toLowerCase();
+    const handleBare = handleLower.replace(/^@+/, '');
+    const servicesText = (u.services || [])
+      .map((s) => `${s.title} ${s.description}`)
+      .join(' ')
+      .toLowerCase();
+    const locationText = `${u.country || ''} ${u.businessLocation || ''}`.toLowerCase();
+    return (
+      nameLower.includes(q) ||
+      nameLower.includes(cleanQ) ||
+      nameLower.replace(/\s+/g, '').includes(compactQ) ||
+      handleLower.includes(q) ||
+      handleBare.includes(cleanQ) ||
+      handleBare.includes(compactQ) ||
+      u.skills.some((s) => s.toLowerCase().includes(cleanQ)) ||
+      u.bio.toLowerCase().includes(cleanQ) ||
+      (u.businessDescription || '').toLowerCase().includes(cleanQ) ||
+      servicesText.includes(cleanQ) ||
+      locationText.includes(cleanQ)
+    );
+  };
+
+  const filteredAccounts = searchableAccounts.filter((u) => {
+    if (!q) return u.id !== currentUser.id;
+    return matchesAccount(u);
+  });
+
+  const filteredBusinesses = filteredAccounts.filter(
+    (u) =>
+      u.skills.length > 0 ||
+      (u.services && u.services.length > 0) ||
+      Boolean(u.businessDescription) ||
+      u.role === 'creator'
+  );
+
+  const seenVideoIds = new Set<string>();
   const filteredVideos = videos.filter((v) => {
+    if (!v?.id || seenVideoIds.has(v.id)) return false;
+    seenVideoIds.add(v.id);
+    if (blockedIds.has(v.creatorId) || v.isHidden) return false;
     const matchesCategory = selectedCategory === 'All' || v.category === selectedCategory;
     if (!matchesCategory) return false;
     if (!q) return true;
@@ -53,41 +130,190 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     return (
       v.caption.toLowerCase().includes(q) ||
       v.title.toLowerCase().includes(q) ||
+      v.soundName.toLowerCase().includes(q) ||
+      v.category.toLowerCase().includes(q) ||
       v.hashtags.some((h) => h.toLowerCase().includes(q)) ||
-      (creator?.name.toLowerCase().includes(q) ?? false)
+      (creator ? matchesAccount(creator) : false)
     );
   });
 
+  const trendingVideos = [...filteredVideos]
+    .sort((a, b) => (b.viewsCount || 0) + b.likesCount * 2 - ((a.viewsCount || 0) + a.likesCount * 2))
+    .slice(0, 8);
+
+  const localVideos = filteredVideos.filter((v) => {
+    const creator = users.find((u) => u.id === v.creatorId);
+    return creator?.country === currentUser.country;
+  });
+
+  const popularCreators = [...searchableAccounts]
+    .filter((u) => u.id !== currentUser.id)
+    .sort((a, b) => b.followersCount - a.followersCount)
+    .slice(0, 6);
+
+  const creatorVideoCountMap = new Map<string, number>();
+  videos.forEach((v) => {
+    creatorVideoCountMap.set(v.creatorId, (creatorVideoCountMap.get(v.creatorId) || 0) + 1);
+  });
+  const newCreators = searchableAccounts
+    .filter((u) => u.id !== currentUser.id && (creatorVideoCountMap.get(u.id) || 0) <= 2)
+    .slice(0, 6);
+
+  const recommendedAccounts = searchableAccounts
+    .filter((u) => u.id !== currentUser.id && !currentUser.followingIds.includes(u.id))
+    .slice(0, 6);
+
+  const getPrimaryCategoryForUser = (u: User) =>
+    u.skills[0] || (u.services && u.services[0]?.title) || (u.role === 'creator' ? 'Creator & Business' : 'Member');
+
+  const renderUserCard = (creator: User) => {
+    const hasRealRating = (creator.verifiedJobsCount || 0) > 0 || creator.reviewsCount > 0;
+    const flag = creator.countryFlag || getCountryFlag(creator.country);
+    return (
+      <div
+        key={creator.id}
+        className="rounded-2xl bg-zinc-950 border border-zinc-800/90 p-4 flex items-center justify-between gap-3"
+      >
+        <button
+          type="button"
+          onClick={() => onOpenProfile(creator.id)}
+          className="flex items-center gap-3 min-w-0 text-left flex-1"
+        >
+          <img
+            src={creator.avatar}
+            alt={creator.name}
+            loading="lazy"
+            decoding="async"
+            className="h-14 w-14 rounded-2xl object-cover border border-zinc-800 shrink-0"
+            referrerPolicy="no-referrer"
+          />
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <p className="font-display font-bold text-sm text-white truncate">
+                {creator.name}
+              </p>
+              <span className="text-xs">{flag}</span>
+              <VerifiedBadge
+                followersCount={creator.followersCount}
+                isVerified={creator.isVerified}
+                size="sm"
+              />
+              {hasRealRating && (
+                <span className="text-xs text-amber-400 flex items-center gap-0.5 tabular-nums shrink-0">
+                  <Star className="h-3 w-3 fill-amber-400" />
+                  {creator.rating.toFixed(1)}
+                  {(creator.verifiedJobsCount || 0) > 0 && (
+                    <span className="text-[10px] text-zinc-400 ml-1">
+                      ({creator.verifiedJobsCount} jobs)
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-zinc-400 truncate mt-0.5">
+              {creator.handle} · {getPrimaryCategoryForUser(creator)} · {creator.businessLocation || creator.country}
+            </p>
+            <p className="text-[11px] text-[#A78BFA] font-medium mt-1 truncate">
+              {creator.skills.length > 0 ? creator.skills.join(' · ') : creator.bio}
+            </p>
+          </div>
+        </button>
+
+        <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1.5 shrink-0">
+          {onSendEnquiry && creator.id !== currentUser.id && (
+            <button
+              type="button"
+              onClick={() => onSendEnquiry(creator.id)}
+              className="min-h-[36px] px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-bold text-white shrink-0"
+            >
+              Enquire
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onHireCreator(creator.id)}
+            className="min-h-[38px] px-3.5 rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+          >
+            <Briefcase className="h-3.5 w-3.5" />
+            BUSINESS
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="h-full w-full overflow-y-auto bg-black text-white px-4 py-5 lg:px-8 lg:py-7">
-      <div className="max-w-5xl mx-auto space-y-7 pb-8">
-        {/* Search Header */}
+      <div className="max-w-5xl mx-auto space-y-7 pb-10">
+        {/* Explore Header & Worker/Skill Search */}
         <div className="space-y-4">
-          <h1 className="font-display text-2xl font-extrabold tracking-tight">
-            Discover Talent &amp; Live
-          </h1>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h1 className="font-display text-2xl font-extrabold tracking-tight flex items-center gap-2">
+                <Compass className="h-6 w-6 text-[#8000FF]" />
+                Explore
+              </h1>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Trending videos, local creators, businesses, workers &amp; skills
+              </p>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-xs font-semibold text-zinc-200">
+              {getCountryFlag(currentUser.country)} {currentUser.country}
+            </span>
+          </div>
 
           <div className="relative">
-            <Search className="h-4 w-4 text-zinc-500 absolute left-4 top-1/2 -translate-y-1/2" />
+            <Search className="h-4 w-4 text-zinc-400 absolute left-4 top-1/2 -translate-y-1/2" />
             <input
-              type="text"
+              type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search creators, skills, hashtags..."
-              className="w-full min-h-[48px] rounded-2xl bg-zinc-900 border border-zinc-800 pl-11 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+              placeholder="Search workers & skills"
+              aria-label="Search workers and skills"
+              className="w-full min-h-[48px] rounded-2xl bg-zinc-900 border border-zinc-800 pl-11 pr-4 text-sm text-white placeholder:text-zinc-400 focus:outline-none focus:border-[#8000FF]"
             />
           </div>
 
-          {/* Interactive Category Filter Buttons */}
+          {/* Search Scope Tabs */}
+          <div className="flex items-center gap-2 flex-wrap">
+            {(
+              [
+                { id: 'all', label: 'All Explore' },
+                { id: 'accounts', label: `People (${filteredAccounts.length})` },
+                { id: 'businesses', label: `Businesses & Workers (${filteredBusinesses.length})` },
+                { id: 'videos', label: `Videos (${filteredVideos.length})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSearchScope(tab.id)}
+                className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold transition-colors ${
+                  searchScope === tab.id
+                    ? 'bg-white text-black'
+                    : 'bg-zinc-900 text-zinc-300 border border-zinc-800 hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {/* All 15 Categories Filter */}
           <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
             {(['All', ...CATEGORIES] as const).map((cat) => (
               <button
                 key={cat}
                 type="button"
-                onClick={() => setSelectedCategory(cat)}
+                onClick={() => {
+                  setSelectedCategory(cat);
+                  if (cat !== 'All') {
+                    recordSearchInterest(cat, cat);
+                  }
+                }}
                 className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                   selectedCategory === cat
-                    ? 'bg-[#7C3AED] text-white'
+                    ? 'bg-[#8000FF] text-white'
                     : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-white'
                 }`}
               >
@@ -98,7 +324,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
         </div>
 
         {/* Live Now Section */}
-        {activeLives.length > 0 && (
+        {activeLives.length > 0 && searchScope === 'all' && (
           <section className="space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
@@ -119,12 +345,14 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     key={live.id}
                     type="button"
                     onClick={() => onJoinLive(live.id)}
-                    className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-[#7C3AED] text-left transition-colors"
+                    className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-[#8000FF] text-left transition-colors"
                   >
                     <div className="aspect-[16/10] relative overflow-hidden">
                       <img
                         src={live.coverImage}
                         alt={live.title}
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
                         referrerPolicy="no-referrer"
                       />
@@ -144,7 +372,9 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       <img
                         src={creator.avatar}
                         alt={creator.name}
-                        className="h-10 w-10 rounded-full object-cover border border-[#7C3AED]"
+                        loading="lazy"
+                        decoding="async"
+                        className="h-10 w-10 rounded-full object-cover border border-[#8000FF]"
                         referrerPolicy="no-referrer"
                       />
                       <div className="min-w-0">
@@ -152,7 +382,12 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                           <p className="font-semibold text-sm text-white truncate">
                             {creator.name}
                           </p>
-                          <VerifiedBadge followersCount={creator.followersCount} size="sm" />
+                          <span>{getCountryFlag(creator.country)}</span>
+                          <VerifiedBadge
+                            followersCount={creator.followersCount}
+                            isVerified={creator.isVerified}
+                            size="sm"
+                          />
                         </div>
                         <p className="text-xs text-zinc-400 truncate">{live.title}</p>
                       </div>
@@ -164,129 +399,271 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           </section>
         )}
 
-        {/* Trending Hashtags */}
-        <section className="space-y-3">
-          <h2 className="font-display text-base font-bold text-white">
-            Trending Hashtags
-          </h2>
-          <div className="flex flex-wrap gap-2">
-            {TRENDING_HASHTAGS.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => setQuery(tag)}
-                className="min-h-[38px] px-3.5 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-[#7C3AED] text-xs font-semibold text-[#C4B5FD] transition-colors"
-              >
-                {tag}
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {/* Trending Creators (with Free Hire Me) */}
-        <section className="space-y-3">
-          <h2 className="font-display text-base font-bold text-white">
-            Trending Creators
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {filteredCreators.map((creator) => (
-              <div
-                key={creator.id}
-                className="rounded-2xl bg-zinc-950 border border-zinc-800/90 p-4 flex items-center justify-between gap-3"
-              >
-                <button
-                  type="button"
-                  onClick={() => onOpenProfile(creator.id)}
-                  className="flex items-center gap-3 min-w-0 text-left flex-1"
-                >
-                  <img
-                    src={creator.avatar}
-                    alt={creator.name}
-                    className="h-14 w-14 rounded-2xl object-cover border border-zinc-800 shrink-0"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <p className="font-display font-bold text-sm text-white truncate">
-                        {creator.name}
-                      </p>
-                      <VerifiedBadge followersCount={creator.followersCount} size="sm" />
-                      <span className="text-xs text-amber-400 flex items-center gap-0.5 tabular-nums shrink-0">
-                        <Star className="h-3 w-3 fill-amber-400" />
-                        {creator.rating.toFixed(1)}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-400 truncate mt-0.5">
-                      {creator.skills.join(' · ')}
-                    </p>
-                    <p className="text-[11px] text-[#A78BFA] font-medium mt-1">
-                      Price: Ask in Chat
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => onHireCreator(creator.id)}
-                  className="min-h-[42px] px-3.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0"
-                >
-                  <Briefcase className="h-3.5 w-3.5" />
-                  BUSINESS
-                </button>
+        {/* Popular Skills + Trending Hashtags */}
+        {searchScope === 'all' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <section className="rounded-2xl bg-zinc-950 border border-zinc-900 p-4 space-y-3">
+              <h2 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                <Briefcase className="h-4 w-4 text-[#FF8A00]" />
+                Popular Skills &amp; Workers
+              </h2>
+              <div className="flex flex-wrap gap-2">
+                {POPULAR_SKILLS.map((skill) => (
+                  <button
+                    key={skill}
+                    type="button"
+                    onClick={() => {
+                      setQuery(skill);
+                      recordSearchInterest(skill, 'Business');
+                    }}
+                    className="min-h-[34px] px-3 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-[#FF8A00] text-xs font-semibold text-zinc-200 transition-colors"
+                  >
+                    {skill}
+                  </button>
+                ))}
               </div>
-            ))}
-          </div>
-        </section>
+            </section>
 
-        {/* Video Results Grid */}
-        <section className="space-y-3">
-          <h2 className="font-display text-base font-bold text-white">
-            Explore Videos ({filteredVideos.length})
-          </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-            {filteredVideos.map((vid) => {
-              const creator = users.find((u) => u.id === vid.creatorId);
-              return (
-                <button
-                  key={vid.id}
-                  type="button"
-                  onClick={onSelectVideo}
-                  className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 text-left group"
-                >
-                  {vid.isVideoFile ? (
-                    <video
-                      src={vid.mediaUrl}
-                      muted
-                      playsInline
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <img
-                      src={vid.mediaUrl}
-                      alt={vid.title}
-                      className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      referrerPolicy="no-referrer"
-                    />
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-transparent to-transparent" />
-                  <div className="absolute bottom-2.5 left-2.5 right-2.5 space-y-1">
-                    <p className="text-xs font-semibold text-white line-clamp-2">
-                      {vid.caption}
-                    </p>
-                    <div className="flex items-center justify-between text-[11px] text-zinc-300">
-                      <span className="truncate">{creator?.name}</span>
-                      <span className="flex items-center gap-1 tabular-nums shrink-0">
-                        <Heart className="h-3 w-3" />
-                        {vid.likesCount.toLocaleString()}
-                      </span>
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
+            <section className="rounded-2xl bg-zinc-950 border border-zinc-900 p-4 space-y-3">
+              <h2 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                <Flame className="h-4 w-4 text-[#A78BFA]" />
+                Popular Hashtags
+              </h2>
+              <div className="flex flex-wrap gap-2">
+                {TRENDING_HASHTAGS.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => {
+                      setQuery(tag);
+                      recordSearchInterest(tag);
+                    }}
+                    className="min-h-[34px] px-3 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-[#8000FF] text-xs font-semibold text-[#C4B5FD] transition-colors"
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+            </section>
           </div>
-        </section>
+        )}
+
+        {/* Trending Topics */}
+        {searchScope === 'all' && !q && (
+          <section className="space-y-3">
+            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-[#FF8A00]" />
+              Trending Topics
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {TRENDING_TOPICS.map((topic) => (
+                <button
+                  key={topic.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory(topic.category as VideoCategory);
+                    recordSearchInterest(topic.title, topic.category);
+                  }}
+                  className="p-3.5 rounded-2xl bg-zinc-950 border border-zinc-800/90 hover:border-[#8000FF] text-left transition-colors flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-white truncate">{topic.title}</p>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">{topic.category}</p>
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#C4B5FD] shrink-0">
+                    {topic.postsLabel}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Search / Business Discovery / People Results */}
+        {(searchScope === 'all' || searchScope === 'accounts' || searchScope === 'businesses') && (
+          <section className="space-y-3">
+            <h2 className="font-display text-base font-bold text-white">
+              {q
+                ? `Matching People, Workers & Businesses (${
+                    searchScope === 'businesses' ? filteredBusinesses.length : filteredAccounts.length
+                  })`
+                : searchScope === 'businesses'
+                ? 'Business Discovery & Workers'
+                : 'Business Discovery & Popular Creators'}
+            </h2>
+            {(searchScope === 'businesses' ? filteredBusinesses : filteredAccounts).length === 0 ? (
+              <p className="text-xs text-zinc-400 py-4 rounded-2xl bg-zinc-950 border border-zinc-900 text-center">
+                No matching accounts or workers found for &ldquo;{query}&rdquo;.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {(searchScope === 'businesses' ? filteredBusinesses : filteredAccounts).map(renderUserCard)}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Recommended Accounts & New Creators */}
+        {searchScope === 'all' && !q && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {recommendedAccounts.length > 0 && (
+              <section className="space-y-3">
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-[#A78BFA]" />
+                  Recommended Accounts
+                </h2>
+                <div className="space-y-2.5">
+                  {recommendedAccounts.slice(0, 3).map(renderUserCard)}
+                </div>
+              </section>
+            )}
+            {(newCreators.length > 0 || popularCreators.length > 0) && (
+              <section className="space-y-3">
+                <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+                  <Users className="h-4 w-4 text-emerald-400" />
+                  {newCreators.length > 0 ? 'New & Rising Creators' : 'Popular Creators'}
+                </h2>
+                <div className="space-y-2.5">
+                  {(newCreators.length > 0 ? newCreators : popularCreators)
+                    .slice(0, 3)
+                    .map(renderUserCard)}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+
+        {/* Local Content ({currentUser.country}) */}
+        {searchScope === 'all' && !q && localVideos.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+              <MapPin className="h-4 w-4 text-emerald-400" />
+              Local Content in {currentUser.country} {getCountryFlag(currentUser.country)}
+            </h2>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {localVideos.slice(0, 4).map((vid) => {
+                const creator = users.find((u) => u.id === vid.creatorId);
+                return (
+                  <button
+                    key={`local-${vid.id}`}
+                    type="button"
+                    onClick={() => onSelectVideo(vid.id)}
+                    className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 text-left group"
+                  >
+                    {vid.coverUrl || !vid.isVideoFile ? (
+                      <img
+                        src={vid.coverUrl || vid.mediaUrl}
+                        alt={vid.title}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="h-full w-full bg-gradient-to-br from-zinc-900 via-zinc-950 to-[#2E1065]/50 flex items-center justify-center">
+                        <span className="text-sm">▶</span>
+                      </div>
+                    )}
+                    <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/85 to-transparent pointer-events-none" />
+                    <div className="absolute bottom-2.5 left-2.5 right-2.5 space-y-1">
+                      <p className="text-xs font-semibold text-white line-clamp-1">
+                        {vid.caption}
+                      </p>
+                      <p className="text-[10px] text-zinc-300 truncate">
+                        {creator?.name} · {vid.category}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Trending & Filtered Explore Videos Grid */}
+        {(searchScope === 'all' || searchScope === 'videos') && (
+          <section className="space-y-3">
+            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-[#A78BFA]" />
+              {q ? `Matching Videos (${filteredVideos.length})` : `Trending Videos (${trendingVideos.length})`}
+            </h2>
+            {filteredVideos.length === 0 ? (
+              <p className="text-xs text-zinc-400 py-6 text-center rounded-2xl bg-zinc-950 border border-zinc-900">
+                No videos matched your filter. Try another category or keyword.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                {(q ? filteredVideos : trendingVideos).map((vid) => {
+                  const creator = users.find((u) => u.id === vid.creatorId);
+                  return (
+                    <button
+                      key={vid.id}
+                      type="button"
+                      onClick={() => onSelectVideo(vid.id)}
+                      className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 text-left group"
+                    >
+                      {vid.coverUrl ? (
+                        <img
+                          src={vid.coverUrl}
+                          alt={vid.title}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : vid.isVideoFile ? (
+                        dataSaver ? (
+                          <div className="h-full w-full bg-gradient-to-br from-zinc-900 via-zinc-950 to-[#2E1065]/50 flex items-center justify-center">
+                            <div className="h-10 w-10 rounded-full bg-black/50 border border-white/15 flex items-center justify-center text-white/80">
+                              <span className="text-sm ml-0.5">▶</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <video
+                            src={vid.mediaUrl}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="h-full w-full object-cover"
+                          />
+                        )
+                      ) : (
+                        <img
+                          src={vid.mediaUrl}
+                          alt={vid.title}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          referrerPolicy="no-referrer"
+                        />
+                      )}
+                      <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 text-[10px] font-semibold text-white">
+                        {vid.category === 'Business' ? 'BUSINESS' : vid.category}
+                      </div>
+                      <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/85 to-transparent pointer-events-none" />
+                      <div className="absolute bottom-2.5 left-2.5 right-2.5 space-y-1">
+                        <p className="text-xs font-semibold text-white line-clamp-2">
+                          {vid.caption}
+                        </p>
+                        <div className="flex items-center justify-between text-[11px] text-zinc-300">
+                          <span className="truncate">
+                            {creator?.name} {creator ? getCountryFlag(creator.country) : ''}
+                          </span>
+                          <span className="flex items-center gap-1 tabular-nums shrink-0">
+                            <Heart className="h-3 w-3" />
+                            {vid.likesCount.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );
 };
+

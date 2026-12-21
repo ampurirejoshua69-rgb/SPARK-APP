@@ -1,0 +1,272 @@
+import type { AppState, CountryCode, User, UserRole } from '../types';
+
+const AUTH_TOKEN_KEY = 'spark_auth_token';
+
+function readStoredAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+let authToken: string | null = readStoredAuthToken();
+let adminToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+  if (typeof window !== 'undefined') {
+    try {
+      if (token) {
+        window.localStorage.setItem(AUTH_TOKEN_KEY, token);
+      } else {
+        window.localStorage.removeItem(AUTH_TOKEN_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (token) {
+    sparkRealtime.connect();
+    sparkRealtime.authenticate(token);
+  } else {
+    sparkRealtime.disconnect();
+  }
+}
+
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+export function setAdminToken(token: string | null): void {
+  adminToken = token;
+}
+
+export function getAdminToken(): string | null {
+  return adminToken;
+}
+
+async function requestJson<T>(
+  url: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options.headers as Record<string, string>) || {}),
+  };
+  if (authToken) {
+    headers.Authorization = `Bearer ${authToken}`;
+  }
+  if (adminToken) {
+    headers['x-spark-admin-token'] = adminToken;
+  }
+
+  const res = await fetch(url, {
+    ...options,
+    headers,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as T & {
+    error?: string;
+    canClaimFirstRun?: boolean;
+  };
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+      status?: number;
+      canClaimFirstRun?: boolean;
+    };
+    err.status = res.status;
+    err.canClaimFirstRun = data.canClaimFirstRun;
+    throw err;
+  }
+  return data;
+}
+
+export const api = {
+  bootstrap: () =>
+    requestJson<{ state: AppState; userToken?: string }>('/api/bootstrap'),
+  signup: (payload: {
+    name: string;
+    phone: string;
+    password: string;
+    role: UserRole;
+    country: CountryCode;
+  }) =>
+    requestJson<{ token: string; user: User; state: AppState }>(
+      '/api/auth/signup',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  login: (payload: { phone: string; password: string; country?: CountryCode }) =>
+    requestJson<{ token: string; user: User; state: AppState }>(
+      '/api/auth/login',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  demoLogin: (country?: CountryCode) =>
+    requestJson<{ token: string; user: User; state: AppState }>(
+      '/api/auth/demo',
+      { method: 'POST', body: JSON.stringify({ country }) }
+    ),
+  logout: () =>
+    requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  adminStatus: () =>
+    requestJson<{ isConfigured: boolean; canClaimFirstRun: boolean }>(
+      '/api/admin/status'
+    ),
+  adminClaim: (email: string, password: string) =>
+    requestJson<{ adminEmail: string; adminToken: string; state?: AppState }>(
+      '/api/admin/claim',
+      { method: 'POST', body: JSON.stringify({ email, password }) }
+    ),
+  adminLogin: (email: string, password: string) =>
+    requestJson<{ adminEmail: string; adminToken: string }>(
+      '/api/admin/login',
+      { method: 'POST', body: JSON.stringify({ email, password }) }
+    ),
+  get: <T = Record<string, unknown>>(url: string) => requestJson<T>(url),
+  post: <T = Record<string, unknown>>(url: string, body?: unknown) =>
+    requestJson<T>(url, {
+      method: 'POST',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+  patch: <T = Record<string, unknown>>(url: string, body?: unknown) =>
+    requestJson<T>(url, {
+      method: 'PATCH',
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    }),
+  del: <T = Record<string, unknown>>(url: string) =>
+    requestJson<T>(url, { method: 'DELETE' }),
+};
+
+export type WsEventHandler = (event: string, payload: unknown) => void;
+
+class SparkRealtimeManager {
+  private ws: WebSocket | null = null;
+  private listeners = new Set<WsEventHandler>();
+  private reconnectTimer: number | null = null;
+  private shouldStayConnected = false;
+  public myClientId: string | null = null;
+
+  subscribe(handler: WsEventHandler): () => void {
+    this.listeners.add(handler);
+    return () => {
+      this.listeners.delete(handler);
+    };
+  }
+
+  on<T = unknown>(eventName: string, handler: (data: T) => void): () => void {
+    const wrapped: WsEventHandler = (event, payload) => {
+      if (event === eventName) {
+        handler(payload as T);
+      }
+    };
+    this.listeners.add(wrapped);
+    return () => {
+      this.listeners.delete(wrapped);
+    };
+  }
+
+  connect(): void {
+    if (typeof window === 'undefined') return;
+    this.shouldStayConnected = true;
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws`;
+    const ws = new WebSocket(wsUrl);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      if (authToken) {
+        this.authenticate(authToken);
+      }
+      this.emitLocal('ws:reconnected', {});
+    };
+
+    ws.onmessage = (evt) => {
+      try {
+        const parsed = JSON.parse(evt.data) as {
+          event?: string;
+          payload?: Record<string, unknown>;
+        };
+        if (!parsed?.event) return;
+        if (parsed.event === 'auth:ok' && parsed.payload?.clientId) {
+          this.myClientId = String(parsed.payload.clientId);
+        }
+        this.emitLocal(parsed.event, parsed.payload);
+      } catch {
+        // Ignore malformed messages
+      }
+    };
+
+    ws.onclose = () => {
+      this.ws = null;
+      this.myClientId = null;
+      if (this.shouldStayConnected && this.reconnectTimer === null) {
+        this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = null;
+          this.connect();
+        }, 2000);
+      }
+    };
+  }
+
+  disconnect(): void {
+    this.shouldStayConnected = false;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.ws?.close();
+    this.ws = null;
+    this.myClientId = null;
+  }
+
+  authenticate(token: string): void {
+    this.send('auth', { token });
+  }
+
+  send(event: string, payload: Record<string, unknown>): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ event, payload }));
+  }
+
+  private emitLocal(event: string, payload: unknown): void {
+    for (const listener of this.listeners) {
+      listener(event, payload);
+    }
+  }
+}
+
+export const sparkRealtime = new SparkRealtimeManager();
+
+export async function requestBrowserNotifications(): Promise<NotificationPermission | 'unsupported'> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return 'unsupported';
+  }
+  if (Notification.permission === 'granted') return 'granted';
+  try {
+    return await Notification.requestPermission();
+  } catch {
+    return 'default';
+  }
+}
+
+export function fireBrowserNotification(title: string, body: string): void {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  try {
+    new Notification(title, {
+      body,
+      icon: '/assets/aistudio/Screenshot_20261127-224100__1___1__22686f34.png',
+    });
+  } catch {
+    // Ignore browser notification errors cleanly
+  }
+}

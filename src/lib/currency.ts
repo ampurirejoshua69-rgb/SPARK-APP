@@ -16,7 +16,7 @@ export const COUNTRY_CONFIGS: Record<CountryCode, CountryCurrencyConfig> = {
     currency: 'UGX',
     rateFromUgx: 1,
     decimals: 0,
-    paymentMethods: ['MTN MoMo', 'Airtel Money', 'ATM Card / Bank Card'],
+    paymentMethods: ['MTN MoMo', 'Airtel Money', 'Card'],
     cashOutMethods: ['MTN MoMo', 'Airtel Money'],
     phonePlaceholder: '+256 770 100 200',
   },
@@ -25,7 +25,7 @@ export const COUNTRY_CONFIGS: Record<CountryCode, CountryCurrencyConfig> = {
     currency: 'KSH',
     rateFromUgx: 0.035,
     decimals: 0,
-    paymentMethods: ['M-Pesa', 'Airtel Money', 'ATM Card / Bank Card'],
+    paymentMethods: ['M-Pesa', 'Card'],
     cashOutMethods: ['M-Pesa', 'Airtel Money'],
     phonePlaceholder: '+254 712 345 678',
   },
@@ -34,7 +34,7 @@ export const COUNTRY_CONFIGS: Record<CountryCode, CountryCurrencyConfig> = {
     currency: 'TZS',
     rateFromUgx: 0.72,
     decimals: 0,
-    paymentMethods: ['M-Pesa', 'Airtel Money', 'ATM Card / Bank Card'],
+    paymentMethods: ['M-Pesa', 'Airtel Money', 'Tigo Pesa', 'Card'],
     cashOutMethods: ['M-Pesa', 'Airtel Money', 'Tigo Pesa'],
     phonePlaceholder: '+255 754 123 456',
   },
@@ -43,7 +43,7 @@ export const COUNTRY_CONFIGS: Record<CountryCode, CountryCurrencyConfig> = {
     currency: 'RWF',
     rateFromUgx: 0.37,
     decimals: 0,
-    paymentMethods: ['MTN MoMo', 'Airtel Money', 'ATM Card / Bank Card'],
+    paymentMethods: ['MTN MoMo', 'Airtel Money', 'Card'],
     cashOutMethods: ['MTN MoMo', 'Airtel Money'],
     phonePlaceholder: '+250 788 123 456',
   },
@@ -52,16 +52,16 @@ export const COUNTRY_CONFIGS: Record<CountryCode, CountryCurrencyConfig> = {
     currency: 'NGN',
     rateFromUgx: 0.42,
     decimals: 0,
-    paymentMethods: ['ATM Card / Bank Card', 'MTN MoMo', 'Airtel Money'],
+    paymentMethods: ['Bank Transfer', 'Card', 'OPay'],
     cashOutMethods: ['Bank Transfer'],
-    phonePlaceholder: '0123456789 (Account Number)',
+    phonePlaceholder: '0123456789 (Account / OPay Phone)',
   },
   Ghana: {
     country: 'Ghana',
     currency: 'GHS',
     rateFromUgx: 0.0042,
     decimals: 2,
-    paymentMethods: ['MTN MoMo', 'Airtel Money', 'ATM Card / Bank Card'],
+    paymentMethods: ['MTN MoMo', 'Card'],
     cashOutMethods: ['MTN MoMo', 'Airtel Money'],
     phonePlaceholder: '+233 24 123 4567',
   },
@@ -70,7 +70,7 @@ export const COUNTRY_CONFIGS: Record<CountryCode, CountryCurrencyConfig> = {
     currency: 'ZAR',
     rateFromUgx: 0.005,
     decimals: 2,
-    paymentMethods: ['ATM Card / Bank Card', 'MTN MoMo'],
+    paymentMethods: ['Card', 'MTN MoMo'],
     cashOutMethods: ['Bank / Card', 'MTN MoMo'],
     phonePlaceholder: '+27 82 123 4567',
   },
@@ -79,7 +79,7 @@ export const COUNTRY_CONFIGS: Record<CountryCode, CountryCurrencyConfig> = {
     currency: 'GBP',
     rateFromUgx: 0.00022,
     decimals: 2,
-    paymentMethods: ['ATM Card / Bank Card'],
+    paymentMethods: ['Card'],
     cashOutMethods: ['Bank / Card'],
     phonePlaceholder: 'Account or Card Number',
   },
@@ -88,11 +88,30 @@ export const COUNTRY_CONFIGS: Record<CountryCode, CountryCurrencyConfig> = {
     currency: 'USD',
     rateFromUgx: 0.00028,
     decimals: 2,
-    paymentMethods: ['ATM Card / Bank Card'],
+    paymentMethods: ['Card'],
     cashOutMethods: ['Bank / Card'],
     phonePlaceholder: 'Bank Account or Card Number',
   },
 };
+
+export const COUNTRY_FLAGS: Record<CountryCode, string> = {
+  Uganda: '🇺🇬',
+  Kenya: '🇰🇪',
+  Tanzania: '🇹🇿',
+  Rwanda: '🇷🇼',
+  Nigeria: '🇳🇬',
+  Ghana: '🇬🇭',
+  'South Africa': '🇿🇦',
+  UK: '🇬🇧',
+  USA: '🇺🇸',
+};
+
+export function getCountryFlag(country?: CountryCode | string): string {
+  if (country && country in COUNTRY_FLAGS) {
+    return COUNTRY_FLAGS[country as CountryCode];
+  }
+  return '🇺🇬';
+}
 
 export const COUNTRIES: CountryCode[] = [
   'Uganda',

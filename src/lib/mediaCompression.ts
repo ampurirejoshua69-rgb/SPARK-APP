@@ -1,0 +1,334 @@
+import {
+  createHdrAwareCanvasDrawer,
+  detectVideoHdrInfo,
+  VideoHdrInfo,
+} from './hdrColor';
+
+export interface TrimCompressOptions {
+  mediaUrl: string;
+  sourceFile?: File;
+  trimStartSec: number;
+  trimEndSec: number;
+  compressDataSaver: boolean;
+  target480p?: boolean;
+  hdrInfo?: VideoHdrInfo;
+  onProgress?: (pct: number) => void;
+}
+
+export interface TrimCompressResult {
+  file: File;
+  objectUrl: string;
+  originalBytes: number;
+  outputBytes: number;
+}
+
+/**
+ * High-fidelity client-side video trimmer & HDR-to-SDR / 480p pre-upload encoder.
+ * - Supports 480p pre-upload compression (target480p: short edge <= 480px, long edge <= 854px, ~1.4 Mbps)
+ * - Or standard up to 1080p/1920px (or 720p for Data Saver)
+ * - Applies WebGL2 HDR-to-SDR tone mapping when source video uses PQ / HLG / BT.2020
+ */
+export async function trimAndCompressVideo(
+  opts: TrimCompressOptions
+): Promise<TrimCompressResult | null> {
+  if (typeof document === 'undefined' || typeof MediaRecorder === 'undefined') {
+    return null;
+  }
+
+  const video = document.createElement('video');
+  video.crossOrigin = 'anonymous';
+  video.playsInline = true;
+  video.muted = false;
+  video.preload = 'auto';
+  video.src = opts.mediaUrl;
+  video.style.position = 'fixed';
+  video.style.left = '0px';
+  video.style.top = '0px';
+  video.style.width = '16px';
+  video.style.height = '16px';
+  video.style.opacity = '0.001';
+  video.style.pointerEvents = 'none';
+  video.style.zIndex = '-1';
+  document.body.appendChild(video);
+
+  let hdrDrawer: ReturnType<typeof createHdrAwareCanvasDrawer> | null = null;
+  let audioCtx: AudioContext | null = null;
+  let canvasStream: MediaStream | null = null;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error('Metadata timeout')), 8000);
+      video.onloadedmetadata = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error('Failed to load video'));
+      };
+    });
+
+    if (video.readyState < 2) {
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 2500);
+        video.onloadeddata = () => {
+          window.clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+
+    const detectedHdr =
+      opts.hdrInfo || (await detectVideoHdrInfo(opts.sourceFile, video));
+
+    const duration =
+      Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 10;
+    const start = Math.max(0, Math.min(opts.trimStartSec, Math.max(0, duration - 0.5)));
+    const end = Math.min(duration, Math.max(start + 0.5, opts.trimEndSec || duration));
+    const clipDuration = Math.max(0.5, end - start);
+    const needsTrim =
+      opts.trimStartSec > 0.1 ||
+      (opts.trimEndSec > 0 && opts.trimEndSec < duration - 0.25);
+
+    const srcW = video.videoWidth || 720;
+    const srcH = video.videoHeight || 1280;
+    const shortEdge = Math.min(srcW, srcH);
+    const maxLongEdge = Math.max(srcW, srcH);
+
+    // Skip slow 1x client-side MediaRecorder when video is >25s without trim/HDR;
+    // 5MB chunked upload + server ffmpeg + Cloudinary eager 480p/720p process it much faster.
+    if (
+      opts.target480p &&
+      !needsTrim &&
+      !detectedHdr.isHdr &&
+      opts.sourceFile &&
+      opts.sourceFile.size > 0 &&
+      (clipDuration > 25 ||
+        (shortEdge <= 480 &&
+          opts.sourceFile.type.includes('mp4') &&
+          opts.sourceFile.size <= 6 * 1024 * 1024))
+    ) {
+      opts.onProgress?.(100);
+      return {
+        file: opts.sourceFile,
+        objectUrl: opts.mediaUrl,
+        originalBytes: opts.sourceFile.size,
+        outputBytes: opts.sourceFile.size,
+      };
+    }
+
+    let scale = 1;
+    if (opts.target480p) {
+      const shortScale = shortEdge > 480 ? 480 / shortEdge : 1;
+      const longScale = maxLongEdge > 854 ? 854 / maxLongEdge : 1;
+      scale = Math.min(shortScale, longScale);
+    } else {
+      const maxDim = opts.compressDataSaver ? 1280 : 1920;
+      scale = maxLongEdge > maxDim ? maxDim / maxLongEdge : 1;
+    }
+
+    const targetW = Math.max(2, Math.round((srcW * scale) / 2) * 2);
+    const targetH = Math.max(2, Math.round((srcH * scale) / 2) * 2);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: false });
+    if (!ctx || typeof canvas.captureStream !== 'function') return null;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+
+    hdrDrawer = createHdrAwareCanvasDrawer(
+      ctx,
+      targetW,
+      targetH,
+      detectedHdr
+    );
+
+    canvasStream = canvas.captureStream(30);
+
+    try {
+      const audioTracks =
+        (
+          video as unknown as { captureStream?: () => MediaStream }
+        ).captureStream?.()?.getAudioTracks() || [];
+      if (audioTracks.length > 0) {
+        audioTracks.forEach((t) => canvasStream!.addTrack(t));
+      } else {
+        const Ctor =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
+        audioCtx = new Ctor();
+        const src = audioCtx.createMediaElementSource(video);
+        const dest = audioCtx.createMediaStreamDestination();
+        src.connect(dest);
+        dest.stream.getAudioTracks().forEach((t) => canvasStream!.addTrack(t));
+      }
+    } catch {
+      // Video-only fallback if audio capture isn't permitted
+    }
+
+    const mimeCandidates = [
+      'video/mp4;codecs=avc1.4D401E,mp4a.40.2',
+      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+      'video/mp4;codecs=h264,aac',
+      'video/mp4',
+      'video/webm;codecs=vp9,opus',
+      'video/webm;codecs=vp8,opus',
+      'video/webm',
+    ];
+    const mimeType =
+      mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const isMp4 = mimeType.includes('mp4');
+
+    const videoBitrate = opts.target480p
+      ? 1_400_000
+      : opts.compressDataSaver
+      ? 2_500_000
+      : 10_000_000;
+    const audioBitrate = opts.target480p || opts.compressDataSaver ? 128_000 : 192_000;
+
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(canvasStream, {
+        ...(mimeType ? { mimeType } : {}),
+        videoBitsPerSecond: videoBitrate,
+        audioBitsPerSecond: audioBitrate,
+      });
+    } catch {
+      recorder = new MediaRecorder(canvasStream, mimeType ? { mimeType } : undefined);
+    }
+
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    video.currentTime = start;
+    await new Promise<void>((resolve) => {
+      const onSeeked = () => {
+        video.removeEventListener('seeked', onSeeked);
+        resolve();
+      };
+      video.addEventListener('seeked', onSeeked);
+      window.setTimeout(resolve, 1200);
+    });
+
+    const recordingFinished = new Promise<Blob>((resolve) => {
+      recorder.onstop = () => {
+        resolve(new Blob(chunks, { type: mimeType || (isMp4 ? 'video/mp4' : 'video/webm') }));
+      };
+    });
+
+    recorder.start(200);
+    try {
+      await video.play();
+    } catch {
+      video.muted = true;
+      await video.play().catch(() => {});
+    }
+
+    let rafId = 0;
+    await new Promise<void>((resolve) => {
+      const drawFrame = () => {
+        hdrDrawer?.drawFrame(video, 0, 0, targetW, targetH);
+        const elapsed = Math.max(0, video.currentTime - start);
+        const pct = Math.min(99, Math.round((elapsed / clipDuration) * 100));
+        opts.onProgress?.(pct);
+
+        if (video.currentTime >= end || video.ended) {
+          video.pause();
+          resolve();
+          return false;
+        }
+        return true;
+      };
+
+      const rVfc = (
+        video as unknown as {
+          requestVideoFrameCallback?: (cb: () => void) => number;
+        }
+      ).requestVideoFrameCallback;
+
+      if (typeof rVfc === 'function') {
+        const stepVfc = () => {
+          if (drawFrame()) {
+            rVfc.call(video, stepVfc);
+          }
+        };
+        rVfc.call(video, stepVfc);
+      } else {
+        const renderLoop = () => {
+          if (drawFrame()) {
+            rafId = requestAnimationFrame(renderLoop);
+          }
+        };
+        rafId = requestAnimationFrame(renderLoop);
+      }
+
+      window.setTimeout(() => {
+        cancelAnimationFrame(rafId);
+        video.pause();
+        resolve();
+      }, Math.ceil((clipDuration + 2.5) * 1000));
+    });
+
+    if (recorder.state !== 'inactive') {
+      recorder.stop();
+    }
+    const outputBlob = await recordingFinished;
+    opts.onProgress?.(100);
+
+    const ext = isMp4 ? 'mp4' : 'webm';
+    const outputFile = new File([outputBlob], `spark-480p-${Date.now()}.${ext}`, {
+      type: outputBlob.type || (isMp4 ? 'video/mp4' : 'video/webm'),
+    });
+
+    if (
+      !needsTrim &&
+      opts.sourceFile &&
+      opts.sourceFile.type.includes('mp4') &&
+      outputFile.size > opts.sourceFile.size * 1.15 &&
+      shortEdge <= 480
+    ) {
+      return {
+        file: opts.sourceFile,
+        objectUrl: opts.mediaUrl,
+        originalBytes: opts.sourceFile.size,
+        outputBytes: opts.sourceFile.size,
+      };
+    }
+
+    const objectUrl = URL.createObjectURL(outputFile);
+
+    return {
+      file: outputFile,
+      objectUrl,
+      originalBytes: opts.sourceFile?.size || 0,
+      outputBytes: outputFile.size,
+    };
+  } finally {
+    hdrDrawer?.dispose();
+    if (audioCtx) {
+      audioCtx.close().catch(() => {});
+    }
+    if (canvasStream) {
+      canvasStream.getTracks().forEach((t) => t.stop());
+    }
+    if (video.parentNode) {
+      video.pause();
+      video.parentNode.removeChild(video);
+    }
+  }
+}
+
+export async function compressVideoTo480p(
+  opts: Omit<TrimCompressOptions, 'compressDataSaver' | 'target480p'>
+): Promise<TrimCompressResult | null> {
+  return trimAndCompressVideo({
+    ...opts,
+    compressDataSaver: true,
+    target480p: true,
+  });
+}

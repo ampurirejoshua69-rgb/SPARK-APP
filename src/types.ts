@@ -1,3 +1,5 @@
+import type { VideoHdrInfo } from './lib/hdrColor';
+
 export type UserRole = 'creator' | 'hirer';
 
 export type CountryCode =
@@ -11,11 +13,54 @@ export type CountryCode =
   | 'UK'
   | 'USA';
 
-export type VideoCategory = 'Music' | 'Dance' | 'Comedy' | 'Beauty' | 'Business';
+export type VideoCategory =
+  | 'Entertainment'
+  | 'Comedy'
+  | 'Music'
+  | 'Sports'
+  | 'Technology'
+  | 'Education'
+  | 'Fashion'
+  | 'Beauty'
+  | 'Food'
+  | 'Travel'
+  | 'Business'
+  | 'Construction'
+  | 'Agriculture'
+  | 'Engineering'
+  | 'Professional services'
+  | 'Dance';
+
+export type LiveCategory = 'Business' | 'Chat' | 'Music' | 'Comedy' | 'Church' | 'Sports';
 
 export type NavTab = 'home' | 'discover' | 'create' | 'chat' | 'profile';
 
 export type FeedTab = 'for-you' | 'following' | 'live';
+
+export interface BusinessServiceItem {
+  id: string;
+  title: string;
+  priceLabel: string;
+  description: string;
+}
+
+export interface NotificationPreferences {
+  likes: boolean;
+  comments: boolean;
+  followers: boolean;
+  enquiries: boolean;
+  gifts: boolean;
+  live: boolean;
+  payments: boolean;
+  milestones: boolean;
+}
+
+export interface PrivacySettings {
+  privateAccount: boolean;
+  allowMessagesFrom: 'everyone' | 'followers';
+  allowComments: boolean;
+  allowDownloads: boolean;
+}
 
 export interface User {
   id: string;
@@ -25,9 +70,12 @@ export interface User {
   password?: string;
   role: UserRole;
   country: CountryCode;
+  countryFlag?: string;
   avatar: string;
   bio: string;
   skills: string[];
+  services?: BusinessServiceItem[];
+  verifiedJobsCount?: number;
   rating: number;
   reviewsCount: number;
   followersCount: number;
@@ -35,13 +83,20 @@ export interface User {
   savedVideoIds: string[];
   coins: number;
   diamonds: number; // 50% of received gift coins
+  realEarningsUgx?: number; // Real money balance from verified gifts/services
   totalGiftsReceived: number;
   online: boolean;
   lastSeen: string;
   isVerified?: boolean;
+  isBanned?: boolean;
+  blockedUserIds?: string[];
   businessDescription?: string;
   businessLocation?: string;
   businessPhotos?: string[];
+  notificationPrefs?: NotificationPreferences;
+  privacySettings?: PrivacySettings;
+  preferredInterests?: string[];
+  appearanceTheme?: 'dark' | 'amoled' | 'purple';
 }
 
 export interface CommentItem {
@@ -78,7 +133,7 @@ export type VideoFilterId =
 
 export type VideoQualityPreset = '4k' | '1080p' | '720p';
 
-export type PrivacySetting = 'Everyone' | 'Friends' | 'Only Me';
+export type PrivacySetting = 'Everyone' | 'Followers' | 'Friends' | 'Only Me';
 
 export type CropAspect = 'full' | '4:5' | '1:1' | '16:9';
 
@@ -129,6 +184,7 @@ export interface StoryItem {
   filterId?: VideoFilterId;
   soundId?: string;
   soundName?: string;
+  soundPreviewUrl?: string;
   textOverlays?: TextOverlayItem[];
   stickers?: StickerOverlayItem[];
   overlays?: MediaOverlayItem[];
@@ -144,8 +200,16 @@ export interface SoundTrack {
   title: string;
   artist: string;
   duration: string;
+  durationSec?: number;
   bpm: number;
   notes: number[];
+  category?: string;
+  useCount?: string;
+  previewUrl?: string;
+  coverUrl?: string;
+  source?: 'spark' | 'audius' | 'itunes' | 'deezer' | 'uploaded' | 'cloudinary';
+  isFullSong?: boolean;
+  uploadedByUserId?: string;
 }
 
 export interface VideoPost {
@@ -156,14 +220,28 @@ export interface VideoPost {
   hashtags: string[];
   category: VideoCategory;
   mediaUrl: string;
+  fallbackMediaUrl?: string;
+  coverUrl?: string;
   isVideoFile?: boolean;
   likesCount: number;
+  viewsCount?: number;
+  watchTimeSec?: number;
+  completionsCount?: number;
+  trimStartSec?: number;
+  trimEndSec?: number;
   likedByMe: boolean;
+  likedByUserIds?: string[];
   sharesCount: number;
   comments: CommentItem[];
   createdAt: string;
   soundName: string;
   soundId?: string;
+  soundPreviewUrl?: string;
+  soundDurationSec?: number;
+  soundVolume?: number; // 0-100
+  originalVolume?: number; // 0-100
+  soundStartSec?: number;
+  viewedByUserIds?: string[];
   filterId?: VideoFilterId;
   qualityLabel?: string;
   privacy?: PrivacySetting;
@@ -174,6 +252,60 @@ export interface VideoPost {
   playbackRate?: number;
   isBoosted?: boolean;
   boostDays?: number;
+  boostType?: 'video' | 'business' | 'sponsored';
+  boostPaymentRef?: string;
+  isHidden?: boolean;
+  repostedByIds?: string[];
+  duetFromCreatorHandle?: string;
+}
+
+export interface PostVideoPayload {
+  title: string;
+  caption: string;
+  hashtags: string[];
+  category: VideoCategory;
+  mediaUrl: string;
+  sourceFile?: File;
+  coverUrl?: string;
+  isVideoFile: boolean;
+  soundId?: string;
+  soundName?: string;
+  soundPreviewUrl?: string;
+  soundDurationSec?: number;
+  soundVolume?: number;
+  originalVolume?: number;
+  soundStartSec?: number;
+  filterId?: VideoFilterId;
+  qualityLabel?: string;
+  privacy?: PrivacySetting;
+  textOverlays?: TextOverlayItem[];
+  stickers?: StickerOverlayItem[];
+  overlays?: MediaOverlayItem[];
+  cropAspect?: CropAspect;
+  playbackRate?: number;
+  duetFromCreatorHandle?: string;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  needsClientProcess?: boolean;
+  compressDataSaver?: boolean;
+  hdrInfo?: VideoHdrInfo;
+}
+
+export interface BackgroundUploadJob {
+  id: string;
+  title: string;
+  thumbnailUrl?: string;
+  mediaUrl: string;
+  isVideoFile: boolean;
+  progress: number;
+  status: 'uploading' | 'complete' | 'error';
+  errorMessage?: string;
+  retryPayload: PostVideoPayload;
+  uploadSessionId?: string;
+  resumeFile?: File;
+  compressedReady?: boolean;
+  nextChunkIndex?: number;
+  totalChunks?: number;
 }
 
 export interface ChatAttachment {
@@ -183,11 +315,26 @@ export interface ChatAttachment {
   name: string;
 }
 
+export type BookingQuoteStatus = 'Pending' | 'Accepted' | 'Declined' | 'Completed';
+
+export interface BookingQuote {
+  id: string;
+  title: string;
+  amountUgx: number;
+  amountLocal: number;
+  currency: string;
+  eventDate: string;
+  location: string;
+  deliverables: string;
+  status: BookingQuoteStatus;
+}
+
 export interface ChatMessage {
   id: string;
   senderId: string;
   text: string;
   attachments?: ChatAttachment[];
+  bookingQuote?: BookingQuote;
   timestamp: string;
   isHireStarter?: boolean;
   status: 'sent' | 'delivered' | 'read';
@@ -196,13 +343,14 @@ export interface ChatMessage {
 export interface ChatThread {
   id: string;
   participantId: string;
+  participantIds?: string[];
   lastMessage: string;
   lastMessageTime: string;
   unreadCount: number;
   messages: ChatMessage[];
 }
 
-export type GiftId = 'rose' | 'star' | 'fire' | 'crown' | 'diamond';
+export type GiftId = 'rose' | 'heart' | 'diamond' | 'car' | 'lion';
 
 export interface GiftItem {
   id: GiftId;
@@ -239,11 +387,21 @@ export interface LiveComment {
   isGift?: boolean;
 }
 
+export interface LiveGuest {
+  id: string;
+  userId: string;
+  name: string;
+  avatar: string;
+  isMuted: boolean;
+  isSpeaking: boolean;
+  joinedAt: number;
+}
+
 export interface LiveStream {
   id: string;
   creatorId: string;
   title: string;
-  category: VideoCategory;
+  category: LiveCategory | VideoCategory;
   coverImage: string;
   isLive: boolean;
   viewersCount: number;
@@ -254,15 +412,20 @@ export interface LiveStream {
   giftsCount: number;
   startedAt: number;
   comments: LiveComment[];
+  pinnedComment?: LiveComment | null;
+  guests?: LiveGuest[];
 }
 
 export type NotificationType =
   | 'like'
+  | 'comment'
   | 'follower'
   | 'message'
+  | 'enquiry'
   | 'gift'
   | 'live'
-  | 'payment';
+  | 'payment'
+  | 'milestone';
 
 export interface NotificationItem {
   id: string;
@@ -271,8 +434,11 @@ export interface NotificationItem {
   body: string;
   time: string;
   read: boolean;
+  recipientUserId?: string;
   targetUserId?: string;
   targetLiveId?: string;
+  targetVideoId?: string;
+  targetEnquiryId?: string;
 }
 
 export interface CoinPackage {
@@ -300,7 +466,7 @@ export interface CoinPurchase {
   createdAt: string;
 }
 
-export type CashOutStatus = 'Pending' | 'Successful';
+export type CashOutStatus = 'Pending' | 'Successful' | 'Rejected';
 
 export interface CashOutRecord {
   id: string;
@@ -314,6 +480,19 @@ export interface CashOutRecord {
   date: string;
 }
 
+export interface ReportItem {
+  id: string;
+  targetType: 'video' | 'user';
+  targetId: string;
+  targetTitle: string;
+  targetUserId?: string;
+  targetUserName?: string;
+  reporterId: string;
+  reporterName: string;
+  reason: string;
+  createdAt: string;
+}
+
 export interface CreatorReview {
   id: string;
   creatorId: string;
@@ -325,8 +504,82 @@ export interface CreatorReview {
   createdAt: string;
 }
 
+export interface EnquiryAttachment {
+  id: string;
+  name: string;
+  type: 'image' | 'video' | 'file';
+  url: string;
+}
+
+export interface EnquiryReply {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface BusinessEnquiry {
+  id: string;
+  creatorId: string;
+  senderId: string;
+  senderName: string;
+  senderHandle: string;
+  senderAvatar: string;
+  whatWanted: string;
+  whenNeeded: string;
+  requirements: string;
+  attachments: EnquiryAttachment[];
+  status: 'pending' | 'replied' | 'completed';
+  replies: EnquiryReply[];
+  createdAt: string;
+}
+
+export interface PaymentReceipt {
+  id: string;
+  txRef: string;
+  payerId: string;
+  payerName: string;
+  recipientId?: string;
+  recipientName?: string;
+  purpose: 'coins' | 'gift' | 'boost';
+  targetId?: string;
+  targetLabel?: string;
+  method: string;
+  country: CountryCode;
+  currency: string;
+  amountLocal: number;
+  ugxAmount: number;
+  feeUgx: number;
+  netUgx: number;
+  status: 'successful' | 'failed' | 'cancelled';
+  provider: 'flutterwave';
+  createdAt: string;
+}
+
+export interface AnalyticsEvent {
+  id: string;
+  eventType:
+    | 'session'
+    | 'watch'
+    | 'completion'
+    | 'upload_success'
+    | 'upload_fail'
+    | 'playback_success'
+    | 'playback_fail'
+    | 'business_visit'
+    | 'crash';
+  userId?: string;
+  targetId?: string;
+  durationSec?: number;
+  createdAt: number;
+}
+
 export interface AppState {
   currentUserId: string | null;
+  adminEmail?: string | null;
+  dataSaver?: boolean;
+  tapToPlayVideos?: boolean;
   users: User[];
   videos: VideoPost[];
   stories: StoryItem[];
@@ -337,4 +590,9 @@ export interface AppState {
   cashOuts: CashOutRecord[];
   notifications: NotificationItem[];
   reviews: CreatorReview[];
+  reports: ReportItem[];
+  enquiries?: BusinessEnquiry[];
+  paymentReceipts?: PaymentReceipt[];
+  analyticsEvents?: AnalyticsEvent[];
+  uploadedSounds?: SoundTrack[];
 }

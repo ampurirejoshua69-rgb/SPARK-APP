@@ -13,9 +13,10 @@ import {
   Upload,
   Video,
 } from 'lucide-react';
-import { CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
+import { CATEGORIES, LIVE_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getFilterClassName, NATURAL_BRIGHT_CLASS, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
-import { SoundTrack, User, VideoCategory, VideoFilterId, VideoQualityPreset } from '../types';
+import { LiveCategory, SoundTrack, User, VideoCategory, VideoFilterId, VideoQualityPreset } from '../types';
+import { MusicPickerPanel } from './MusicPickerPanel';
 
 interface CreateViewProps {
   currentUser: User;
@@ -26,13 +27,20 @@ interface CreateViewProps {
     hashtags: string[];
     category: VideoCategory;
     mediaUrl: string;
+    sourceFile?: File;
     isVideoFile: boolean;
     soundId?: string;
     soundName?: string;
+    soundPreviewUrl?: string;
+    soundDurationSec?: number;
+    soundVolume?: number;
+    originalVolume?: number;
+    soundStartSec?: number;
     filterId?: VideoFilterId;
     qualityLabel?: string;
   }) => void;
-  onStartLive: (title: string, category: VideoCategory) => void;
+  onStartLive: (title: string, category: LiveCategory) => void;
+  dataSaver?: boolean;
 }
 
 const QUALITY_CONFIGS: Record<
@@ -108,6 +116,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
   initialMode = 'video',
   onPostVideo,
   onStartLive,
+  dataSaver = true,
 }) => {
   const [mode, setMode] = useState<'video' | 'live'>(initialMode);
 
@@ -118,20 +127,25 @@ export const CreateView: React.FC<CreateViewProps> = ({
   // Video Source: camera record vs upload vs preset
   const [sourceTab, setSourceTab] = useState<'upload' | 'camera'>('upload');
   const [uploadedUrl, setUploadedUrl] = useState<string>('');
+  const [uploadedFile, setUploadedFile] = useState<File | undefined>(undefined);
   const [isVideoFile, setIsVideoFile] = useState(false);
   const [sampleUrl, setSampleUrl] = useState(STUDIO_SAMPLE_CLIPS[0].url);
   const [caption, setCaption] = useState('');
   const [hashtagsRaw, setHashtagsRaw] = useState('#KampalaCreators #SparkLive');
-  const [category, setCategory] = useState<VideoCategory>('Dance');
+  const [category, setCategory] = useState<VideoCategory>('Music');
   const [selectedFilter, setSelectedFilter] = useState<VideoFilterId>('none');
-  const [selectedSound, setSelectedSound] = useState<SoundTrack>(TRENDING_SOUNDS[0]);
+  const [selectedSound, setSelectedSound] = useState<SoundTrack | null>(null);
+  const [soundVolume, setSoundVolume] = useState<number>(85);
+  const [originalVolume, setOriginalVolume] = useState<number>(100);
+  const [soundStartSec, setSoundStartSec] = useState<number>(0);
+  const [showMusicModal, setShowMusicModal] = useState(false);
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
 
   // Camera Recorder state
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-  const [videoQuality, setVideoQuality] = useState<VideoQualityPreset>('1080p');
-  const [detectedQuality, setDetectedQuality] = useState<string>('1080p HD');
+  const [videoQuality, setVideoQuality] = useState<VideoQualityPreset>(dataSaver ? '720p' : '1080p');
+  const [detectedQuality, setDetectedQuality] = useState<string>(dataSaver ? '720p Data Saver' : '1080p HD');
   const [recordCameraReady, setRecordCameraReady] = useState(false);
   const [recordCameraError, setRecordCameraError] = useState<string | null>(null);
   const [cameraRetryTick, setCameraRetryTick] = useState(0);
@@ -144,8 +158,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const recordTimerRef = useRef<number | null>(null);
 
   // Go Live setup state
-  const [liveTitle, setLiveTitle] = useState(`${currentUser.name}'s Live Hangout`);
-  const [liveCategory, setLiveCategory] = useState<VideoCategory>('Music');
+  const [liveTitle, setLiveTitle] = useState('Chilling in Kampala');
+  const [liveCategory, setLiveCategory] = useState<LiveCategory>('Chat');
   const [cameraReady, setCameraReady] = useState(false);
 
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -175,19 +189,12 @@ export const CreateView: React.FC<CreateViewProps> = ({
       navigator.mediaDevices
         .getUserMedia({
           video: {
-            facingMode: 'user',
-            width: { ideal: 1920 },
-            height: { ideal: 1080 },
-            frameRate: { ideal: 60, min: 24 },
+            facingMode: { ideal: 'user' },
+            width: { ideal: dataSaver ? 854 : 1280 },
+            height: { ideal: dataSaver ? 480 : 720 },
           },
           audio: false,
         })
-        .catch(() =>
-          navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
-            audio: false,
-          })
-        )
         .catch(() => navigator.mediaDevices.getUserMedia({ video: true, audio: false }))
         .then((stream) => {
           if (cancelled) {
@@ -356,8 +363,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
       try {
         recorder = new MediaRecorder(recordStreamRef.current, {
           ...(supportedMime ? { mimeType: supportedMime } : {}),
-          videoBitsPerSecond: q.videoBitsPerSecond,
-          audioBitsPerSecond: q.audioBitsPerSecond,
+          videoBitsPerSecond: dataSaver ? Math.min(q.videoBitsPerSecond, 2_000_000) : q.videoBitsPerSecond,
+          audioBitsPerSecond: dataSaver ? 96_000 : q.audioBitsPerSecond,
         });
       } catch {
         recorder = supportedMime
@@ -370,10 +377,12 @@ export const CreateView: React.FC<CreateViewProps> = ({
         }
       };
       recorder.onstop = () => {
-        const blob = new Blob(recordedChunksRef.current, {
-          type: supportedMime || 'video/webm',
-        });
-        const url = URL.createObjectURL(blob);
+        const mime = supportedMime || 'video/webm';
+        const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+        const blob = new Blob(recordedChunksRef.current, { type: mime });
+        const recordedFile = new File([blob], `spark-cam-${Date.now()}.${ext}`, { type: mime });
+        const url = URL.createObjectURL(recordedFile);
+        setUploadedFile(recordedFile);
         setUploadedUrl(url);
         setIsVideoFile(true);
         setSourceTab('upload');
@@ -418,6 +427,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
     const detectedVideo =
       file.type.startsWith('video/') ||
       /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
+    setUploadedFile(file);
     setUploadedUrl(url);
     setIsVideoFile(detectedVideo);
     setSourceTab('upload');
@@ -427,10 +437,6 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const handlePost = (e: React.FormEvent) => {
     e.preventDefault();
     setVideoError(null);
-    if (!caption.trim()) {
-      setVideoError('Please add a caption for your post.');
-      return;
-    }
 
     const parsedTags = hashtagsRaw
       .split(/\s+/)
@@ -439,18 +445,27 @@ export const CreateView: React.FC<CreateViewProps> = ({
       .map((t) => (t.startsWith('#') ? t : `#${t}`));
 
     const mediaUrl = uploadedUrl || sampleUrl;
+    const trimmedCaption = caption.trim();
     soundEngine.stop();
     setPlayingSoundId(null);
 
     onPostVideo({
-      title: caption.trim().slice(0, 40),
-      caption: caption.trim(),
+      title: trimmedCaption ? trimmedCaption.slice(0, 40) : 'New SPARK video',
+      caption: trimmedCaption,
       hashtags: parsedTags.length ? parsedTags : ['#SparkLive'],
       category,
       mediaUrl,
+      sourceFile: uploadedUrl ? uploadedFile : undefined,
       isVideoFile: uploadedUrl ? isVideoFile : false,
-      soundId: selectedSound.id,
-      soundName: `${selectedSound.title} · ${selectedSound.artist}`,
+      soundId: selectedSound?.id,
+      soundName: selectedSound
+        ? `${selectedSound.title} - ${selectedSound.artist}`
+        : 'Original sound',
+      soundPreviewUrl: selectedSound?.previewUrl,
+      soundDurationSec: selectedSound?.durationSec,
+      soundVolume,
+      originalVolume,
+      soundStartSec,
       filterId: selectedFilter,
       qualityLabel: uploadedUrl ? detectedQuality : '1080p HD',
     });
@@ -496,10 +511,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
                 setPlayingSoundId(null);
                 setMode('live');
               }}
-              className={`min-h-[42px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+              className={`min-h-[42px] px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
                 mode === 'live'
-                  ? 'bg-[#7C3AED] text-white'
-                  : 'text-zinc-400 hover:text-white'
+                  ? 'bg-[#8000FF] text-white shadow-md shadow-[#8000FF]/40'
+                  : 'bg-[#8000FF]/20 text-[#E9D5FF] hover:bg-[#8000FF]/35 hover:text-white'
               }`}
             >
               <Radio className="h-4 w-4" />
@@ -664,7 +679,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
                             getResolutionLabelFromDims(v.videoWidth, v.videoHeight)
                           );
                         }}
-                        className={`h-full w-full object-cover transform-gpu ${filterClass}`}
+                        className={`h-full w-full object-cover ${filterClass}`}
                       />
                     ) : (
                       <img
@@ -690,10 +705,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
                     <div className="absolute bottom-3 left-3 right-3">
                       <label className="w-full min-h-[44px] rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer hover:border-[#7C3AED]">
                         <Upload className="h-4 w-4 text-[#A78BFA]" />
-                        {uploadedUrl ? 'Change Photo / Video' : 'Upload Photo or Video'}
+                        {uploadedUrl ? 'Change Photo / Video' : 'Gallery (Videos & Photos)'}
                         <input
                           type="file"
-                          accept="video/*,image/*"
+                          accept="image/*,video/*"
                           onChange={handleFileChange}
                           className="hidden"
                         />
@@ -809,27 +824,103 @@ export const CreateView: React.FC<CreateViewProps> = ({
               </div>
             </div>
 
-            {/* Trending Sounds / Music Picker */}
+            {/* Add Music / Sounds Picker */}
             <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
-                  <Music2 className="h-4 w-4 text-[#A78BFA]" />
-                  Add Trending Sound
-                </p>
-                <span className="text-[11px] text-[#C4B5FD] font-semibold">
-                  Selected: {selectedSound.title}
-                </span>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <Music2 className="h-4 w-4 text-[#A78BFA]" />
+                    {selectedSound
+                      ? `Now using: ${selectedSound.title} - ${selectedSound.artist}`
+                      : 'Original sound only'}
+                  </p>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    {selectedSound
+                      ? `Music ${soundVolume}% / Video ${originalVolume}% · Start ${soundStartSec}s`
+                      : 'Search any song worldwide or pick Afrobeats, Amapiano, Gospel, Hip Hop, Comedy, or Uganda sounds'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMusicModal(true)}
+                  className="px-3.5 py-2 rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Music2 className="h-3.5 w-3.5" />
+                  Add Music / Sounds
+                </button>
               </div>
+
+              {selectedSound && (
+                <div className="grid sm:grid-cols-3 gap-3 pt-2 border-t border-zinc-800/80">
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-300 mb-1">
+                      <span>Music Volume</span>
+                      <span className="font-mono font-bold">{soundVolume}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={soundVolume}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setSoundVolume(v);
+                        soundEngine.setVolume(v / 100);
+                      }}
+                      className="w-full accent-[#8000FF] cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-300 mb-1">
+                      <span>Original Video Volume</span>
+                      <span className="font-mono font-bold">{originalVolume}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={originalVolume}
+                      onChange={(e) => setOriginalVolume(Number(e.target.value))}
+                      className="w-full accent-[#8000FF] cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-300 mb-1">
+                      <span>Trim Music Start Point</span>
+                      <span className="font-mono font-bold text-[#C4B5FD]">{soundStartSec}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={(() => {
+                        if (selectedSound?.durationSec && selectedSound.durationSec > 5) {
+                          return Math.max(10, Math.floor(selectedSound.durationSec - 5));
+                        }
+                        const parts = (selectedSound?.duration || '').split(':').map(Number);
+                        if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+                          return Math.max(10, parts[0] * 60 + parts[1] - 5);
+                        }
+                        return 180;
+                      })()}
+                      step={1}
+                      value={soundStartSec}
+                      onChange={(e) => setSoundStartSec(Number(e.target.value))}
+                      className="w-full accent-[#8000FF] cursor-pointer"
+                    />
+                  </div>
+                </div>
+              )}
+
               <div className="grid sm:grid-cols-2 gap-2">
-                {TRENDING_SOUNDS.map((track) => {
-                  const isSelected = selectedSound.id === track.id;
+                {TRENDING_SOUNDS.slice(0, 4).map((track) => {
+                  const isSelected = selectedSound?.id === track.id;
                   const isPlaying = playingSoundId === track.id;
                   return (
                     <div
                       key={track.id}
                       className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
                         isSelected
-                          ? 'border-[#7C3AED] bg-[#7C3AED]/15'
+                          ? 'border-[#8000FF] bg-[#8000FF]/15'
                           : 'border-zinc-800 bg-zinc-900'
                       }`}
                     >
@@ -842,14 +933,14 @@ export const CreateView: React.FC<CreateViewProps> = ({
                           {track.title}
                         </p>
                         <p className="text-[11px] text-zinc-400 truncate">
-                          {track.artist} · {track.duration}
+                          {track.artist} · {track.useCount || track.duration}
                         </p>
                       </button>
                       <button
                         type="button"
                         onClick={() => handleToggleSoundPreview(track)}
                         aria-label={isPlaying ? `Stop ${track.title}` : `Preview ${track.title}`}
-                        className="h-8 w-8 rounded-full bg-zinc-800 hover:bg-[#7C3AED] text-white flex items-center justify-center shrink-0 transition-colors"
+                        className="h-8 w-8 rounded-full bg-zinc-800 hover:bg-[#8000FF] text-white flex items-center justify-center shrink-0 transition-colors"
                       >
                         {isPlaying ? (
                           <Pause className="h-3.5 w-3.5" />
@@ -938,29 +1029,29 @@ export const CreateView: React.FC<CreateViewProps> = ({
                     Earn Real Diamonds Live
                   </p>
                   <p className="text-xs text-zinc-300 leading-relaxed">
-                    Viewers send Roses (10), Stars (50), Fires (100), Crowns (500), and Diamonds (1,000). You earn 50% Diamonds and SPARK earns 50%.
+                    Viewers send Roses (10), Hearts (50), Diamonds (100), Cars (500), and Lions (1,000). Host gets 50% and SPARK gets 50%.
                   </p>
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    Live Stream Title
+                    Live Title
                   </label>
                   <input
                     type="text"
                     value={liveTitle}
                     onChange={(e) => setLiveTitle(e.target.value)}
-                    placeholder="What are you doing live?"
+                    placeholder="Chilling in Kampala"
                     className="w-full min-h-[46px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                    Category
+                    Choose Category
                   </label>
                   <div className="flex flex-wrap gap-2">
-                    {CATEGORIES.map((cat) => (
+                    {LIVE_CATEGORIES.map((cat) => (
                       <button
                         key={cat}
                         type="button"
@@ -971,7 +1062,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
                             : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-white'
                         }`}
                       >
-                        {cat === 'Business' ? 'BUSINESS' : cat}
+                        {cat}
                       </button>
                     ))}
                   </div>
@@ -985,16 +1076,35 @@ export const CreateView: React.FC<CreateViewProps> = ({
                       liveCategory
                     )
                   }
-                  className="w-full min-h-[50px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#7C3AED]/30 transition-colors"
+                  className="w-full min-h-[50px] rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#8000FF]/35 transition-colors"
                 >
                   <Radio className="h-4 w-4" />
-                  Start Live Now
+                  Go Live Now
                 </button>
               </div>
             </div>
           </div>
         )}
       </div>
+
+      {showMusicModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-0 sm:p-4">
+          <div className="w-full h-full sm:max-w-md sm:h-[85dvh] sm:rounded-3xl overflow-hidden border border-zinc-800 bg-zinc-950">
+            <MusicPickerPanel
+              selectedSound={selectedSound}
+              soundVolume={soundVolume}
+              originalVolume={originalVolume}
+              soundStartSec={soundStartSec}
+              videoDurationSec={180}
+              onSelectSound={setSelectedSound}
+              onChangeSoundVolume={setSoundVolume}
+              onChangeOriginalVolume={setOriginalVolume}
+              onChangeSoundStartSec={setSoundStartSec}
+              onClose={() => setShowMusicModal(false)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

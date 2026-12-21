@@ -19,12 +19,19 @@ import {
   Type,
   Users,
   X,
+  Scissors,
 } from 'lucide-react';
 import { CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
+import {
+  createHdrAwareCanvasDrawer,
+  detectVideoHdrInfo,
+  VideoHdrInfo,
+} from '../lib/hdrColor';
 import { getFilterClassName, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
 import {
   CropAspect,
   MediaOverlayItem,
+  PostVideoPayload,
   PrivacySetting,
   SoundTrack,
   StickerOverlayItem,
@@ -39,10 +46,13 @@ import {
   OverlayControlPanel,
   OverlayStaticRenderer,
 } from './OverlayStudioLayer';
+import { MusicPickerPanel } from './MusicPickerPanel';
 
 interface PostEditScreenProps {
   currentUser: User;
   captured: CapturedMediaPayload;
+  initialStep?: 'edit' | 'post';
+  dataSaver?: boolean;
   onBackToCamera: () => void;
   onClose: () => void;
   onPostStory: (payload: {
@@ -51,6 +61,7 @@ interface PostEditScreenProps {
     filterId: VideoFilterId;
     soundId?: string;
     soundName?: string;
+    soundPreviewUrl?: string;
     textOverlays: TextOverlayItem[];
     stickers: StickerOverlayItem[];
     overlays: MediaOverlayItem[];
@@ -58,24 +69,7 @@ interface PostEditScreenProps {
     playbackRate: number;
     privacy: PrivacySetting;
   }) => void;
-  onPostFeed: (payload: {
-    title: string;
-    caption: string;
-    hashtags: string[];
-    category: VideoCategory;
-    mediaUrl: string;
-    isVideoFile: boolean;
-    soundId?: string;
-    soundName?: string;
-    filterId?: VideoFilterId;
-    qualityLabel?: string;
-    privacy: PrivacySetting;
-    textOverlays: TextOverlayItem[];
-    stickers: StickerOverlayItem[];
-    overlays: MediaOverlayItem[];
-    cropAspect: CropAspect;
-    playbackRate: number;
-  }) => void;
+  onPostFeed: (payload: PostVideoPayload) => Promise<{ ok: boolean; error?: string }> | void;
 }
 
 const TEXT_COLORS = ['#FFFFFF', '#000000', '#7C3AED', '#FBBF24', '#FB7185', '#22D3EE'];
@@ -115,12 +109,14 @@ export function getCropFrameClass(crop?: CropAspect): string {
 export const PostEditScreen: React.FC<PostEditScreenProps> = ({
   currentUser,
   captured,
+  initialStep = 'edit',
+  dataSaver = true,
   onBackToCamera,
   onClose,
   onPostStory,
   onPostFeed,
 }) => {
-  const [step, setStep] = useState<'edit' | 'post'>('edit');
+  const [step, setStep] = useState<'edit' | 'post'>(initialStep);
 
   // Media & Toggle Photo / Video
   const [mediaMode, setMediaMode] = useState<'video' | 'photo'>(
@@ -131,13 +127,34 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
   );
   const [isPaused, setIsPaused] = useState(false);
 
-  // Sound Search & Attach
-  const initialSound = captured.soundId
-    ? TRENDING_SOUNDS.find((s) => s.id === captured.soundId) || null
-    : null;
+  // Sound Search & Attach (defaults to "Original sound" unless user picked a track)
+  const initialSound =
+    captured.soundTrack ||
+    (captured.soundId
+      ? TRENDING_SOUNDS.find((s) => s.id === captured.soundId) || null
+      : null);
   const [selectedSound, setSelectedSound] = useState<SoundTrack | null>(initialSound);
+  const [soundVolume, setSoundVolume] = useState<number>(captured.soundVolume ?? 85);
+  const [originalVolume, setOriginalVolume] = useState<number>(captured.originalVolume ?? 100);
+  const [soundStartSec, setSoundStartSec] = useState<number>(captured.soundStartSec ?? 0);
+  const [showMusicModal, setShowMusicModal] = useState(false);
+  const [isPreviewingMix, setIsPreviewingMix] = useState(false);
   const [soundSearch, setSoundSearch] = useState('');
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
+
+  // Choose Cover (pick frame from video as thumbnail)
+  const [coverFrames, setCoverFrames] = useState<string[]>([]);
+  const [selectedCoverUrl, setSelectedCoverUrl] = useState<string | null>(
+    captured.isVideoFile ? null : captured.mediaUrl
+  );
+  const [coverScrubPct, setCoverScrubPct] = useState<number>(10);
+  const [videoDurationSec, setVideoDurationSec] = useState<number>(0);
+  const [trimStartSec, setTrimStartSec] = useState<number>(0);
+  const [trimEndSec, setTrimEndSec] = useState<number>(0);
+  // Default OFF so uploads always keep original colors, brightness, contrast & max resolution
+  const [compressEnabled, setCompressEnabled] = useState<boolean>(false);
+  const [hdrInfo, setHdrInfo] = useState<VideoHdrInfo | null>(null);
+  const [convertHdrToSdr, setConvertHdrToSdr] = useState<boolean>(true);
 
   // Right-side Tools State
   const [activeTool, setActiveTool] = useState<
@@ -163,9 +180,17 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
     id: string;
   } | null>(null);
 
-  // Final Post Form State (Next Screen)
-  const [caption, setCaption] = useState('');
-  const [hashtagsRaw, setHashtagsRaw] = useState('#SparkLive #KampalaCreators');
+  // Final Post Form State (Post Screen)
+  const [caption, setCaption] = useState(
+    captured.duetFromCreatorHandle
+      ? `Duet with ${captured.duetFromCreatorHandle} `
+      : ''
+  );
+  const [hashtagsRaw, setHashtagsRaw] = useState(
+    captured.duetFromCreatorHandle
+      ? '#Duet #spark #kampala #uganda'
+      : '#spark #kampala #uganda'
+  );
   const [category, setCategory] = useState<VideoCategory>('Dance');
   const [postError, setPostError] = useState<string | null>(null);
 
@@ -177,6 +202,149 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
       soundEngine.stop();
     };
   }, []);
+
+  // Detect HDR color metadata on uploaded or captured video
+  useEffect(() => {
+    if (!captured.isVideoFile) {
+      setHdrInfo(null);
+      return;
+    }
+    let cancelled = false;
+    detectVideoHdrInfo(captured.sourceFile).then((info) => {
+      if (!cancelled) setHdrInfo(info);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [captured.isVideoFile, captured.sourceFile, captured.mediaUrl]);
+
+  // Extract 5 sample video frames for Choose Cover when entering Post screen
+  useEffect(() => {
+    if (step !== 'post' || mediaMode !== 'video' || !captured.isVideoFile) return;
+    let cancelled = false;
+
+    const extractFrames = async () => {
+      try {
+        const probe = document.createElement('video');
+        probe.crossOrigin = 'anonymous';
+        probe.muted = true;
+        probe.playsInline = true;
+        probe.preload = 'auto';
+        probe.src = captured.mediaUrl;
+
+        await new Promise<void>((resolve) => {
+          probe.onloadeddata = () => resolve();
+          probe.onerror = () => resolve();
+          window.setTimeout(resolve, 2500);
+        });
+
+        const frameHdrInfo = await detectVideoHdrInfo(captured.sourceFile, probe);
+        if (!cancelled && frameHdrInfo.isHdr) {
+          setHdrInfo(frameHdrInfo);
+        }
+
+        const dur = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 4;
+        if (!cancelled) {
+          setVideoDurationSec(dur);
+          setTrimEndSec((prev) => (prev <= 0 || prev > dur ? Math.round(dur * 10) / 10 : prev));
+        }
+
+        const w = 360;
+        const h = 640;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: false });
+        if (!ctx) return;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        const drawer = createHdrAwareCanvasDrawer(ctx, w, h, frameHdrInfo);
+
+        const fractions = [0.05, 0.25, 0.5, 0.75, 0.92];
+        const frames: string[] = [];
+
+        for (const frac of fractions) {
+          if (cancelled) break;
+          await new Promise<void>((resolve) => {
+            const onSeeked = () => {
+              probe.removeEventListener('seeked', onSeeked);
+              resolve();
+            };
+            probe.addEventListener('seeked', onSeeked);
+            probe.currentTime = Math.min(Math.max(0.05, dur * frac), Math.max(0.05, dur - 0.1));
+            window.setTimeout(() => {
+              probe.removeEventListener('seeked', onSeeked);
+              resolve();
+            }, 600);
+          });
+
+          try {
+            const vw = probe.videoWidth || w;
+            const vh = probe.videoHeight || h;
+            const scale = Math.max(w / vw, h / vh);
+            const dw = vw * scale;
+            const dh = vh * scale;
+            drawer.drawFrame(probe, (w - dw) / 2, (h - dh) / 2, dw, dh);
+            frames.push(canvas.toDataURL('image/jpeg', 0.9));
+          } catch {
+            // Skip tainted frames safely
+          }
+        }
+        drawer.dispose();
+
+        if (!cancelled && frames.length > 0) {
+          setCoverFrames(frames);
+          setSelectedCoverUrl((prev) => prev || frames[0]);
+        }
+      } catch {
+        // Ignore cover extraction errors gracefully
+      }
+    };
+
+    extractFrames();
+    return () => {
+      cancelled = true;
+    };
+  }, [step, mediaMode, captured.isVideoFile, captured.mediaUrl, captured.sourceFile]);
+
+  const handleScrubCoverFrame = (pct: number) => {
+    setCoverScrubPct(pct);
+    if (!captured.isVideoFile || mediaMode !== 'video') return;
+    const probe = document.createElement('video');
+    probe.crossOrigin = 'anonymous';
+    probe.muted = true;
+    probe.playsInline = true;
+    probe.src = captured.mediaUrl;
+    probe.onloadeddata = () => {
+      const dur = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : videoDurationSec || 4;
+      probe.currentTime = Math.min(Math.max(0, (pct / 100) * dur), Math.max(0.05, dur - 0.05));
+    };
+    probe.onseeked = async () => {
+      try {
+        const w = 360;
+        const h = 640;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: false });
+        if (!ctx) return;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        const frameHdrInfo = hdrInfo || (await detectVideoHdrInfo(captured.sourceFile, probe));
+        const drawer = createHdrAwareCanvasDrawer(ctx, w, h, frameHdrInfo);
+        const vw = probe.videoWidth || w;
+        const vh = probe.videoHeight || h;
+        const scale = Math.max(w / vw, h / vh);
+        const dw = vw * scale;
+        const dh = vh * scale;
+        drawer.drawFrame(probe, (w - dw) / 2, (h - dh) / 2, dw, dh);
+        drawer.dispose();
+        setSelectedCoverUrl(canvas.toDataURL('image/jpeg', 0.9));
+      } catch {
+        // Ignore if cross-origin
+      }
+    };
+  };
 
   useEffect(() => {
     const v = videoRef.current;
@@ -273,8 +441,9 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
       filterId: selectedFilter,
       soundId: selectedSound?.id,
       soundName: selectedSound
-        ? `${selectedSound.title} · ${selectedSound.artist}`
+        ? `${selectedSound.title} - ${selectedSound.artist}`
         : `Original Audio · ${currentUser.name}`,
+      soundPreviewUrl: selectedSound?.previewUrl,
       textOverlays,
       stickers,
       overlays,
@@ -286,10 +455,8 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
 
   const handleSubmitFeedPost = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!caption.trim()) {
-      setPostError('Please add a caption for your post.');
-      return;
-    }
+    setPostError(null);
+
     const parsedTags = hashtagsRaw
       .split(/\s+/)
       .map((t) => t.trim())
@@ -299,25 +466,54 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
     soundEngine.stop();
     setPlayingSoundId(null);
 
-    onPostFeed({
-      title: caption.trim().slice(0, 40),
-      caption: caption.trim(),
-      hashtags: parsedTags.length ? parsedTags : ['#SparkLive'],
+    const needsTrim =
+      effectiveIsVideo &&
+      videoDurationSec > 0 &&
+      (trimStartSec > 0.2 || (trimEndSec > 0 && trimEndSec < videoDurationSec - 0.3));
+    const needsHdrConvert = Boolean(effectiveIsVideo && hdrInfo?.isHdr && convertHdrToSdr);
+    const needsClientProcess = Boolean(
+      effectiveIsVideo && (needsTrim || compressEnabled || needsHdrConvert)
+    );
+
+    const soundLabel = selectedSound
+      ? `${selectedSound.title} - ${selectedSound.artist}`
+      : 'Original sound';
+    const trimmedCaption = caption.trim();
+
+    void onPostFeed({
+      title: trimmedCaption ? trimmedCaption.slice(0, 40) : 'New SPARK video',
+      caption: trimmedCaption,
+      hashtags: parsedTags.length ? parsedTags : ['#spark', '#kampala', '#uganda'],
       category,
       mediaUrl: activeMediaUrl,
+      sourceFile: captured.sourceFile,
+      coverUrl: selectedCoverUrl || coverFrames[0] || (!effectiveIsVideo ? activeMediaUrl : undefined),
       isVideoFile: effectiveIsVideo,
       soundId: selectedSound?.id,
-      soundName: selectedSound
-        ? `${selectedSound.title} · ${selectedSound.artist}`
-        : `Original Audio · ${currentUser.name}`,
+      soundName: soundLabel,
+      soundPreviewUrl: selectedSound?.previewUrl,
+      soundDurationSec: selectedSound?.durationSec,
+      soundVolume,
+      originalVolume,
+      soundStartSec,
       filterId: selectedFilter,
-      qualityLabel: captured.qualityLabel,
+      qualityLabel: compressEnabled
+        ? 'Data Saver'
+        : needsHdrConvert
+        ? 'SDR True Color'
+        : captured.qualityLabel || 'Original',
       privacy,
       textOverlays,
       stickers,
       overlays,
       cropAspect,
       playbackRate: captured.playbackRate || 1,
+      duetFromCreatorHandle: captured.duetFromCreatorHandle,
+      trimStartSec: needsTrim ? trimStartSec : undefined,
+      trimEndSec: needsTrim ? trimEndSec : undefined,
+      needsClientProcess,
+      compressDataSaver: compressEnabled,
+      hdrInfo: hdrInfo || undefined,
     });
   };
 
@@ -329,8 +525,9 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
       s.artist.toLowerCase().includes(soundSearch.toLowerCase())
   );
 
-  // Step 3: Post Screen (after tapping Next)
+  // Step 3: Post Screen (Preview + Caption + Hashtags + 5 Songs + Choose Cover + Privacy + Big Purple POST)
   if (step === 'post') {
+    const autoSuggestedTags = ['#spark', '#kampala', '#uganda', '#SparkLive', '#Trending'];
     return (
       <div className="fixed inset-0 z-50 bg-black text-white flex items-center justify-center">
         <div className="h-full w-full lg:max-w-[480px] lg:h-[calc(100dvh-24px)] lg:rounded-3xl bg-zinc-950 lg:border lg:border-zinc-800 flex flex-col overflow-hidden">
@@ -342,9 +539,9 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
               className="min-h-[40px] px-2 flex items-center gap-1.5 text-sm font-semibold text-zinc-300 hover:text-white"
             >
               <ArrowLeft className="h-4 w-4" />
-              Back
+              Edit
             </button>
-            <h2 className="font-display text-base font-bold text-white">Post to SPARK</h2>
+            <h2 className="font-display text-base font-bold text-white">Post Video</h2>
             <button
               type="button"
               onClick={() => {
@@ -359,9 +556,9 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
           </div>
 
           <form onSubmit={handleSubmitFeedPost} className="flex-1 overflow-y-auto p-5 space-y-5">
-            {/* Preview Card */}
+            {/* Playable Video Preview + Selected Cover */}
             <div className="flex gap-3.5 items-start">
-              <div className="w-24 aspect-[9/16] rounded-xl overflow-hidden bg-black border border-zinc-800 shrink-0 relative flex items-center justify-center">
+              <div className="w-28 aspect-[9/16] rounded-xl overflow-hidden bg-black border border-zinc-800 shrink-0 relative flex items-center justify-center">
                 {effectiveIsVideo ? (
                   <video
                     src={activeMediaUrl}
@@ -380,21 +577,66 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                   />
                 )}
                 <OverlayStaticRenderer overlays={overlays} compact />
+                <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-white">
+                  Preview
+                </span>
               </div>
 
-              <div className="flex-1 space-y-2">
-                <p className="text-xs font-semibold text-zinc-400">
-                  {mediaMode === 'video' ? 'Video Post' : 'Photo Post'} · {privacy}
+              <div className="flex-1 space-y-2.5 min-w-0">
+                <p className="text-xs font-semibold text-zinc-300">
+                  {mediaMode === 'video' ? 'Video Ready to Post' : 'Photo Ready to Post'} · {privacy}
                 </p>
-                {selectedSound && (
-                  <p className="text-xs font-semibold text-[#C4B5FD] flex items-center gap-1.5">
-                    <Music2 className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{selectedSound.title}</span>
-                  </p>
+                <div className="rounded-xl bg-[#8000FF]/15 border border-[#8000FF]/35 px-2.5 py-1.5 flex items-center gap-1.5">
+                  <Music2 className="h-3.5 w-3.5 text-[#C4B5FD] shrink-0" />
+                  <span className="text-xs font-semibold text-white truncate">
+                    Now using:{' '}
+                    {selectedSound
+                      ? `${selectedSound.title} - ${selectedSound.artist}`
+                      : 'Original sound'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowMusicModal(true)}
+                    className="px-3 py-1.5 rounded-lg bg-[#8000FF] hover:bg-[#6D28D9] text-white text-[11px] font-bold flex items-center gap-1.5"
+                  >
+                    <Music2 className="h-3.5 w-3.5" />
+                    Add Music / Sounds
+                  </button>
+                  {selectedSound && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isPreviewingMix) {
+                          soundEngine.stop();
+                          setIsPreviewingMix(false);
+                        } else {
+                          soundEngine.playLoop(selectedSound, {
+                            volume: soundVolume / 100,
+                            startSec: soundStartSec,
+                          });
+                          setIsPreviewingMix(true);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-[11px] font-bold flex items-center gap-1"
+                    >
+                      {isPreviewingMix ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                      {isPreviewingMix ? 'Stop Preview' : 'Preview Mix'}
+                    </button>
+                  )}
+                </div>
+
+                {selectedCoverUrl && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <img
+                      src={selectedCoverUrl}
+                      alt="Selected cover"
+                      className="h-12 w-8 rounded-md object-cover border border-[#7C3AED]"
+                    />
+                    <span className="text-[11px] text-zinc-400">Cover Thumbnail Picked</span>
+                  </div>
                 )}
-                <p className="text-[11px] text-zinc-500">
-                  {overlays.length} overlays · {textOverlays.length} text · {stickers.length} stickers · {cropAspect} crop
-                </p>
               </div>
             </div>
 
@@ -404,15 +646,18 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                 Caption
               </label>
               <textarea
-                rows={4}
+                rows={3}
                 value={caption}
-                onChange={(e) => setCaption(e.target.value)}
-                placeholder="Write a catchy caption about your video or photo..."
+                onChange={(e) => {
+                  setCaption(e.target.value);
+                  setPostError(null);
+                }}
+                placeholder="Add caption... (e.g. Kampala nights 🔥)"
                 className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
               />
             </div>
 
-            {/* Hashtags */}
+            {/* Hashtags with Auto Suggest (#spark #kampala #uganda) */}
             <div>
               <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
                 Hashtags
@@ -421,26 +666,269 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                 type="text"
                 value={hashtagsRaw}
                 onChange={(e) => setHashtagsRaw(e.target.value)}
-                placeholder="#SparkLive #KampalaCreators #BUSINESS"
-                className="w-full min-h-[46px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                placeholder="#spark #kampala #uganda"
+                className="w-full min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
               />
               <div className="flex flex-wrap gap-1.5 mt-2">
-                {['#SparkLive', '#Trending', '#BUSINESS', '#AfrobeatsUG', '#DanceChallenge'].map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    onClick={() =>
-                      setHashtagsRaw((prev) =>
-                        prev.includes(tag) ? prev : `${prev.trim()} ${tag}`.trim()
-                      )
-                    }
-                    className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-800 text-[11px] font-semibold text-[#C4B5FD] hover:border-[#7C3AED]"
-                  >
-                    + {tag}
-                  </button>
-                ))}
+                {autoSuggestedTags.map((tag) => {
+                  const hasTag = hashtagsRaw.toLowerCase().includes(tag.toLowerCase());
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() =>
+                        setHashtagsRaw((prev) =>
+                          hasTag ? prev : `${prev.trim()} ${tag}`.trim()
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                        hasTag
+                          ? 'bg-[#7C3AED]/20 border-[#7C3AED] text-white'
+                          : 'bg-zinc-900 border-zinc-800 text-[#C4B5FD] hover:border-[#7C3AED]'
+                      }`}
+                    >
+                      {hasTag ? '✓ ' : '+ '}
+                      {tag}
+                    </button>
+                  );
+                })}
               </div>
             </div>
+
+            {/* Music / Sound & Volume Mixing Controls */}
+            <div className="space-y-2.5 p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white flex items-center gap-1.5 min-w-0 truncate">
+                  <Music2 className="h-3.5 w-3.5 text-[#A78BFA] shrink-0" />
+                  <span className="truncate">
+                    {selectedSound
+                      ? `Now using: ${selectedSound.title} - ${selectedSound.artist}`
+                      : 'Original sound only'}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowMusicModal(true)}
+                  className="px-2.5 py-1 rounded-lg bg-[#8000FF] text-white text-[11px] font-bold"
+                >
+                  {selectedSound ? 'Change Sound' : 'Add Music / Sounds'}
+                </button>
+              </div>
+              {selectedSound && (
+                <div className="space-y-2 pt-1">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
+                        <span>Music Volume</span>
+                        <span className="font-mono text-white">{soundVolume}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={soundVolume}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setSoundVolume(v);
+                          soundEngine.setVolume(v / 100);
+                        }}
+                        className="w-full accent-[#8000FF] cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
+                        <span>Original Video</span>
+                        <span className="font-mono text-white">{originalVolume}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={originalVolume}
+                        onChange={(e) => setOriginalVolume(Number(e.target.value))}
+                        className="w-full accent-[#8000FF] cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
+                      <span>Trim Music Start Point</span>
+                      <span className="font-mono text-[#C4B5FD]">{soundStartSec}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={(() => {
+                        if (selectedSound.durationSec && selectedSound.durationSec > 5) {
+                          return Math.max(10, Math.floor(selectedSound.durationSec - 5));
+                        }
+                        const parts = (selectedSound.duration || '').split(':').map(Number);
+                        if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+                          return Math.max(10, parts[0] * 60 + parts[1] - 5);
+                        }
+                        return 180;
+                      })()}
+                      step={1}
+                      value={soundStartSec}
+                      onChange={(e) => setSoundStartSec(Number(e.target.value))}
+                      className="w-full accent-[#8000FF] cursor-pointer"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Choose Cover (Pick a frame from video as thumbnail) */}
+            {effectiveIsVideo && (
+              <div className="space-y-2.5 p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-white">
+                    Choose Cover Frame
+                  </label>
+                  <span className="text-[11px] text-zinc-400 tabular-nums">
+                    {coverScrubPct}% of clip
+                  </span>
+                </div>
+
+                {coverFrames.length > 0 && (
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {coverFrames.map((frameUrl, idx) => {
+                      const active = selectedCoverUrl === frameUrl;
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setSelectedCoverUrl(frameUrl)}
+                          className={`aspect-[9/16] rounded-lg overflow-hidden border-2 transition-all ${
+                            active
+                              ? 'border-[#7C3AED] ring-2 ring-[#A78BFA]/60 scale-[1.03]'
+                              : 'border-zinc-800 opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          <img
+                            src={frameUrl}
+                            alt={`Frame ${idx + 1}`}
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={coverScrubPct}
+                  onChange={(e) => handleScrubCoverFrame(Number(e.target.value))}
+                  aria-label="Scrub video frame for cover thumbnail"
+                  className="w-full accent-[#7C3AED] cursor-pointer"
+                />
+              </div>
+            )}
+
+            {/* Trim Video & Data Saver Compression */}
+            {effectiveIsVideo && (
+              <div className="space-y-3 p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                    <Scissors className="h-3.5 w-3.5 text-[#A78BFA]" />
+                    Trim &amp; Data Saver Upload
+                  </span>
+                  {videoDurationSec > 0 && (
+                    <span className="text-[11px] font-mono text-[#C4B5FD] tabular-nums">
+                      {trimStartSec.toFixed(1)}s – {(trimEndSec || videoDurationSec).toFixed(1)}s
+                    </span>
+                  )}
+                </div>
+
+                {videoDurationSec > 1 && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">
+                        Start ({trimStartSec.toFixed(1)}s)
+                      </label>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0.5, (trimEndSec || videoDurationSec) - 0.5)}
+                        step={0.1}
+                        value={trimStartSec}
+                        onChange={(e) => setTrimStartSec(Number(e.target.value))}
+                        className="w-full accent-[#7C3AED] cursor-pointer"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">
+                        End ({(trimEndSec || videoDurationSec).toFixed(1)}s)
+                      </label>
+                      <input
+                        type="range"
+                        min={Math.min(videoDurationSec, trimStartSec + 0.5)}
+                        max={videoDurationSec}
+                        step={0.1}
+                        value={trimEndSec || videoDurationSec}
+                        onChange={(e) => setTrimEndSec(Number(e.target.value))}
+                        className="w-full accent-[#7C3AED] cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {hdrInfo?.isHdr && (
+                  <button
+                    type="button"
+                    onClick={() => setConvertHdrToSdr((v) => !v)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#7C3AED]/10 border border-[#7C3AED]/40 flex items-center justify-between text-left"
+                  >
+                    <div className="pr-2">
+                      <p className="text-xs font-semibold text-white">
+                        Convert HDR → SDR (True Colors)
+                      </p>
+                      <p className="text-[11px] text-[#C4B5FD]">
+                        {hdrInfo.label} detected · Fixes washed-out playback at max resolution
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[11px] font-bold shrink-0 ${
+                        convertHdrToSdr
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      {convertHdrToSdr ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setCompressEnabled((v) => !v)}
+                  className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between text-left"
+                >
+                  <div>
+                    <p className="text-xs font-semibold text-white">
+                      Compress for Low Data
+                    </p>
+                    <p className="text-[11px] text-zinc-400">
+                      {compressEnabled
+                        ? 'Saves mobile data at crisp 720p'
+                        : 'OFF (Recommended) · Keeps original colors & max resolution'}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                      compressEnabled
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {compressEnabled ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              </div>
+            )}
 
             {/* Category */}
             <div>
@@ -453,7 +941,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                     key={cat}
                     type="button"
                     onClick={() => setCategory(cat)}
-                    className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors ${
                       category === cat
                         ? 'bg-white text-black'
                         : 'bg-zinc-900 text-zinc-400 border border-zinc-800 hover:text-white'
@@ -465,43 +953,73 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
               </div>
             </div>
 
-            {/* Privacy quick check */}
-            <div className="flex items-center justify-between p-3.5 rounded-xl bg-zinc-900 border border-zinc-800">
-              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-200">
-                {privacy === 'Everyone' ? (
-                  <Globe className="h-4 w-4 text-[#A78BFA]" />
-                ) : privacy === 'Friends' ? (
-                  <Users className="h-4 w-4 text-[#A78BFA]" />
-                ) : (
-                  <Lock className="h-4 w-4 text-[#A78BFA]" />
-                )}
-                <span>Who can view this post</span>
+            {/* Who can see: Everyone / Followers / Only me */}
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-zinc-300">
+                Who can see
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'Everyone', label: 'Everyone', icon: Globe },
+                    { id: 'Followers', label: 'Followers', icon: Users },
+                    { id: 'Only Me', label: 'Only me', icon: Lock },
+                  ] as const
+                ).map((opt) => {
+                  const Icon = opt.icon;
+                  const active = privacy === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPrivacy(opt.id)}
+                      className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                        active
+                          ? 'bg-[#7C3AED]/20 border-[#7C3AED] text-white'
+                          : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5 text-[#A78BFA] shrink-0" />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
               </div>
-              <select
-                value={privacy}
-                onChange={(e) => setPrivacy(e.target.value as PrivacySetting)}
-                className="bg-zinc-800 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white focus:outline-none focus:border-[#7C3AED]"
-              >
-                <option value="Everyone">Everyone</option>
-                <option value="Friends">Friends</option>
-                <option value="Only Me">Only Me</option>
-              </select>
             </div>
 
             {postError && (
-              <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+              <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs font-semibold text-red-300">
                 {postError}
               </div>
             )}
 
             <button
               type="submit"
-              className="w-full min-h-[50px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#7C3AED]/30 transition-colors"
+              className="w-full min-h-[52px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-[#7C3AED]/35 transition-colors"
             >
               <Send className="h-4 w-4" />
-              Post to Feed
+              POST
             </button>
           </form>
+
+          {showMusicModal && (
+            <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-0 sm:p-4">
+              <div className="w-full h-full sm:max-w-md sm:h-[85dvh] sm:rounded-3xl overflow-hidden border border-zinc-800 bg-zinc-950">
+                <MusicPickerPanel
+                  selectedSound={selectedSound}
+                  soundVolume={soundVolume}
+                  originalVolume={originalVolume}
+                  soundStartSec={soundStartSec}
+                  videoDurationSec={videoDurationSec || 180}
+                  onSelectSound={setSelectedSound}
+                  onChangeSoundVolume={setSoundVolume}
+                  onChangeOriginalVolume={setOriginalVolume}
+                  onChangeSoundStartSec={setSoundStartSec}
+                  onClose={() => setShowMusicModal(false)}
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -643,11 +1161,13 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool((t) => (t === 'sound' ? 'none' : 'sound'))}
-            className="flex-1 max-w-[240px] min-h-[40px] px-3.5 rounded-xl bg-black/65 backdrop-blur-md border border-white/20 flex items-center justify-center gap-2 text-xs font-bold text-white hover:border-[#7C3AED]"
+            className="flex-1 max-w-[240px] min-h-[40px] px-3.5 rounded-xl bg-black/65 backdrop-blur-md border border-white/20 flex items-center justify-center gap-2 text-xs font-bold text-white hover:border-[#8000FF]"
           >
             <Search className="h-3.5 w-3.5 text-[#A78BFA] shrink-0" />
             <span className="truncate">
-              {selectedSound ? `${selectedSound.title}` : 'Add sound'}
+              {selectedSound
+                ? `Now using: ${selectedSound.title} - ${selectedSound.artist}`
+                : 'Add Music / Sounds'}
             </span>
           </button>
 
@@ -772,7 +1292,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
               >
                 {privacy === 'Everyone' ? (
                   <Globe className="h-4 w-4" />
-                ) : privacy === 'Friends' ? (
+                ) : privacy === 'Followers' || privacy === 'Friends' ? (
                   <Users className="h-4 w-4" />
                 ) : (
                   <Lock className="h-4 w-4" />
@@ -937,7 +1457,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
             {(
               [
                 { id: 'Everyone', desc: 'Anyone on SPARK can watch', icon: Globe },
-                { id: 'Friends', desc: 'People you follow & mutuals', icon: Users },
+                { id: 'Followers', desc: 'People who follow you on SPARK', icon: Users },
                 { id: 'Only Me', desc: 'Private to your account only', icon: Lock },
               ] as const
             ).map((opt) => {
@@ -972,98 +1492,19 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
         )}
 
         {activeTool === 'sound' && (
-          <div className="absolute inset-x-0 bottom-0 top-16 z-40 bg-zinc-950/95 backdrop-blur-md p-4 flex flex-col space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-bold text-white flex items-center gap-2">
-                <Music2 className="h-4 w-4 text-[#A78BFA]" />
-                Add Sound
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.stop();
-                  setPlayingSoundId(null);
-                  setActiveTool('none');
-                }}
-                className="text-xs font-semibold text-zinc-400 hover:text-white px-2 py-1"
-              >
-                Done
-              </button>
-            </div>
-            <div className="relative">
-              <Search className="h-4 w-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={soundSearch}
-                onChange={(e) => setSoundSearch(e.target.value)}
-                placeholder="Search for sound..."
-                className="w-full min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-800 pl-9 pr-3 text-xs text-white focus:outline-none focus:border-[#7C3AED]"
-              />
-            </div>
-            <div className="flex-1 overflow-y-auto space-y-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedSound(null);
-                  soundEngine.stop();
-                  setPlayingSoundId(null);
-                  setActiveTool('none');
-                }}
-                className={`w-full p-3 rounded-xl border text-left text-xs font-semibold flex items-center justify-between ${
-                  !selectedSound
-                    ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
-                    : 'border-zinc-800 bg-zinc-900 text-zinc-300'
-                }`}
-              >
-                <span>Original Sound</span>
-                {!selectedSound && <Check className="h-4 w-4 text-[#A78BFA]" />}
-              </button>
-              {filteredSounds.map((track) => {
-                const isSelected = selectedSound?.id === track.id;
-                const isPlaying = playingSoundId === track.id;
-                return (
-                  <div
-                    key={track.id}
-                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
-                      isSelected
-                        ? 'border-[#7C3AED] bg-[#7C3AED]/15'
-                        : 'border-zinc-800 bg-zinc-900'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedSound(track);
-                        soundEngine.stop();
-                        setPlayingSoundId(null);
-                        setActiveTool('none');
-                      }}
-                      className="flex-1 text-left min-w-0"
-                    >
-                      <p className="text-xs font-bold text-white truncate">{track.title}</p>
-                      <p className="text-[11px] text-zinc-400 truncate">
-                        {track.artist} · {track.duration}
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isPlaying) {
-                          soundEngine.stop();
-                          setPlayingSoundId(null);
-                        } else {
-                          soundEngine.playLoop(track);
-                          setPlayingSoundId(track.id);
-                        }
-                      }}
-                      className="h-9 w-9 rounded-full bg-zinc-800 hover:bg-[#7C3AED] flex items-center justify-center text-white shrink-0"
-                    >
-                      {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+          <div className="absolute inset-x-0 bottom-0 top-14 z-40 rounded-t-3xl overflow-hidden border-t border-zinc-800">
+            <MusicPickerPanel
+              selectedSound={selectedSound}
+              soundVolume={soundVolume}
+              originalVolume={originalVolume}
+              soundStartSec={soundStartSec}
+              videoDurationSec={videoDurationSec || 180}
+              onSelectSound={setSelectedSound}
+              onChangeSoundVolume={setSoundVolume}
+              onChangeOriginalVolume={setOriginalVolume}
+              onChangeSoundStartSec={setSoundStartSec}
+              onClose={() => setActiveTool('none')}
+            />
           </div>
         )}
 

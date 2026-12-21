@@ -23,24 +23,34 @@ import {
 } from 'lucide-react';
 import { TRENDING_SOUNDS } from '../data/seedData';
 import { soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
-import { FaceEffectId, MediaOverlayItem, SoundTrack, VideoFilterId } from '../types';
+import { FaceEffectId, MediaOverlayItem, SoundTrack, VideoFilterId, VideoPost } from '../types';
 import { InteractiveOverlayStage, OverlayControlPanel } from './OverlayStudioLayer';
+import { MusicPickerPanel } from './MusicPickerPanel';
 
 export interface CapturedMediaPayload {
   mediaUrl: string;
+  sourceFile?: File;
   isVideoFile: boolean;
   filterId: VideoFilterId;
   soundId?: string;
   soundName?: string;
+  soundPreviewUrl?: string;
+  soundTrack?: SoundTrack;
+  soundVolume?: number;
+  originalVolume?: number;
+  soundStartSec?: number;
   playbackRate: number;
   qualityLabel: string;
   overlays: MediaOverlayItem[];
+  duetFromCreatorHandle?: string;
 }
 
 interface CameraRecordScreenProps {
   onClose: () => void;
   onCaptureComplete: (payload: CapturedMediaPayload) => void;
   onOpenGoLive: () => void;
+  duetSourceVideo?: { video: VideoPost; creatorHandle: string } | null;
+  dataSaver?: boolean;
 }
 
 type LengthMode = '3m' | '60s' | '15s' | 'photo';
@@ -147,7 +157,7 @@ function drawFaceEffectOnCanvas(
 
 function getCanvasCssFilter(filterId: VideoFilterId, beautify: boolean): string {
   const map: Record<VideoFilterId, string> = {
-    none: 'brightness(1.16) contrast(1.03) saturate(1.06)',
+    none: 'none',
     vivid: 'brightness(1.12) saturate(1.75) contrast(1.15)',
     purple: 'brightness(1.1) saturate(1.5) contrast(1.1) hue-rotate(255deg)',
     warm: 'sepia(0.25) saturate(1.45) contrast(1.05) brightness(1.14)',
@@ -168,8 +178,11 @@ function getCanvasCssFilter(filterId: VideoFilterId, beautify: boolean): string 
     hdr: 'contrast(1.25) saturate(1.35) brightness(1.14)',
     dream: 'brightness(1.2) saturate(1.25) contrast(0.95) blur(0.4px)',
   };
-  const base = map[filterId] || map.none;
-  return beautify ? `${base} brightness(1.06) contrast(0.96) blur(0.45px)` : base;
+  const base = map[filterId] || 'none';
+  if (!beautify) return base;
+  return base === 'none'
+    ? 'brightness(1.06) contrast(0.96) blur(0.45px)'
+    : `${base} brightness(1.06) contrast(0.96) blur(0.45px)`;
 }
 
 function playCountdownBeep(high = false) {
@@ -197,6 +210,8 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
   onClose,
   onCaptureComplete,
   onOpenGoLive,
+  duetSourceVideo,
+  dataSaver = true,
 }) => {
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [flashOn, setFlashOn] = useState(false);
@@ -209,6 +224,9 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
   const [faceEffect, setFaceEffect] = useState<FaceEffectId>('none');
   const [lengthMode, setLengthMode] = useState<LengthMode>('15s');
   const [selectedSound, setSelectedSound] = useState<SoundTrack | null>(null);
+  const [soundVolume, setSoundVolume] = useState<number>(85);
+  const [originalVolume, setOriginalVolume] = useState<number>(100);
+  const [soundStartSec, setSoundStartSec] = useState<number>(0);
   const [overlays, setOverlays] = useState<MediaOverlayItem[]>([]);
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
 
@@ -225,6 +243,8 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
   const [recordSeconds, setRecordSeconds] = useState(0);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const duetVideoRef = useRef<HTMLVideoElement | null>(null);
+  const duetImgRef = useRef<HTMLImageElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
@@ -291,23 +311,45 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       return;
     }
 
-    const attempts: MediaStreamConstraints[] = [
-      {
-        video: {
-          facingMode: { ideal: targetFacing },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-        },
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      },
-      {
-        video: {
-          facingMode: { ideal: targetFacing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-        },
-        audio: true,
-      },
+    const attempts: MediaStreamConstraints[] = dataSaver
+      ? [
+          {
+            video: {
+              facingMode: { ideal: targetFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              frameRate: { ideal: 24, max: 30 },
+            },
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          },
+          {
+            video: {
+              facingMode: { ideal: targetFacing },
+              width: { ideal: 854 },
+              height: { ideal: 480 },
+            },
+            audio: true,
+          },
+        ]
+      : [
+          {
+            video: {
+              facingMode: { ideal: targetFacing },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
+            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          },
+          {
+            video: {
+              facingMode: { ideal: targetFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: true,
+          },
+        ];
+    attempts.push(
       {
         video: { facingMode: { ideal: targetFacing } },
         audio: false,
@@ -315,8 +357,8 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       {
         video: true,
         audio: false,
-      },
-    ];
+      }
+    );
 
     let acquiredStream: MediaStream | null = null;
     let lastError: unknown = null;
@@ -423,24 +465,57 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       setTimeout(() => setFlashPulse(false), 260);
     }
 
-    const w = videoEl.videoWidth || 1080;
-    const h = videoEl.videoHeight || 1920;
+    const rawW = videoEl.videoWidth || 720;
+    const rawH = videoEl.videoHeight || 1280;
+    const maxDim = dataSaver ? 960 : 1920;
+    const scaleDown = Math.min(1, maxDim / Math.max(rawW, rawH));
+    const w = Math.round(rawW * scaleDown);
+    const h = Math.round(rawH * scaleDown);
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.save();
-    ctx.filter = getCanvasCssFilter(selectedFilter, beautifyOn);
-    if (facingMode === 'user') {
-      ctx.translate(w, 0);
-      ctx.scale(-1, 1);
-    }
-    ctx.drawImage(videoEl, 0, 0, w, h);
-    ctx.restore();
+    if (duetSourceVideo) {
+      const halfW = Math.floor(w / 2);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, halfW, h);
+      ctx.clip();
+      ctx.filter = getCanvasCssFilter(selectedFilter, beautifyOn);
+      if (facingMode === 'user') {
+        ctx.translate(halfW, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(videoEl, 0, 0, halfW, h);
+      } else {
+        ctx.drawImage(videoEl, 0, 0, halfW, h);
+      }
+      ctx.restore();
 
-    drawFaceEffectOnCanvas(ctx, faceEffect, w, h, 0);
+      const duetMedia = duetSourceVideo.video.isVideoFile
+        ? duetVideoRef.current
+        : duetImgRef.current;
+      if (duetMedia) {
+        try {
+          ctx.drawImage(duetMedia, halfW, 0, w - halfW, h);
+        } catch {
+          ctx.fillStyle = '#18181b';
+          ctx.fillRect(halfW, 0, w - halfW, h);
+        }
+      }
+    } else {
+      ctx.save();
+      ctx.filter = getCanvasCssFilter(selectedFilter, beautifyOn);
+      if (facingMode === 'user') {
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(videoEl, 0, 0, w, h);
+      ctx.restore();
+    }
+
+    drawFaceEffectOnCanvas(ctx, faceEffect, duetSourceVideo ? Math.floor(w / 2) : w, h, 0);
 
     canvas.toBlob(
       (blob) => {
@@ -453,14 +528,20 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
           isVideoFile: false,
           filterId: selectedFilter,
           soundId: selectedSound?.id,
-          soundName: selectedSound ? `${selectedSound.title} · ${selectedSound.artist}` : undefined,
+          soundName: selectedSound ? `${selectedSound.title} - ${selectedSound.artist}` : undefined,
+          soundPreviewUrl: selectedSound?.previewUrl,
+          soundTrack: selectedSound || undefined,
+          soundVolume,
+          originalVolume,
+          soundStartSec,
           playbackRate: 1,
-          qualityLabel: '1080p HD',
+          qualityLabel: dataSaver ? '720p Data Saver' : '1080p HD',
           overlays,
+          duetFromCreatorHandle: duetSourceVideo?.creatorHandle,
         });
       },
       'image/jpeg',
-      0.95
+      dataSaver ? 0.76 : 0.92
     );
   };
 
@@ -477,14 +558,25 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
     setActiveTray('none');
 
     if (selectedSound) {
-      soundEngine.playLoop(selectedSound);
+      soundEngine.playLoop(selectedSound, {
+        volume: soundVolume / 100,
+        startSec: soundStartSec,
+      });
+    }
+    if (duetVideoRef.current) {
+      duetVideoRef.current.currentTime = 0;
+      duetVideoRef.current.play().catch(() => {});
     }
 
-    // Composite video stream through canvas when filter/beautify/effect is active so it bakes cleanly
+    // Composite video stream through canvas when filter/beautify/effect or Duet mode is active
     let streamToRecord: MediaStream = rawStream;
     const shouldComposite =
       typeof HTMLCanvasElement.prototype.captureStream === 'function' &&
-      (faceEffect !== 'none' || beautifyOn || selectedFilter !== 'none' || facingMode === 'user');
+      (Boolean(duetSourceVideo) ||
+        faceEffect !== 'none' ||
+        beautifyOn ||
+        selectedFilter !== 'none' ||
+        facingMode === 'user');
 
     if (shouldComposite) {
       try {
@@ -498,19 +590,49 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
           let tick = 0;
           const renderFrame = () => {
             tick += 1;
-            ctx.save();
-            ctx.filter = getCanvasCssFilter(selectedFilter, beautifyOn);
-            if (facingMode === 'user') {
-              ctx.translate(vw, 0);
-              ctx.scale(-1, 1);
+            if (duetSourceVideo) {
+              const halfW = Math.floor(vw / 2);
+              ctx.save();
+              ctx.beginPath();
+              ctx.rect(0, 0, halfW, vh);
+              ctx.clip();
+              ctx.filter = getCanvasCssFilter(selectedFilter, beautifyOn);
+              if (facingMode === 'user') {
+                ctx.translate(halfW, 0);
+                ctx.scale(-1, 1);
+                ctx.drawImage(videoEl, 0, 0, halfW, vh);
+              } else {
+                ctx.drawImage(videoEl, 0, 0, halfW, vh);
+              }
+              ctx.restore();
+
+              const duetMedia = duetSourceVideo.video.isVideoFile
+                ? duetVideoRef.current
+                : duetImgRef.current;
+              if (duetMedia) {
+                try {
+                  ctx.drawImage(duetMedia, halfW, 0, vw - halfW, vh);
+                } catch {
+                  ctx.fillStyle = '#18181b';
+                  ctx.fillRect(halfW, 0, vw - halfW, vh);
+                }
+              }
+              drawFaceEffectOnCanvas(ctx, faceEffect, halfW, vh, tick);
+            } else {
+              ctx.save();
+              ctx.filter = getCanvasCssFilter(selectedFilter, beautifyOn);
+              if (facingMode === 'user') {
+                ctx.translate(vw, 0);
+                ctx.scale(-1, 1);
+              }
+              ctx.drawImage(videoEl, 0, 0, vw, vh);
+              ctx.restore();
+              drawFaceEffectOnCanvas(ctx, faceEffect, vw, vh, tick);
             }
-            ctx.drawImage(videoEl, 0, 0, vw, vh);
-            ctx.restore();
-            drawFaceEffectOnCanvas(ctx, faceEffect, vw, vh, tick);
             canvasRafRef.current = requestAnimationFrame(renderFrame);
           };
           renderFrame();
-          const canvasStream = canvas.captureStream(30);
+          const canvasStream = canvas.captureStream(dataSaver ? 24 : 30);
           const audioTracks = rawStream.getAudioTracks();
           streamToRecord = new MediaStream([
             ...canvasStream.getVideoTracks(),
@@ -540,8 +662,8 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       try {
         recorder = new MediaRecorder(streamToRecord, {
           ...(supportedMime ? { mimeType: supportedMime } : {}),
-          videoBitsPerSecond: 10_000_000,
-          audioBitsPerSecond: 192_000,
+          videoBitsPerSecond: dataSaver ? 1_800_000 : 8_000_000,
+          audioBitsPerSecond: dataSaver ? 96_000 : 192_000,
         });
       } catch {
         recorder = supportedMime
@@ -569,10 +691,16 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
           isVideoFile: true,
           filterId: shouldComposite ? 'none' : selectedFilter,
           soundId: selectedSound?.id,
-          soundName: selectedSound ? `${selectedSound.title} · ${selectedSound.artist}` : undefined,
+          soundName: selectedSound ? `${selectedSound.title} - ${selectedSound.artist}` : undefined,
+          soundPreviewUrl: selectedSound?.previewUrl,
+          soundTrack: selectedSound || undefined,
+          soundVolume,
+          originalVolume,
+          soundStartSec,
           playbackRate: speed,
-          qualityLabel: '1080p HD',
+          qualityLabel: dataSaver ? '720p Data Saver' : '1080p HD',
           overlays,
+          duetFromCreatorHandle: duetSourceVideo?.creatorHandle,
         });
       };
 
@@ -651,18 +779,49 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
     const detectedVideo =
       file.type.startsWith('video/') ||
       /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
-    soundEngine.stop();
-    setPlayingSoundId(null);
-    onCaptureComplete({
-      mediaUrl: url,
-      isVideoFile: detectedVideo,
-      filterId: selectedFilter,
-      soundId: selectedSound?.id,
-      soundName: selectedSound ? `${selectedSound.title} · ${selectedSound.artist}` : undefined,
-      playbackRate: speed,
-      qualityLabel: '1080p HD',
-      overlays,
-    });
+
+    const finalizeCapture = () => {
+      soundEngine.stop();
+      setPlayingSoundId(null);
+      onCaptureComplete({
+        mediaUrl: url,
+        sourceFile: file,
+        isVideoFile: detectedVideo,
+        filterId: selectedFilter,
+        soundId: selectedSound?.id,
+        soundName: selectedSound ? `${selectedSound.title} - ${selectedSound.artist}` : undefined,
+        soundPreviewUrl: selectedSound?.previewUrl,
+        soundTrack: selectedSound || undefined,
+        soundVolume,
+        originalVolume,
+        soundStartSec,
+        playbackRate: speed,
+        qualityLabel: '1080p HD',
+        overlays,
+        duetFromCreatorHandle: duetSourceVideo?.creatorHandle,
+      });
+    };
+
+    if (!detectedVideo) {
+      finalizeCapture();
+      return;
+    }
+
+    // Validate max 3 minutes (180 seconds)
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.onloadedmetadata = () => {
+      if (Number.isFinite(probe.duration) && probe.duration > 180) {
+        URL.revokeObjectURL(url);
+        setCameraError('Video is longer than 3 minutes. Please pick a video up to 3:00.');
+        return;
+      }
+      finalizeCapture();
+    };
+    probe.onerror = () => {
+      finalizeCapture();
+    };
+    probe.src = url;
   };
 
   const filteredSounds = TRENDING_SOUNDS.filter(
@@ -675,25 +834,58 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-black text-white flex items-center justify-center">
       <div className="relative h-full w-full lg:max-w-[460px] lg:h-[calc(100dvh-24px)] lg:rounded-3xl overflow-hidden bg-zinc-950 lg:border lg:border-zinc-800 flex flex-col">
-        {/* Live Camera Video Surface (always rendered visible so hardware decoding never stalls) */}
-        <video
-          ref={videoRef}
-          autoPlay
-          muted
-          playsInline
-          onLoadedMetadata={(e) => {
-            e.currentTarget.muted = true;
-            e.currentTarget.play().catch(() => setNeedsPlayTap(true));
-          }}
-          onPlaying={() => {
-            setNeedsPlayTap(false);
-            setCameraReady(true);
-          }}
-          style={{ filter: getCanvasCssFilter(selectedFilter, beautifyOn) }}
-          className={`absolute inset-0 h-full w-full object-cover ${
-            facingMode === 'user' ? 'scale-x-[-1]' : ''
+        {/* Live Camera Video Surface (or Split-Screen Duet Stage) */}
+        <div
+          className={`absolute inset-0 ${
+            duetSourceVideo ? 'grid grid-cols-2 bg-black' : ''
           }`}
-        />
+        >
+          <video
+            ref={videoRef}
+            autoPlay
+            muted
+            playsInline
+            onLoadedMetadata={(e) => {
+              e.currentTarget.muted = true;
+              e.currentTarget.play().catch(() => setNeedsPlayTap(true));
+            }}
+            onPlaying={() => {
+              setNeedsPlayTap(false);
+              setCameraReady(true);
+            }}
+            style={{ filter: getCanvasCssFilter(selectedFilter, beautifyOn) }}
+            className={`${
+              duetSourceVideo ? 'h-full w-full' : 'absolute inset-0 h-full w-full'
+            } object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
+          />
+
+          {duetSourceVideo && (
+            <div className="relative h-full w-full border-l border-white/25 bg-zinc-900 overflow-hidden">
+              {duetSourceVideo.video.isVideoFile ? (
+                <video
+                  ref={duetVideoRef}
+                  src={duetSourceVideo.video.mediaUrl}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <img
+                  ref={duetImgRef}
+                  src={duetSourceVideo.video.mediaUrl}
+                  alt={duetSourceVideo.video.title}
+                  className="h-full w-full object-cover animate-video-motion"
+                  referrerPolicy="no-referrer"
+                />
+              )}
+              <div className="absolute top-14 right-2 px-2 py-0.5 rounded bg-black/70 text-[10px] font-bold text-white">
+                Duet · {duetSourceVideo.creatorHandle}
+              </div>
+            </div>
+          )}
+        </div>
 
         {/* Soft Beautify Skin-Glow Layer */}
         {cameraReady && beautifyOn && (
@@ -874,11 +1066,11 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
             type="button"
             disabled={isRecording}
             onClick={() => setActiveTray((t) => (t === 'sounds' ? 'none' : 'sounds'))}
-            className="min-h-[40px] px-4 rounded-xl bg-black/60 backdrop-blur-md border border-white/20 flex items-center gap-2 text-xs font-bold text-white hover:border-[#7C3AED] disabled:opacity-50 max-w-[220px]"
+            className="min-h-[40px] px-4 rounded-xl bg-black/65 backdrop-blur-md border border-white/20 flex items-center gap-2 text-xs font-bold text-white hover:border-[#8000FF] disabled:opacity-50 max-w-[230px]"
           >
             <Music2 className="h-4 w-4 text-[#A78BFA] shrink-0" />
             <span className="truncate">
-              {selectedSound ? selectedSound.title : 'Sounds'}
+              {selectedSound ? `Now using: ${selectedSound.title} - ${selectedSound.artist}` : 'Add Music / Sounds'}
             </span>
           </button>
 
@@ -1113,105 +1305,26 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
         )}
 
         {activeTray === 'sounds' && (
-          <div className="absolute inset-x-0 bottom-0 top-16 z-40 bg-zinc-950/95 backdrop-blur-md p-4 flex flex-col space-y-3">
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-bold text-white flex items-center gap-2">
-                <Music2 className="h-4 w-4 text-[#A78BFA]" />
-                Select Sound
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.stop();
-                  setPlayingSoundId(null);
-                  setActiveTray('none');
-                }}
-                className="text-xs font-semibold text-zinc-400 hover:text-white px-2 py-1"
-              >
-                Done
-              </button>
-            </div>
-            <div className="relative">
-              <Search className="h-4 w-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={soundSearch}
-                onChange={(e) => setSoundSearch(e.target.value)}
-                placeholder="Search sounds..."
-                className="w-full min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-800 pl-9 pr-3 text-xs text-white focus:outline-none focus:border-[#7C3AED]"
-              />
-            </div>
-            <div className="flex-1 overflow-y-auto space-y-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedSound(null);
-                  soundEngine.stop();
-                  setPlayingSoundId(null);
-                  setActiveTray('none');
-                }}
-                className={`w-full p-3 rounded-xl border text-left text-xs font-semibold flex items-center justify-between ${
-                  !selectedSound
-                    ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
-                    : 'border-zinc-800 bg-zinc-900 text-zinc-300'
-                }`}
-              >
-                <span>Original Camera Audio</span>
-                {!selectedSound && <Check className="h-4 w-4 text-[#A78BFA]" />}
-              </button>
-              {filteredSounds.map((track) => {
-                const isSelected = selectedSound?.id === track.id;
-                const isPlaying = playingSoundId === track.id;
-                return (
-                  <div
-                    key={track.id}
-                    className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
-                      isSelected
-                        ? 'border-[#7C3AED] bg-[#7C3AED]/15'
-                        : 'border-zinc-800 bg-zinc-900'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedSound(track);
-                        soundEngine.stop();
-                        setPlayingSoundId(null);
-                        setActiveTray('none');
-                      }}
-                      className="flex-1 text-left min-w-0"
-                    >
-                      <p className="text-xs font-bold text-white truncate">{track.title}</p>
-                      <p className="text-[11px] text-zinc-400 truncate">
-                        {track.artist} · {track.duration}
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isPlaying) {
-                          soundEngine.stop();
-                          setPlayingSoundId(null);
-                        } else {
-                          soundEngine.playLoop(track);
-                          setPlayingSoundId(track.id);
-                        }
-                      }}
-                      className="h-9 w-9 rounded-full bg-zinc-800 hover:bg-[#7C3AED] flex items-center justify-center text-white shrink-0"
-                    >
-                      {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+          <div className="absolute inset-x-0 bottom-0 top-14 z-40 rounded-t-3xl overflow-hidden border-t border-zinc-800">
+            <MusicPickerPanel
+              selectedSound={selectedSound}
+              soundVolume={soundVolume}
+              originalVolume={originalVolume}
+              soundStartSec={soundStartSec}
+              videoDurationSec={maxSeconds}
+              onSelectSound={setSelectedSound}
+              onChangeSoundVolume={setSoundVolume}
+              onChangeOriginalVolume={setOriginalVolume}
+              onChangeSoundStartSec={setSoundStartSec}
+              onClose={() => setActiveTray('none')}
+            />
           </div>
         )}
 
         {/* Bottom Camera Controls: Duration Strip + Effects / Record Circle / Upload */}
         <div className="relative z-30 pb-6 pt-3 px-5 bg-gradient-to-t from-black/85 via-black/45 to-transparent space-y-4">
           {/* Duration / Photo / LIVE Strip */}
-          <div className="flex items-center justify-center gap-4">
+          <div className="flex items-center justify-center gap-3">
             {LENGTH_OPTIONS.map((opt) => {
               const active = lengthMode === opt.id;
               return (
@@ -1235,10 +1348,10 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
                 soundEngine.stop();
                 onOpenGoLive();
               }}
-              className="text-xs font-bold px-2 py-1 rounded-lg text-[#C4B5FD] hover:text-white flex items-center gap-1"
+              className="text-xs font-extrabold px-3 py-1 rounded-lg bg-[#8000FF] hover:bg-[#6D28D9] text-white flex items-center gap-1 shadow-md shadow-[#8000FF]/40"
             >
               <Radio className="h-3 w-3" />
-              LIVE
+              Go Live
             </button>
           </div>
 
@@ -1303,13 +1416,13 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
               <div className="h-11 w-11 rounded-2xl bg-black/60 border border-white/25 flex items-center justify-center text-white hover:border-[#7C3AED]">
                 <Upload className="h-5 w-5 text-[#A78BFA]" />
               </div>
-              <span className="text-[11px] font-semibold text-white">Upload</span>
+              <span className="text-[11px] font-semibold text-white">Gallery</span>
             </button>
 
             <input
               ref={galleryInputRef}
               type="file"
-              accept="video/*,image/*"
+              accept="image/*,video/*"
               onChange={handleGalleryUpload}
               className="hidden"
             />

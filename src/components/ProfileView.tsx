@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Bookmark,
   Briefcase,
   Camera,
   CheckCircle2,
+  ChevronRight,
   Clock,
   Coins,
   CreditCard,
   Edit3,
+  Eye,
+  EyeOff,
   Gem,
   Gift,
   Heart,
@@ -17,13 +21,29 @@ import {
   MapPin,
   Play,
   Rocket,
+  Search,
+  Settings,
   ShieldCheck,
   Smartphone,
   Star,
+  Users,
   Wallet,
   X,
+  BarChart3,
+  Bell,
+  ShieldBan,
+  Trash2,
+  UserCheck,
+  HelpCircle,
+  Info,
+  KeyRound,
+  Palette,
+  Plus,
+  Receipt,
+  RefreshCw,
+  SlidersHorizontal,
 } from 'lucide-react';
-import { UGX_PER_COIN } from '../data/seedData';
+import { CATEGORIES, UGX_PER_COIN } from '../data/seedData';
 import {
   COUNTRIES,
   COUNTRY_CONFIGS,
@@ -31,10 +51,31 @@ import {
   formatLocalMoney,
   formatMoneyFromUgx,
   getCountryConfig,
+  getCountryFlag,
   localAmountToUgx,
 } from '../lib/currency';
+import { api, requestBrowserNotifications } from '../lib/realtime';
+import {
+  getBlockedAndHiddenIds,
+  loadRecommendationPreferences,
+  resetRecommendations,
+  saveRecommendationPreferences,
+  setPreferredCategories,
+} from '../lib/recommendationAlgorithm';
 import { getFilterClassName } from '../lib/soundPlayer';
-import { CashOutRecord, CountryCode, User, VideoPost } from '../types';
+import {
+  BusinessEnquiry,
+  BusinessServiceItem,
+  CashOutRecord,
+  CountryCode,
+  NotificationPreferences,
+  PaymentReceipt,
+  PrivacySetting,
+  PrivacySettings,
+  User,
+  VideoCategory,
+  VideoPost,
+} from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedBadge } from './VerifiedBadge';
 
@@ -43,7 +84,7 @@ const MAX_BUSINESS_PHOTOS = 10;
 
 type ProfileSubTab = 'videos' | 'saved' | 'business' | 'earnings';
 
-const compressImageFile = (file: File): Promise<string> =>
+const compressImageFile = (file: File, maxDim = 720, quality = 0.72): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -54,7 +95,6 @@ const compressImageFile = (file: File): Promise<string> =>
       }
       const img = new Image();
       img.onload = () => {
-        const maxDim = 960;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           if (width >= height) {
@@ -74,7 +114,7 @@ const compressImageFile = (file: File): Promise<string> =>
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.8));
+        resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.onerror = () => resolve(dataUrl);
       img.src = dataUrl;
@@ -85,13 +125,37 @@ const compressImageFile = (file: File): Promise<string> =>
 
 interface ProfileViewProps {
   currentUser: User;
+  allUsers?: User[];
   videos: VideoPost[];
   cashOuts: CashOutRecord[];
+  enquiries?: BusinessEnquiry[];
+  paymentReceipts?: PaymentReceipt[];
+  isAdmin: boolean;
+  adminEmail?: string | null;
   activeSubTab?: ProfileSubTab;
   onChangeSubTab?: (tab: ProfileSubTab) => void;
   onOpenWallet: () => void;
   onOpenAdminDashboard: () => void;
+  onAdminLogin: (
+    email: string,
+    password: string
+  ) => Promise<{ error: string | null; canClaimFirstRun?: boolean }>;
+  onAdminClaim?: (email: string, password: string) => Promise<string | null>;
+  onAdminLogout: () => void;
   onOpenBoost: (videoId: string) => void;
+  onEditVideo?: (
+    videoId: string,
+    updates: {
+      caption: string;
+      hashtags: string[];
+      category: VideoCategory;
+      privacy: PrivacySetting;
+    }
+  ) => Promise<boolean>;
+  onDeleteOwnVideo?: (videoId: string) => Promise<boolean>;
+  onToggleBlockUser?: (userId: string) => void;
+  onToggleFollow?: (userId: string) => void;
+  onOpenCreatorProfile?: (userId: string) => void;
   onUpdateProfile: (updates: {
     name?: string;
     bio?: string;
@@ -101,7 +165,14 @@ interface ProfileViewProps {
     businessDescription?: string;
     businessLocation?: string;
     businessPhotos?: string[];
+    services?: BusinessServiceItem[];
+    notificationPrefs?: NotificationPreferences;
+    privacySettings?: PrivacySettings;
+    preferredInterests?: string[];
+    appearanceTheme?: 'dark' | 'amoled' | 'purple';
   }) => void;
+  onChangePassword?: (oldPassword: string, newPassword: string) => Promise<string | null>;
+  onDeleteAccount?: () => Promise<string | null>;
   onCashOut: (payload: {
     ugx: number;
     amountLocal: number;
@@ -111,21 +182,62 @@ interface ProfileViewProps {
   }) => void;
   onLogout: () => void;
   onWatchVideos: () => void;
+  dataSaver?: boolean;
+  tapToPlayVideos?: boolean;
+  onToggleDataSaver?: () => void;
+  onToggleTapToPlay?: () => void;
 }
+
+const DEFAULT_NOTIF_PREFS: NotificationPreferences = {
+  likes: true,
+  comments: true,
+  followers: true,
+  enquiries: true,
+  gifts: true,
+  live: true,
+  payments: true,
+  milestones: true,
+};
+
+const DEFAULT_PRIVACY_SETTINGS: PrivacySettings = {
+  privateAccount: false,
+  allowMessagesFrom: 'everyone',
+  allowComments: true,
+  allowDownloads: true,
+};
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   currentUser,
+  allUsers = [],
   videos,
   cashOuts,
+  enquiries = [],
+  paymentReceipts = [],
+  isAdmin,
+  adminEmail,
   activeSubTab,
   onChangeSubTab,
   onOpenWallet,
   onOpenAdminDashboard,
+  onAdminLogin,
+  onAdminClaim,
+  onAdminLogout,
   onOpenBoost,
+  onEditVideo,
+  onDeleteOwnVideo,
+  onToggleBlockUser,
+  onToggleFollow,
+  onOpenCreatorProfile,
   onUpdateProfile,
+  onChangePassword,
+  onDeleteAccount,
   onCashOut,
   onLogout,
   onWatchVideos,
+  dataSaver = true,
+  tapToPlayVideos = false,
+  onToggleDataSaver,
+  onToggleTapToPlay,
 }) => {
   const [localTab, setLocalTab] = useState<ProfileSubTab>(activeSubTab || 'videos');
   const activeTab = activeSubTab ?? localTab;
@@ -144,6 +256,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [bizPhotos, setBizPhotos] = useState<string[]>(
     (currentUser.businessPhotos || []).slice(0, MAX_BUSINESS_PHOTOS)
   );
+  const [bizServices, setBizServices] = useState<BusinessServiceItem[]>(
+    currentUser.services || []
+  );
+  const [newSvcTitle, setNewSvcTitle] = useState('');
+  const [newSvcPrice, setNewSvcPrice] = useState('');
+  const [newSvcDesc, setNewSvcDesc] = useState('');
   const [bizNotice, setBizNotice] = useState<string | null>(null);
   const [bizError, setBizError] = useState<string | null>(null);
   const [previewBizPhoto, setPreviewBizPhoto] = useState<string | null>(null);
@@ -152,11 +270,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setBizDescription(currentUser.businessDescription || '');
     setBizLocation(currentUser.businessLocation || currentUser.country || '');
     setBizPhotos((currentUser.businessPhotos || []).slice(0, MAX_BUSINESS_PHOTOS));
+    setBizServices(currentUser.services || []);
   }, [
     currentUser.id,
     currentUser.businessDescription,
     currentUser.businessLocation,
     currentUser.businessPhotos,
+    currentUser.services,
     currentUser.country,
   ]);
 
@@ -183,11 +303,127 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [editCountry, setEditCountry] = useState<CountryCode>(currentUser.country);
   const [editAvatar, setEditAvatar] = useState(currentUser.avatar);
 
+  // Settings & Admin Login modal state
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsView, setSettingsView] = useState<
+    | 'menu'
+    | 'privacy'
+    | 'security'
+    | 'notifications'
+    | 'interests'
+    | 'hidden-blocked'
+    | 'help-about'
+    | 'admin-login'
+  >('menu');
+  const [adminMode, setAdminMode] = useState<'login' | 'claim'>('login');
+  const [adminEmailInput, setAdminEmailInput] = useState('');
+  const [adminPasswordInput, setAdminPasswordInput] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
+  const [adminSubmitting, setAdminSubmitting] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+  const [oldPasswordInput, setOldPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [passwordStatus, setPasswordStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [showDeleteAccountConfirm, setShowDeleteAccountConfirm] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+  const [deleteAccountBusy, setDeleteAccountBusy] = useState(false);
+  const [selectedInterests, setSelectedInterests] = useState<string[]>(() =>
+    currentUser.preferredInterests && currentUser.preferredInterests.length > 0
+      ? currentUser.preferredInterests
+      : loadRecommendationPreferences().preferredCategories
+  );
+  const [hiddenInfo, setHiddenInfo] = useState(() => getBlockedAndHiddenIds());
+
+  // Own Video Edit / Delete modal state
+  const [editingVideo, setEditingVideo] = useState<VideoPost | null>(null);
+  const [editVidCaption, setEditVidCaption] = useState('');
+  const [editVidHashtags, setEditVidHashtags] = useState('');
+  const [editVidCategory, setEditVidCategory] = useState<VideoCategory>('Dance');
+  const [editVidPrivacy, setEditVidPrivacy] = useState<PrivacySetting>('Everyone');
+  const [savingVideoEdit, setSavingVideoEdit] = useState(false);
+  const [deletingVideoId, setDeletingVideoId] = useState<string | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
+  const [showFollowingModal, setShowFollowingModal] = useState(false);
+  const [followingSearch, setFollowingSearch] = useState('');
+
+  useEffect(() => {
+    if (!showSettingsModal || settingsView !== 'admin-login') return;
+    api
+      .adminStatus()
+      .then((res) => {
+        setAdminMode(res.canClaimFirstRun ? 'claim' : 'login');
+      })
+      .catch(() => {});
+  }, [showSettingsModal, settingsView]);
+
   const countryCfg = getCountryConfig(currentUser.country);
-  const myVideos = videos.filter((v) => v.creatorId === currentUser.id);
-  const savedVideos = videos.filter((v) => currentUser.savedVideoIds.includes(v.id));
+  const seenProfileVidIds = new Set<string>();
+  const uniqueProfileVideos = videos.filter((v) => {
+    if (!v?.id || seenProfileVidIds.has(v.id)) return false;
+    seenProfileVidIds.add(v.id);
+    return true;
+  });
+  const myVideos = uniqueProfileVideos.filter(
+    (v) => v.creatorId === currentUser.id || v.repostedByIds?.includes(currentUser.id)
+  );
+  const myCreatedVideos = uniqueProfileVideos.filter((v) => v.creatorId === currentUser.id);
+  const totalViews = myCreatedVideos.reduce((s, v) => s + (v.viewsCount || 0), 0);
+  const totalLikes = myCreatedVideos.reduce((s, v) => s + v.likesCount, 0);
+  const totalWatchSec = myCreatedVideos.reduce((s, v) => s + (v.watchTimeSec || 0), 0);
+  const totalCompletions = myCreatedVideos.reduce((s, v) => s + (v.completionsCount || 0), 0);
+  const totalComments = myCreatedVideos.reduce((s, v) => s + v.comments.length, 0);
+  const totalShares = myCreatedVideos.reduce((s, v) => s + (v.sharesCount || 0), 0);
+  const myEnquiriesCount = enquiries.filter((eq) => eq.creatorId === currentUser.id).length;
+  const myReceipts = paymentReceipts.filter(
+    (r) => r.payerId === currentUser.id || r.recipientId === currentUser.id
+  );
+  const notifPrefs: NotificationPreferences = {
+    ...DEFAULT_NOTIF_PREFS,
+    ...(currentUser.notificationPrefs || {}),
+  };
+  const privacySettings: PrivacySettings = {
+    ...DEFAULT_PRIVACY_SETTINGS,
+    ...(currentUser.privacySettings || {}),
+  };
+  const currentTheme = currentUser.appearanceTheme || 'dark';
+  const hasRealReviews =
+    (currentUser.reviewsCount || 0) > 0 || (currentUser.verifiedJobsCount || 0) > 0;
+
+  const avgCompletionPct =
+    totalViews > 0 ? Math.min(100, Math.round((totalCompletions / totalViews) * 100)) : 0;
+  const watchTimeFormatted =
+    totalWatchSec >= 60
+      ? `${Math.floor(totalWatchSec / 60)}m ${totalWatchSec % 60}s`
+      : `${totalWatchSec}s`;
+  const blockedUsersList = (currentUser.blockedUserIds || [])
+    .map((id) => allUsers.find((u) => u.id === id))
+    .filter((u): u is User => Boolean(u));
+  const hiddenCreatorsList = hiddenInfo.hiddenCreatorIds
+    .map((id) => allUsers.find((u) => u.id === id))
+    .filter((u): u is User => Boolean(u));
+  const followedUsersList = allUsers.filter(
+    (u) => currentUser.followingIds.includes(u.id) && !u.isBanned && u.id !== currentUser.id
+  );
+  const filteredFollowedUsersList = followingSearch.trim()
+    ? followedUsersList.filter((u) => {
+        const q = followingSearch.trim().toLowerCase().replace(/^@+/, '');
+        return (
+          u.name.toLowerCase().includes(q) ||
+          u.handle.toLowerCase().replace(/^@+/, '').includes(q)
+        );
+      })
+    : followedUsersList;
+  const savedVideos = uniqueProfileVideos.filter((v) => currentUser.savedVideoIds.includes(v.id));
   const earningsUgx = currentUser.diamonds * UGX_PER_COIN;
-  const totalCashedOutUgx = cashOuts.reduce((sum, item) => sum + item.ugx, 0);
+  const realEarningsUgx = currentUser.realEarningsUgx || 0;
+  const totalCashedOutUgx = cashOuts
+    .filter((item) => item.status !== 'Rejected')
+    .reduce((sum, item) => sum + item.ugx, 0);
   const availableUgx = Math.max(0, earningsUgx - totalCashedOutUgx);
   const availableLocal = convertUgxAmount(availableUgx, currentUser.country);
   const minCashOutLocal = convertUgxAmount(MIN_CASHOUT_UGX, currentUser.country);
@@ -215,16 +451,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setShowEditModal(true);
   };
 
-  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size <= 500 * 1024) {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') setEditAvatar(reader.result);
-      };
-      reader.readAsDataURL(file);
-    } else {
+    try {
+      const compressed = await compressImageFile(file, 400, 0.74);
+      setEditAvatar(compressed);
+    } catch {
       setEditAvatar(URL.createObjectURL(file));
     }
   };
@@ -274,7 +507,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
 
     try {
-      const converted = await Promise.all(toProcess.map(compressImageFile));
+      const converted = await Promise.all(
+        toProcess.map((f) => compressImageFile(f, dataSaver ? 720 : 960, dataSaver ? 0.72 : 0.8))
+      );
       const nextPhotos = [...bizPhotos, ...converted].slice(0, MAX_BUSINESS_PHOTOS);
       setBizPhotos(nextPhotos);
       onUpdateProfile({
@@ -305,9 +540,40 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       businessDescription: bizDescription.trim(),
       businessLocation: bizLocation.trim(),
       businessPhotos: bizPhotos.slice(0, MAX_BUSINESS_PHOTOS),
+      services: bizServices,
     });
     setBizNotice('Saved! Everyone can now view your BUSINESS tab.');
     setTimeout(() => setBizNotice(null), 3000);
+  };
+
+  const handleAddServiceItem = () => {
+    const title = newSvcTitle.trim();
+    const priceLabel = newSvcPrice.trim();
+    if (!title || !priceLabel) {
+      setBizError('Enter both service title and price to add a service.');
+      return;
+    }
+    setBizError(null);
+    const nextServices: BusinessServiceItem[] = [
+      ...bizServices,
+      {
+        id: `svc-${Date.now()}`,
+        title,
+        priceLabel,
+        description: newSvcDesc.trim() || 'Available on request',
+      },
+    ];
+    setBizServices(nextServices);
+    setNewSvcTitle('');
+    setNewSvcPrice('');
+    setNewSvcDesc('');
+    onUpdateProfile({ services: nextServices });
+  };
+
+  const handleRemoveServiceItem = (svcId: string) => {
+    const nextServices = bizServices.filter((s) => s.id !== svcId);
+    setBizServices(nextServices);
+    onUpdateProfile({ services: nextServices });
   };
 
   const handleCashOutSubmit = (e: React.FormEvent) => {
@@ -394,25 +660,63 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <Edit3 className="h-3.5 w-3.5 text-[#A78BFA]" />
               <span className="hidden sm:inline">Edit Profile</span>
             </button>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={onOpenAdminDashboard}
+                className="min-h-[40px] px-3 rounded-xl bg-[#7C3AED]/20 border border-[#7C3AED]/50 hover:bg-[#7C3AED]/30 text-xs font-semibold text-[#C4B5FD] flex items-center gap-1.5"
+              >
+                <ShieldCheck className="h-4 w-4" />
+                <span className="hidden sm:inline">SPARK Admin</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={onOpenAdminDashboard}
-              className="min-h-[40px] px-3 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-[#7C3AED] text-xs font-semibold text-[#C4B5FD] flex items-center gap-1.5"
+              onClick={() => {
+                setSettingsView('menu');
+                setAdminLoginError(null);
+                setShowSettingsModal(true);
+              }}
+              aria-label="Settings"
+              className="min-h-[40px] px-3 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-[#7C3AED] text-xs font-semibold text-zinc-200 flex items-center gap-1.5"
             >
-              <ShieldCheck className="h-4 w-4" />
-              <span className="hidden sm:inline">SPARK Admin</span>
+              <Settings className="h-4 w-4 text-zinc-300" />
+              <span className="hidden sm:inline">Settings</span>
             </button>
+
             <button
               type="button"
               onClick={onLogout}
-              aria-label="Log out"
-              className="min-h-[40px] px-3 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-red-500/50 text-xs font-semibold text-zinc-300 flex items-center gap-1.5"
+              aria-label="Log out or switch account"
+              className="min-h-[40px] px-3 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-red-500/50 text-xs font-semibold text-zinc-200 flex items-center gap-1.5"
             >
               <LogOut className="h-4 w-4" />
-              <span className="hidden sm:inline">Log out</span>
+              <span>Log out</span>
             </button>
           </div>
         </div>
+
+        {currentUser.id === 'user-demo' && (
+          <div className="rounded-2xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-white">
+                You are using the Demo Account ({currentUser.name} · {currentUser.handle})
+              </p>
+              <p className="text-[11px] text-[#C4B5FD]">
+                Want your personal SPARK account instead? Switch or sign up now.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onLogout}
+              className="min-h-[38px] px-3.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold shrink-0"
+            >
+              Switch / Sign Up
+            </button>
+          </div>
+        )}
 
         {/* Profile Summary */}
         <div className="rounded-3xl bg-zinc-950 border border-zinc-800/90 p-5 sm:p-6 flex flex-col sm:flex-row items-center sm:items-start gap-5">
@@ -424,14 +728,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           />
           <div className="flex-1 text-center sm:text-left space-y-2.5">
             <div>
-              <div className="flex items-center justify-center sm:justify-start gap-1.5">
+                <div className="flex items-center justify-center sm:justify-start gap-1.5">
                 <h2 className="font-display text-xl font-bold text-white">
                   {currentUser.name}
                 </h2>
-                <VerifiedBadge followersCount={currentUser.followersCount} size="md" />
+                <VerifiedBadge
+                  followersCount={currentUser.followersCount}
+                  isVerified={currentUser.isVerified}
+                  size="md"
+                />
               </div>
               <p className="text-xs text-zinc-400">
-                {currentUser.phone} · {countryCfg.country} ({countryCfg.currency}) · Price: Ask in Chat
+                {getCountryFlag(currentUser.country)} {countryCfg.country} ({countryCfg.currency}) · {currentUser.phone} · Price: Ask in Chat
               </p>
             </div>
 
@@ -446,24 +754,41 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               ))}
             </div>
 
-            <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-6 text-xs">
+            <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-5 text-xs">
               <div>
                 <span className="font-mono text-base font-bold text-white tabular-nums">
                   {currentUser.followersCount.toLocaleString()}
                 </span>
                 <span className="text-zinc-400 ml-1.5">Followers</span>
               </div>
-              <div>
+              <button
+                type="button"
+                onClick={() => {
+                  setFollowingSearch('');
+                  setShowFollowingModal(true);
+                }}
+                className="inline-flex items-baseline rounded-lg px-1.5 py-0.5 -mx-1.5 hover:bg-zinc-900 transition-colors"
+              >
                 <span className="font-mono text-base font-bold text-white tabular-nums">
-                  {currentUser.followingIds.length}
+                  {allUsers.length > 0 ? followedUsersList.length : currentUser.followingIds.length}
                 </span>
-                <span className="text-zinc-400 ml-1.5">Following</span>
-              </div>
+                <span className="text-zinc-300 underline decoration-zinc-700 underline-offset-4 ml-1.5">
+                  Following
+                </span>
+              </button>
               <div className="flex items-center gap-1">
-                <Star className="h-4 w-4 text-amber-400 fill-amber-400" />
-                <span className="font-mono text-base font-bold text-white tabular-nums">
-                  {currentUser.rating.toFixed(1)}
+                <Star className={`h-4 w-4 ${hasRealReviews ? 'text-amber-400 fill-amber-400' : 'text-zinc-600'}`} />
+                <span className="font-mono text-sm font-bold text-white tabular-nums">
+                  {hasRealReviews
+                    ? `${currentUser.rating.toFixed(1)} (${currentUser.reviewsCount})`
+                    : 'No verified reviews'}
                 </span>
+              </div>
+              <div className="text-zinc-400">
+                <span className="font-mono text-sm font-bold text-emerald-400 tabular-nums">
+                  {currentUser.verifiedJobsCount || 0}
+                </span>{' '}
+                verified jobs
               </div>
             </div>
           </div>
@@ -554,59 +879,158 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-3 gap-2.5">
-              {myVideos.map((vid) => (
-                <div
-                  key={vid.id}
-                  className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 group"
-                >
-                  <button
-                    type="button"
-                    onClick={onWatchVideos}
-                    aria-label={`Watch ${vid.title}`}
-                    className="h-full w-full block text-left"
-                  >
-                    {vid.isVideoFile ? (
-                      <video
-                        src={vid.mediaUrl}
-                        muted
-                        playsInline
-                        className={`h-full w-full object-cover ${getFilterClassName(vid.filterId)}`}
-                      />
-                    ) : (
-                      <img
-                        src={vid.mediaUrl}
-                        alt={vid.title}
-                        className={`h-full w-full object-cover group-hover:scale-105 transition-transform duration-300 ${getFilterClassName(vid.filterId)}`}
-                        referrerPolicy="no-referrer"
-                      />
-                    )}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
-                    <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between text-[11px] font-semibold text-white tabular-nums">
-                      <span className="flex items-center gap-1">
-                        <Heart className="h-3 w-3" />
-                        {vid.likesCount}
-                      </span>
-                      <Play className="h-3 w-3" />
+            <div className="space-y-4">
+              {myCreatedVideos.length > 0 && (
+                <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <BarChart3 className="h-4 w-4 text-[#A78BFA]" />
+                      Creator Analytics ({myCreatedVideos.length} videos)
+                    </h3>
+                    <span className="text-[11px] text-zinc-400">Live metrics</span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-left">
+                    <div className="rounded-xl bg-zinc-900/80 border border-zinc-800/80 p-2.5">
+                      <p className="text-[11px] text-zinc-400">Views</p>
+                      <p className="font-mono text-base font-extrabold text-white tabular-nums">
+                        {totalViews.toLocaleString()}
+                      </p>
                     </div>
-                  </button>
-                  {vid.isBoosted ? (
-                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-[#7C3AED] text-[10px] font-bold text-white flex items-center gap-1 pointer-events-none">
-                      <Rocket className="h-3 w-3" />
-                      Boosted
-                    </span>
-                  ) : (
+                    <div className="rounded-xl bg-zinc-900/80 border border-zinc-800/80 p-2.5">
+                      <p className="text-[11px] text-zinc-400">Watch Time</p>
+                      <p className="font-mono text-base font-extrabold text-white tabular-nums">
+                        {watchTimeFormatted}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-zinc-900/80 border border-zinc-800/80 p-2.5">
+                      <p className="text-[11px] text-zinc-400">Avg Completion</p>
+                      <p className="font-mono text-base font-extrabold text-emerald-400 tabular-nums">
+                        {avgCompletionPct}%
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-zinc-900/80 border border-zinc-800/80 p-2.5">
+                      <p className="text-[11px] text-zinc-400">Total Likes</p>
+                      <p className="font-mono text-base font-extrabold text-rose-400 tabular-nums">
+                        {totalLikes.toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2.5">
+                {myVideos.map((vid) => (
+                  <div
+                    key={vid.id}
+                    className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 group"
+                  >
                     <button
                       type="button"
-                      onClick={() => onOpenBoost(vid.id)}
-                      className="absolute top-2 right-2 px-2 py-1 rounded-lg bg-[#7C3AED]/90 hover:bg-[#7C3AED] text-[10px] font-bold text-white flex items-center gap-1 z-10"
+                      onClick={onWatchVideos}
+                      aria-label={`Watch ${vid.title}`}
+                      className="h-full w-full block text-left"
                     >
-                      <Rocket className="h-3 w-3" />
-                      Boost
+                      {vid.coverUrl ? (
+                        <img
+                          src={vid.coverUrl}
+                          alt={vid.title}
+                          loading="lazy"
+                          decoding="async"
+                          className={`h-full w-full object-cover group-hover:scale-105 transition-transform duration-300 ${getFilterClassName(vid.filterId)}`}
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : vid.isVideoFile ? (
+                        dataSaver ? (
+                          <div className="h-full w-full bg-gradient-to-br from-zinc-900 via-zinc-950 to-[#2E1065]/45 flex items-center justify-center">
+                            <Play className="h-6 w-6 text-white/75" />
+                          </div>
+                        ) : (
+                          <video
+                            src={vid.mediaUrl}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className={`h-full w-full object-cover ${getFilterClassName(vid.filterId)}`}
+                          />
+                        )
+                      ) : (
+                        <img
+                          src={vid.mediaUrl}
+                          alt={vid.title}
+                          loading="lazy"
+                          decoding="async"
+                          className={`h-full w-full object-cover group-hover:scale-105 transition-transform duration-300 ${getFilterClassName(vid.filterId)}`}
+                          referrerPolicy="no-referrer"
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-transparent" />
+                      <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between text-[11px] font-semibold text-white tabular-nums">
+                        <span className="flex items-center gap-1">
+                          <Eye className="h-3 w-3 text-[#C4B5FD]" />
+                          {(vid.viewsCount || 0).toLocaleString()}
+                        </span>
+                        <span className="flex items-center gap-1">
+                          <Heart className="h-3 w-3" />
+                          {vid.likesCount}
+                        </span>
+                      </div>
                     </button>
-                  )}
-                </div>
-              ))}
+                    {vid.creatorId !== currentUser.id ? (
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-amber-400 text-[10px] font-extrabold text-zinc-950 pointer-events-none">
+                        Reposted
+                      </span>
+                    ) : (
+                      <>
+                        {vid.isBoosted ? (
+                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-[#FF8A00] text-[10px] font-extrabold text-black flex items-center gap-1 pointer-events-none">
+                            <Rocket className="h-3 w-3" />
+                            Boosted
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onOpenBoost(vid.id)}
+                            className="absolute top-2 right-2 px-2 py-1 rounded-lg bg-[#FF8A00] hover:bg-orange-400 text-[10px] font-extrabold text-black flex items-center gap-1 z-10 shadow-md"
+                          >
+                            <Rocket className="h-3 w-3" />
+                            Boost
+                          </button>
+                        )}
+                        {(onEditVideo || onDeleteOwnVideo) && (
+                          <div className="absolute top-2 left-2 flex items-center gap-1 z-10">
+                            {onEditVideo && !vid.isBoosted && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingVideo(vid);
+                                  setEditVidCaption(vid.caption || '');
+                                  setEditVidHashtags((vid.hashtags || []).join(' '));
+                                  setEditVidCategory(vid.category || 'Dance');
+                                  setEditVidPrivacy(vid.privacy || 'Everyone');
+                                }}
+                                aria-label="Edit video"
+                                className="h-7 w-7 rounded-lg bg-black/75 border border-white/15 flex items-center justify-center text-white hover:bg-[#7C3AED]"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {onDeleteOwnVideo && (
+                              <button
+                                type="button"
+                                onClick={() => setDeletingVideoId(vid.id)}
+                                aria-label="Delete video"
+                                className="h-7 w-7 rounded-lg bg-black/75 border border-white/15 flex items-center justify-center text-red-400 hover:bg-red-600 hover:text-white"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )
         ) : activeTab === 'saved' ? (
@@ -627,17 +1051,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   onClick={onWatchVideos}
                   className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 text-left group"
                 >
-                  {vid.isVideoFile ? (
-                    <video
-                      src={vid.mediaUrl}
-                      muted
-                      playsInline
-                      className={`h-full w-full object-cover ${getFilterClassName(vid.filterId)}`}
+                  {vid.coverUrl ? (
+                    <img
+                      src={vid.coverUrl}
+                      alt={vid.title}
+                      loading="lazy"
+                      decoding="async"
+                      className={`h-full w-full object-cover group-hover:scale-105 transition-transform duration-300 ${getFilterClassName(vid.filterId)}`}
+                      referrerPolicy="no-referrer"
                     />
+                  ) : vid.isVideoFile ? (
+                    dataSaver ? (
+                      <div className="h-full w-full bg-gradient-to-br from-zinc-900 via-zinc-950 to-[#2E1065]/45 flex items-center justify-center">
+                        <Play className="h-6 w-6 text-white/75" />
+                      </div>
+                    ) : (
+                      <video
+                        src={vid.mediaUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className={`h-full w-full object-cover ${getFilterClassName(vid.filterId)}`}
+                      />
+                    )
                   ) : (
                     <img
                       src={vid.mediaUrl}
                       alt={vid.title}
+                      loading="lazy"
+                      decoding="async"
                       className={`h-full w-full object-cover group-hover:scale-105 transition-transform duration-300 ${getFilterClassName(vid.filterId)}`}
                       referrerPolicy="no-referrer"
                     />
@@ -786,6 +1228,81 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </label>
               </div>
 
+              {/* Services & Pricing List */}
+              <div className="space-y-3 pt-2 border-t border-zinc-900">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold text-white">
+                    BUSINESS Services &amp; Rates ({bizServices.length})
+                  </p>
+                  <span className="text-[11px] text-zinc-400">Shown on your BUSINESS tab</span>
+                </div>
+
+                {bizServices.length > 0 && (
+                  <div className="space-y-2">
+                    {bizServices.map((svc) => (
+                      <div
+                        key={svc.id}
+                        className="rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-xs font-bold text-white">{svc.title}</p>
+                            <span className="text-[11px] font-mono font-bold text-[#FF8A00]">
+                              {svc.priceLabel}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-zinc-400 mt-0.5">{svc.description}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveServiceItem(svc.id)}
+                          aria-label={`Remove service ${svc.title}`}
+                          className="h-7 w-7 rounded-lg bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-red-400 flex items-center justify-center shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-3 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={newSvcTitle}
+                      onChange={(e) => setNewSvcTitle(e.target.value)}
+                      placeholder="Service name (e.g. Video Shoot)"
+                      className="w-full min-h-[40px] rounded-xl bg-zinc-950 border border-zinc-800 px-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                    />
+                    <input
+                      type="text"
+                      value={newSvcPrice}
+                      onChange={(e) => setNewSvcPrice(e.target.value)}
+                      placeholder="Price (e.g. UGX 150,000)"
+                      className="w-full min-h-[40px] rounded-xl bg-zinc-950 border border-zinc-800 px-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newSvcDesc}
+                      onChange={(e) => setNewSvcDesc(e.target.value)}
+                      placeholder="Short service details (optional)"
+                      className="flex-1 min-h-[40px] rounded-xl bg-zinc-950 border border-zinc-800 px-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddServiceItem}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[#FF8A00] hover:bg-orange-400 text-black font-extrabold text-xs flex items-center gap-1 shrink-0"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {bizError && (
                 <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
                   {bizError}
@@ -808,8 +1325,60 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </form>
           </div>
         ) : (
-          /* My Earnings & Cash Out Section */
+          /* My Earnings, Creator Rewards & Cash Out Section */
           <div className="space-y-4">
+            {/* Creator Rewards Real Database Stats */}
+            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <BarChart3 className="h-4 w-4 text-[#FF8A00]" />
+                  Creator Rewards (Real Database Metrics)
+                </h3>
+                <span className="text-[11px] text-zinc-400">Unique views only · No loop inflation</span>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-left">
+                <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5">
+                  <p className="text-[10px] text-zinc-400">Unique Views</p>
+                  <p className="font-mono text-sm font-extrabold text-white tabular-nums">{totalViews.toLocaleString()}</p>
+                </div>
+                <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5">
+                  <p className="text-[10px] text-zinc-400">Likes</p>
+                  <p className="font-mono text-sm font-extrabold text-rose-400 tabular-nums">{totalLikes.toLocaleString()}</p>
+                </div>
+                <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5">
+                  <p className="text-[10px] text-zinc-400">Comments</p>
+                  <p className="font-mono text-sm font-extrabold text-emerald-400 tabular-nums">{totalComments.toLocaleString()}</p>
+                </div>
+                <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5">
+                  <p className="text-[10px] text-zinc-400">Shares</p>
+                  <p className="font-mono text-sm font-extrabold text-sky-400 tabular-nums">{totalShares.toLocaleString()}</p>
+                </div>
+                <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5">
+                  <p className="text-[10px] text-zinc-400">Followers</p>
+                  <p className="font-mono text-sm font-extrabold text-[#C4B5FD] tabular-nums">{currentUser.followersCount.toLocaleString()}</p>
+                </div>
+                <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5">
+                  <p className="text-[10px] text-zinc-400">Enquiries</p>
+                  <p className="font-mono text-sm font-extrabold text-[#FF8A00] tabular-nums">{myEnquiriesCount.toLocaleString()}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Real Flutterwave Balance Card */}
+            <div className="rounded-2xl bg-gradient-to-r from-[#7C3AED]/20 via-zinc-950 to-[#FF8A00]/15 border border-[#7C3AED]/40 p-4 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-zinc-300">
+                  Real Gift Balance
+                </p>
+                <p className="font-mono text-2xl font-extrabold text-emerald-400 tabular-nums mt-0.5">
+                  {formatMoneyFromUgx(realEarningsUgx, currentUser.country)}
+                </p>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Credited from verified real-money Live Gifts only
+                </p>
+              </div>
+              <Receipt className="h-7 w-7 text-[#FF8A00] shrink-0" />
+            </div>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4">
                 <div className="flex items-center justify-between text-xs text-zinc-400">
@@ -918,11 +1487,65 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         className={`px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 ${
                           item.status === 'Successful'
                             ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                            : item.status === 'Rejected'
+                            ? 'bg-red-500/15 text-red-300 border border-red-500/30'
                             : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
                         }`}
                       >
-                        {item.status}
+                        {item.status === 'Rejected' ? 'Rejected · Returned' : item.status}
                       </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Real Flutterwave Transaction History */}
+            <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                  <Receipt className="h-4 w-4 text-[#FF8A00]" />
+                  Payment Receipts
+                </h3>
+                <span className="text-xs text-zinc-400 tabular-nums">
+                  {myReceipts.length} {myReceipts.length === 1 ? 'receipt' : 'receipts'}
+                </span>
+              </div>
+              {myReceipts.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-3 text-center">
+                  No real-money transactions yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-zinc-900">
+                  {myReceipts.map((r) => (
+                    <div
+                      key={r.id}
+                      className="py-3 first:pt-1 last:pb-1 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white truncate">
+                          {r.targetLabel || r.purpose.toUpperCase()} · {r.method}
+                        </p>
+                        <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                          Ref: {r.txRef} · {r.createdAt}
+                        </p>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <p className="font-mono text-xs font-bold text-white tabular-nums">
+                          {r.amountLocal.toLocaleString()} {r.currency}
+                        </p>
+                        <span
+                          className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            r.status === 'successful'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : r.status === 'failed'
+                              ? 'bg-red-500/15 text-red-300'
+                              : 'bg-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          {r.status}
+                        </span>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1060,15 +1683,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
             {cashOutStep === 'success' && lastCashOut ? (
               <div className="py-4 text-center space-y-4">
-                <div className="h-14 w-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
-                  <CheckCircle2 className="h-8 w-8 text-emerald-400" />
+                <div className="h-14 w-14 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center mx-auto">
+                  <Clock className="h-8 w-8 text-amber-400" />
                 </div>
                 <div>
                   <h4 className="font-display text-lg font-extrabold text-white">
-                    Cash Out Successful!
+                    Cash Out Request Sent!
                   </h4>
                   <p className="text-sm text-zinc-300 mt-1">
-                    Cash Out Successful! Money is on its way to your MoMo
+                    Pending Admin approval. Once approved, money will be sent to your MoMo.
                   </p>
                 </div>
 
@@ -1268,6 +1891,1117 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             className="max-h-[85dvh] max-w-full rounded-2xl object-contain"
             referrerPolicy="no-referrer"
           />
+        </div>
+      )}
+
+      {/* Full Settings, Safety, Privacy, Notifications, Interests & Admin Modal */}
+      {showSettingsModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-zinc-950 border-t sm:border border-zinc-800 p-5 max-h-[88dvh] overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-zinc-900">
+              <div className="flex items-center gap-2">
+                {settingsView !== 'menu' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsView('menu');
+                      setAdminLoginError(null);
+                      setPasswordStatus(null);
+                      setDeleteAccountError(null);
+                    }}
+                    aria-label="Back to settings"
+                    className="h-8 w-8 rounded-lg bg-zinc-900 flex items-center justify-center text-zinc-300 hover:text-white"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                )}
+                <h3 className="font-display text-base font-bold text-white">
+                  {settingsView === 'admin-login'
+                    ? 'Admin Login'
+                    : settingsView === 'privacy'
+                    ? 'Privacy Controls'
+                    : settingsView === 'security'
+                    ? 'Security & Password'
+                    : settingsView === 'notifications'
+                    ? 'Notification Preferences'
+                    : settingsView === 'interests'
+                    ? 'Content & Manage Interests'
+                    : settingsView === 'hidden-blocked'
+                    ? 'Blocked & Hidden Accounts'
+                    : settingsView === 'help-about'
+                    ? 'Help & About SPARK'
+                    : 'Settings'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(false)}
+                aria-label="Close settings"
+                className="min-h-[38px] min-w-[38px] flex items-center justify-center text-zinc-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {settingsNotice && (
+              <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/30 px-3.5 py-2 text-xs text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <span>{settingsNotice}</span>
+              </div>
+            )}
+
+            {settingsView === 'menu' ? (
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsModal(false);
+                    openEditProfile();
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between text-left"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-white">Account &amp; Edit Profile</p>
+                    <p className="text-xs text-zinc-400">
+                      {currentUser.handle} · {getCountryFlag(currentUser.country)} {countryCfg.country} ({countryCfg.currency})
+                    </p>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-zinc-500" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsModal(false);
+                    setActiveTab('business');
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between text-left"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-white">BUSINESS Showcase</p>
+                    <p className="text-xs text-zinc-400">Location, services, rates &amp; 10 photos</p>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-zinc-500" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSettingsView('privacy')}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Lock className="h-4 w-4 text-[#A78BFA] shrink-0" />
+                    <div>
+                      <p className="text-sm font-semibold text-white">Privacy</p>
+                      <p className="text-xs text-zinc-400">Comments, messages, downloads &amp; account visibility</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-zinc-500" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasswordStatus(null);
+                    setOldPasswordInput('');
+                    setNewPasswordInput('');
+                    setSettingsView('security');
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <KeyRound className="h-4 w-4 text-[#A78BFA] shrink-0" />
+                    <div>
+                      <p className="text-sm font-semibold text-white">Security</p>
+                      <p className="text-xs text-zinc-400">Change password &amp; account protection</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-zinc-500" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSettingsView('notifications')}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Bell className="h-4 w-4 text-[#A78BFA] shrink-0" />
+                    <div>
+                      <p className="text-sm font-semibold text-white">Notifications</p>
+                      <p className="text-xs text-zinc-400">Likes, comments, enquiries, gifts &amp; milestones</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-zinc-500" />
+                </button>
+
+                {/* Data Saver Mode */}
+                <button
+                  type="button"
+                  onClick={() => onToggleDataSaver?.()}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between gap-3 text-left"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-white">Data Saver (Low-Data Mode)</p>
+                    <p className="text-xs text-zinc-400">
+                      Lower video quality, pre-load 1 video &amp; compressed uploads
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+                      dataSaver
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        : 'bg-zinc-800 text-zinc-400'
+                    }`}
+                  >
+                    {dataSaver ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+
+                {/* Appearance Theme */}
+                <div className="p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-2">
+                  <p className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Palette className="h-4 w-4 text-[#A78BFA]" />
+                    Appearance
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'dark', label: 'Dark' },
+                        { id: 'amoled', label: 'AMOLED' },
+                        { id: 'purple', label: 'SPARK Purple' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onUpdateProfile({ appearanceTheme: opt.id })}
+                        className={`min-h-[36px] rounded-xl text-xs font-bold border transition-colors ${
+                          currentTheme === opt.id
+                            ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHiddenInfo(getBlockedAndHiddenIds());
+                    setSettingsView('hidden-blocked');
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <ShieldBan className="h-4 w-4 text-amber-400 shrink-0" />
+                    <div>
+                      <p className="text-sm font-semibold text-white">Blocked &amp; Hidden Accounts</p>
+                      <p className="text-xs text-zinc-400">
+                        {blockedUsersList.length} blocked · {hiddenInfo.hiddenCreatorIds.length} hidden
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-zinc-500" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prefs = loadRecommendationPreferences();
+                    setSelectedInterests(
+                      currentUser.preferredInterests && currentUser.preferredInterests.length > 0
+                        ? currentUser.preferredInterests
+                        : prefs.preferredCategories
+                    );
+                    setSettingsView('interests');
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <SlidersHorizontal className="h-4 w-4 text-[#FF8A00] shrink-0" />
+                    <div>
+                      <p className="text-sm font-semibold text-white">Content Preferences &amp; Manage Interests</p>
+                      <p className="text-xs text-zinc-400">Tune For You categories or reset algorithm</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-zinc-500" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSettingsView('help-about')}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between text-left"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <HelpCircle className="h-4 w-4 text-zinc-300 shrink-0" />
+                    <div>
+                      <p className="text-sm font-semibold text-white">Help &amp; About SPARK</p>
+                      <p className="text-xs text-zinc-400">Safety center, spam protection &amp; app info</p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 text-zinc-500" />
+                </button>
+
+                {/* Discreet Admin Login Entry inside Settings */}
+                <div className="pt-2 border-t border-zinc-900 space-y-2">
+                  {isAdmin ? (
+                    <div className="p-3.5 rounded-2xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <p className="text-xs font-bold text-[#C4B5FD]">
+                            Admin Session Active
+                          </p>
+                          <p className="text-[11px] text-zinc-300">{adminEmail}</p>
+                        </div>
+                        <ShieldCheck className="h-4 w-4 text-[#A78BFA]" />
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowSettingsModal(false);
+                            onOpenAdminDashboard();
+                          }}
+                          className="min-h-[38px] rounded-xl bg-[#7C3AED] text-white text-xs font-bold"
+                        >
+                          Open Dashboard
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onAdminLogout();
+                            setShowSettingsModal(false);
+                          }}
+                          className="min-h-[38px] rounded-xl bg-zinc-900 border border-zinc-700 text-zinc-300 text-xs font-semibold"
+                        >
+                          Sign out Admin
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminEmailInput('');
+                        setAdminPasswordInput('');
+                        setShowAdminPassword(false);
+                        setAdminLoginError(null);
+                        setSettingsView('admin-login');
+                      }}
+                      className="w-full p-3 rounded-xl bg-zinc-950 hover:bg-zinc-900 border border-zinc-900 flex items-center justify-between text-left text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Lock className="h-3.5 w-3.5 text-zinc-500" />
+                        Admin Login
+                      </span>
+                      <ChevronRight className="h-4 w-4 text-zinc-600" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSettingsModal(false);
+                      onLogout();
+                    }}
+                    className="min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-800 hover:border-red-500/40 text-xs font-semibold text-zinc-200 flex items-center justify-center gap-1.5"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    Log out
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteAccountError(null);
+                      setShowDeleteAccountConfirm(true);
+                    }}
+                    className="min-h-[44px] rounded-xl bg-red-500/10 border border-red-500/30 hover:bg-red-500/20 text-xs font-semibold text-red-300 flex items-center justify-center gap-1.5"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Delete Account
+                  </button>
+                </div>
+              </div>
+            ) : settingsView === 'privacy' ? (
+              <div className="space-y-3">
+                {(
+                  [
+                    {
+                      key: 'privateAccount',
+                      title: 'Private Account',
+                      desc: 'Only approved followers can message or see private content',
+                      val: privacySettings.privateAccount,
+                    },
+                    {
+                      key: 'allowComments',
+                      title: 'Allow Comments on My Videos',
+                      desc: 'Viewers can post comments on your videos',
+                      val: privacySettings.allowComments,
+                    },
+                    {
+                      key: 'allowDownloads',
+                      title: 'Allow Video Downloads',
+                      desc: 'Allow viewers to save your videos to gallery',
+                      val: privacySettings.allowDownloads,
+                    },
+                  ] as const
+                ).map((row) => (
+                  <button
+                    key={row.key}
+                    type="button"
+                    onClick={() =>
+                      onUpdateProfile({
+                        privacySettings: {
+                          ...privacySettings,
+                          [row.key]: !row.val,
+                        },
+                      })
+                    }
+                    className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex items-center justify-between gap-3 text-left"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-white">{row.title}</p>
+                      <p className="text-xs text-zinc-400">{row.desc}</p>
+                    </div>
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+                        row.val
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      {row.val ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                ))}
+
+                <div className="p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 space-y-2">
+                  <p className="text-sm font-semibold text-white">Who Can Send Messages &amp; Enquiries</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(['everyone', 'followers'] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() =>
+                          onUpdateProfile({
+                            privacySettings: {
+                              ...privacySettings,
+                              allowMessagesFrom: mode,
+                            },
+                          })
+                        }
+                        className={`min-h-[38px] rounded-xl text-xs font-bold border capitalize ${
+                          privacySettings.allowMessagesFrom === mode
+                            ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
+                            : 'bg-zinc-950 border-zinc-800 text-zinc-400'
+                        }`}
+                      >
+                        {mode}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : settingsView === 'security' ? (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setPasswordStatus(null);
+                  if (!onChangePassword) return;
+                  if (newPasswordInput.trim().length < 4) {
+                    setPasswordStatus({ type: 'err', text: 'New password must be at least 4 characters.' });
+                    return;
+                  }
+                  setPasswordBusy(true);
+                  const err = await onChangePassword(oldPasswordInput, newPasswordInput);
+                  setPasswordBusy(false);
+                  if (err) {
+                    setPasswordStatus({ type: 'err', text: err });
+                  } else {
+                    setOldPasswordInput('');
+                    setNewPasswordInput('');
+                    setPasswordStatus({ type: 'ok', text: 'Password updated securely.' });
+                  }
+                }}
+                className="space-y-3.5"
+              >
+                <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-3.5 text-xs text-zinc-300 space-y-1">
+                  <p className="font-bold text-white flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                    Secure Authentication &amp; Spam Protection
+                  </p>
+                  <p className="text-zinc-400">
+                    Passwords are hashed with scrypt on the server. MoMo PINs are never saved by SPARK.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    Current Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={oldPasswordInput}
+                    onChange={(e) => setOldPasswordInput(e.target.value)}
+                    placeholder="Enter current password"
+                    className="w-full min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    New Password
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    minLength={4}
+                    value={newPasswordInput}
+                    onChange={(e) => setNewPasswordInput(e.target.value)}
+                    placeholder="Choose new password (min 4 chars)"
+                    className="w-full min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+
+                {passwordStatus && (
+                  <div
+                    className={`rounded-xl px-3.5 py-2 text-xs ${
+                      passwordStatus.type === 'ok'
+                        ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300'
+                        : 'bg-red-500/10 border border-red-500/30 text-red-300'
+                    }`}
+                  >
+                    {passwordStatus.text}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={passwordBusy}
+                  className="w-full min-h-[44px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-xs font-bold"
+                >
+                  {passwordBusy ? 'Updating...' : 'Update Password'}
+                </button>
+              </form>
+            ) : settingsView === 'notifications' ? (
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const perm = await requestBrowserNotifications();
+                    setNotifPermission(perm);
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex items-center justify-between gap-3 text-left"
+                >
+                  <div>
+                    <p className="text-sm font-semibold text-white">Browser Push Alerts</p>
+                    <p className="text-xs text-zinc-400">Show alerts even when switching tabs</p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+                      notifPermission === 'granted'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-[#7C3AED]/20 text-[#C4B5FD]'
+                    }`}
+                  >
+                    {notifPermission === 'granted' ? 'Enabled' : 'Enable'}
+                  </span>
+                </button>
+
+                {(
+                  [
+                    { key: 'likes', label: 'Video Likes' },
+                    { key: 'comments', label: 'Video Comments' },
+                    { key: 'followers', label: 'New Followers' },
+                    { key: 'enquiries', label: 'BUSINESS Enquiries & Replies' },
+                    { key: 'gifts', label: 'Live Gifts & Real Money' },
+                    { key: 'live', label: 'Creators Going Live' },
+                    { key: 'payments', label: 'Payments & Boost Receipts' },
+                    { key: 'milestones', label: 'View Milestones (e.g. 10, 50 views)' },
+                  ] as const
+                ).map((item) => {
+                  const enabled = notifPrefs[item.key];
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() =>
+                        onUpdateProfile({
+                          notificationPrefs: {
+                            ...notifPrefs,
+                            [item.key]: !enabled,
+                          },
+                        })
+                      }
+                      className="w-full p-3 rounded-xl bg-zinc-900/60 border border-zinc-800 flex items-center justify-between text-left"
+                    >
+                      <span className="text-xs font-semibold text-white">{item.label}</span>
+                      <span
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                          enabled
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : 'bg-zinc-800 text-zinc-400'
+                        }`}
+                      >
+                        {enabled ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : settingsView === 'interests' ? (
+              <div className="space-y-4">
+                <p className="text-xs text-zinc-400">
+                  Select categories you want to see more often in your For You feed.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {CATEGORIES.map((cat) => {
+                    const active = selectedInterests.includes(cat);
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() =>
+                          setSelectedInterests((prev) =>
+                            prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
+                          )
+                        }
+                        className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                          active
+                            ? 'bg-[#7C3AED] border-[#7C3AED] text-white'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700'
+                        }`}
+                      >
+                        {cat === 'Business' ? 'BUSINESS' : cat}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-2 gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreferredCategories(selectedInterests);
+                      onUpdateProfile({ preferredInterests: selectedInterests });
+                      setSettingsNotice('Interests saved! Your For You feed is updated.');
+                      window.setTimeout(() => setSettingsNotice(null), 2600);
+                    }}
+                    className="min-h-[42px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold"
+                  >
+                    Save Interests
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const fresh = resetRecommendations();
+                      setSelectedInterests(fresh.preferredCategories);
+                      onUpdateProfile({ preferredInterests: fresh.preferredCategories });
+                      setSettingsNotice('For You recommendations reset.');
+                      window.setTimeout(() => setSettingsNotice(null), 2600);
+                    }}
+                    className="min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-700 hover:border-[#FF8A00] text-xs font-bold text-[#FF8A00] flex items-center justify-center gap-1.5"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Reset Recommendations
+                  </button>
+                </div>
+              </div>
+            ) : settingsView === 'hidden-blocked' ? (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-white">Blocked Accounts ({blockedUsersList.length})</p>
+                  {blockedUsersList.length === 0 ? (
+                    <p className="text-xs text-zinc-500">No blocked users.</p>
+                  ) : (
+                    blockedUsersList.map((blockedUser) => (
+                      <div
+                        key={blockedUser.id}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <img
+                            src={blockedUser.avatar}
+                            alt={blockedUser.name}
+                            className="h-7 w-7 rounded-full object-cover shrink-0"
+                            referrerPolicy="no-referrer"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-white truncate">{blockedUser.name}</p>
+                            <p className="text-[11px] text-zinc-500 truncate">{blockedUser.handle}</p>
+                          </div>
+                        </div>
+                        {onToggleBlockUser && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleBlockUser(blockedUser.id)}
+                            className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-[#7C3AED] text-[11px] font-semibold text-white flex items-center gap-1 shrink-0"
+                          >
+                            <UserCheck className="h-3 w-3" />
+                            Unblock
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-zinc-900">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-bold text-white">
+                      Hidden Creators ({hiddenCreatorsList.length})
+                    </p>
+                    {hiddenInfo.notInterestedVideoIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const prefs = loadRecommendationPreferences();
+                          saveRecommendationPreferences({ ...prefs, notInterestedVideoIds: [] });
+                          setHiddenInfo(getBlockedAndHiddenIds());
+                        }}
+                        className="text-[11px] text-[#A78BFA] font-semibold"
+                      >
+                        Clear Not Interested ({hiddenInfo.notInterestedVideoIds.length})
+                      </button>
+                    )}
+                  </div>
+                  {hiddenCreatorsList.length === 0 ? (
+                    <p className="text-xs text-zinc-500">No hidden creators.</p>
+                  ) : (
+                    hiddenCreatorsList.map((hc) => (
+                      <div
+                        key={hc.id}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-2"
+                      >
+                        <span className="text-xs font-semibold text-white truncate">{hc.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const prefs = loadRecommendationPreferences();
+                            saveRecommendationPreferences({
+                              ...prefs,
+                              hiddenCreatorIds: prefs.hiddenCreatorIds.filter((id) => id !== hc.id),
+                            });
+                            setHiddenInfo(getBlockedAndHiddenIds());
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-[#7C3AED] text-[11px] font-semibold text-white"
+                        >
+                          Unhide
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : settingsView === 'help-about' ? (
+              <div className="space-y-3 text-xs text-zinc-300">
+                <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-3.5 space-y-1.5">
+                  <p className="font-bold text-white flex items-center gap-1.5">
+                    <Info className="h-4 w-4 text-[#A78BFA]" />
+                    About SPARK
+                  </p>
+                  <p className="text-zinc-400 leading-relaxed">
+                    SPARK connects creators, workers, and local businesses with vertical video, Live Streaming, Live gifts &amp; boost, and direct BUSINESS enquiries.
+                  </p>
+                </div>
+                <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-3.5 space-y-1.5">
+                  <p className="font-bold text-white flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                    Safety &amp; Spam Protection
+                  </p>
+                  <p className="text-zinc-400 leading-relaxed">
+                    Use Report Video, Report Account, Hide Creator, or Block Creator anytime. All reports go directly to SPARK moderation.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setAdminSubmitting(true);
+                  setAdminLoginError(null);
+                  try {
+                    if (adminMode === 'claim' && onAdminClaim) {
+                      const err = await onAdminClaim(adminEmailInput, adminPasswordInput);
+                      if (err) {
+                        setAdminLoginError(err);
+                      } else {
+                        setAdminPasswordInput('');
+                        setShowSettingsModal(false);
+                      }
+                    } else {
+                      const res = await onAdminLogin(adminEmailInput, adminPasswordInput);
+                      if (res.canClaimFirstRun) {
+                        setAdminMode('claim');
+                      }
+                      if (res.error) {
+                        setAdminLoginError(res.error);
+                      } else {
+                        setAdminPasswordInput('');
+                        setShowSettingsModal(false);
+                      }
+                    }
+                  } finally {
+                    setAdminSubmitting(false);
+                  }
+                }}
+                className="space-y-4 pt-1"
+              >
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  {adminMode === 'claim'
+                    ? 'First-time SPARK Admin setup: enter your authorized administrator email and choose an Admin password (min 8 chars).'
+                    : 'Enter your authorized SPARK Administrator email and password to unlock the Admin Dashboard.'}
+                </p>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
+                    Admin Email
+                  </label>
+                  <input
+                    type="email"
+                    autoFocus
+                    required
+                    value={adminEmailInput}
+                    onChange={(e) => {
+                      setAdminEmailInput(e.target.value);
+                      setAdminLoginError(null);
+                    }}
+                    placeholder="Enter admin email..."
+                    className="w-full min-h-[46px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
+                    {adminMode === 'claim' ? 'Create Admin Password (min 8 chars)' : 'Admin Password'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showAdminPassword ? 'text' : 'password'}
+                      required
+                      minLength={adminMode === 'claim' ? 8 : 1}
+                      value={adminPasswordInput}
+                      onChange={(e) => {
+                        setAdminPasswordInput(e.target.value);
+                        setAdminLoginError(null);
+                      }}
+                      placeholder={
+                        adminMode === 'claim'
+                          ? 'Choose a strong admin password...'
+                          : 'Enter admin password...'
+                      }
+                      className="w-full min-h-[46px] rounded-xl bg-zinc-900 border border-zinc-800 pl-3.5 pr-11 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAdminPassword((v) => !v)}
+                      aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white"
+                    >
+                      {showAdminPassword ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {adminLoginError && (
+                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                    {adminLoginError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={adminSubmitting}
+                  className="w-full min-h-[46px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  {adminSubmitting
+                    ? 'Verifying...'
+                    : adminMode === 'claim'
+                    ? 'Set Initial Admin Password'
+                    : 'Login as Admin'}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Delete Account Confirmation Modal */}
+      {showDeleteAccountConfirm && (
+        <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-zinc-950 border border-zinc-800 p-5 space-y-4">
+            <h3 className="font-display text-base font-bold text-white">
+              Delete SPARK Account?
+            </h3>
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              This permanently removes your profile, videos, and session from SPARK.
+            </p>
+            {deleteAccountError && (
+              <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+                {deleteAccountError}
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowDeleteAccountConfirm(false)}
+                className="min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-semibold text-zinc-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteAccountBusy}
+                onClick={async () => {
+                  if (!onDeleteAccount) return;
+                  setDeleteAccountBusy(true);
+                  setDeleteAccountError(null);
+                  const err = await onDeleteAccount();
+                  setDeleteAccountBusy(false);
+                  if (err) {
+                    setDeleteAccountError(err);
+                  } else {
+                    setShowDeleteAccountConfirm(false);
+                    setShowSettingsModal(false);
+                  }
+                }}
+                className="min-h-[44px] rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-60 text-xs font-bold text-white"
+              >
+                {deleteAccountBusy ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Own Video Modal */}
+      {editingVideo && onEditVideo && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl bg-zinc-950 border border-zinc-800 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
+                <Edit3 className="h-4 w-4 text-[#A78BFA]" />
+                Edit Video
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingVideo(null)}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center text-zinc-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!editVidCaption.trim()) return;
+                setSavingVideoEdit(true);
+                const parsedTags = editVidHashtags
+                  .split(/\s+/)
+                  .map((t) => t.trim())
+                  .filter(Boolean)
+                  .map((t) => (t.startsWith('#') ? t : `#${t}`));
+                await onEditVideo(editingVideo.id, {
+                  caption: editVidCaption.trim(),
+                  hashtags: parsedTags,
+                  category: editVidCategory,
+                  privacy: editVidPrivacy,
+                });
+                setSavingVideoEdit(false);
+                setEditingVideo(null);
+              }}
+              className="space-y-3"
+            >
+              <textarea
+                rows={3}
+                value={editVidCaption}
+                onChange={(e) => setEditVidCaption(e.target.value)}
+                placeholder="Caption..."
+                className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-3 text-sm text-white focus:outline-none focus:border-[#7C3AED]"
+              />
+              <input
+                type="text"
+                value={editVidHashtags}
+                onChange={(e) => setEditVidHashtags(e.target.value)}
+                placeholder="#spark #kampala"
+                className="w-full min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-800 px-3 text-sm text-white focus:outline-none focus:border-[#7C3AED]"
+              />
+              <div className="grid grid-cols-2 gap-2.5">
+                <select
+                  value={editVidCategory}
+                  onChange={(e) => setEditVidCategory(e.target.value as VideoCategory)}
+                  className="w-full min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-800 px-3 text-xs text-white focus:outline-none focus:border-[#7C3AED]"
+                >
+                  {CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c === 'Business' ? 'BUSINESS' : c}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={editVidPrivacy}
+                  onChange={(e) => setEditVidPrivacy(e.target.value as PrivacySetting)}
+                  className="w-full min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-800 px-3 text-xs text-white focus:outline-none focus:border-[#7C3AED]"
+                >
+                  <option value="Everyone">Everyone</option>
+                  <option value="Followers">Followers</option>
+                  <option value="Only Me">Only me</option>
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={savingVideoEdit}
+                className="w-full min-h-[46px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-sm font-bold"
+              >
+                {savingVideoEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Own Video Confirmation Modal */}
+      {deletingVideoId && onDeleteOwnVideo && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-zinc-950 border border-zinc-800 p-5 space-y-4">
+            <h3 className="font-display text-base font-bold text-white">
+              Delete this video?
+            </h3>
+            <p className="text-xs text-zinc-400">
+              This permanently removes the video from SPARK.
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeletingVideoId(null)}
+                className="min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-semibold text-zinc-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingBusy}
+                onClick={async () => {
+                  setDeletingBusy(true);
+                  await onDeleteOwnVideo(deletingVideoId);
+                  setDeletingBusy(false);
+                  setDeletingVideoId(null);
+                }}
+                className="min-h-[44px] rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-60 text-xs font-bold text-white"
+              >
+                {deletingBusy ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Following Accounts Modal (with Unfollow Option) */}
+      {showFollowingModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl bg-zinc-950 border border-zinc-800 max-h-[82dvh] flex flex-col overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-[#A78BFA]" />
+                <h3 className="font-display text-base font-bold text-white">
+                  Following ({followedUsersList.length})
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFollowingModal(false)}
+                aria-label="Close following modal"
+                className="h-9 w-9 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {followedUsersList.length > 3 && (
+              <div className="px-4 pt-3">
+                <div className="relative">
+                  <Search className="h-3.5 w-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={followingSearch}
+                    onChange={(e) => setFollowingSearch(e.target.value)}
+                    placeholder="Search accounts you follow..."
+                    className="w-full min-h-[38px] rounded-xl bg-zinc-900 border border-zinc-800 pl-8 pr-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="p-4 overflow-y-auto space-y-2.5">
+              {followedUsersList.length === 0 ? (
+                <div className="py-8 text-center space-y-2">
+                  <p className="text-sm font-semibold text-white">
+                    You aren&apos;t following anyone yet
+                  </p>
+                  <p className="text-xs text-zinc-400">
+                    Follow creators from the video feed or Search to see them here.
+                  </p>
+                </div>
+              ) : filteredFollowedUsersList.length === 0 ? (
+                <p className="text-xs text-zinc-400 text-center py-6">
+                  No followed accounts matched &ldquo;{followingSearch}&rdquo;.
+                </p>
+              ) : (
+                filteredFollowedUsersList.map((usr) => (
+                  <div
+                    key={usr.id}
+                    className="flex items-center justify-between gap-3 p-2.5 rounded-2xl bg-zinc-900/75 border border-zinc-800"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFollowingModal(false);
+                        onOpenCreatorProfile?.(usr.id);
+                      }}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                    >
+                      <img
+                        src={usr.avatar}
+                        alt={usr.name}
+                        className="h-11 w-11 rounded-full object-cover border border-zinc-700 shrink-0"
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1">
+                          <span className="text-xs font-bold text-white truncate">
+                            {usr.name}
+                          </span>
+                          <VerifiedBadge followersCount={usr.followersCount} size="sm" />
+                        </div>
+                        <p className="text-[11px] text-zinc-400 truncate">
+                          {usr.handle} · {usr.followersCount.toLocaleString()} followers
+                        </p>
+                      </div>
+                    </button>
+
+                    {onToggleFollow && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleFollow(usr.id)}
+                        className="min-h-[36px] px-3.5 rounded-xl bg-zinc-800 hover:bg-red-600/20 border border-zinc-700 hover:border-red-500/50 text-xs font-bold text-zinc-100 hover:text-red-300 shrink-0 transition-colors"
+                      >
+                        Unfollow
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

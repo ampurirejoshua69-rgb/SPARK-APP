@@ -69,7 +69,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ compact }) =
               <ol className="text-xs text-zinc-300 space-y-2 list-decimal pl-4 leading-relaxed">
                 <li>Open your browser menu (three dots in Chrome / Edge).</li>
                 <li>Tap <strong>Install app</strong> or <strong>Add to Home screen</strong>.</li>
-                <li>Confirm to place the purple SPARK icon on your home screen.</li>
+                <li>Confirm to place the SPARK icon on your home screen.</li>
               </ol>
             )}
 

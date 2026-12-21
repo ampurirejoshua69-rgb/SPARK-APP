@@ -1,14 +1,22 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   Bookmark,
+  Check,
   Download,
+  EyeOff,
+  Flag,
   Heart,
+  Loader2,
   MessageCircle,
+  MoreVertical,
+  Music2,
   Play,
   Radio,
+  RotateCw,
   Rocket,
   Share2,
+  ThumbsDown,
   X,
   Send,
   Briefcase,
@@ -18,11 +26,45 @@ import {
   ChevronRight,
   Plus,
   Trash2,
+  Edit3,
+  UserX,
+  Search,
+  Users,
+  VideoOff,
 } from 'lucide-react';
-import { getFilterClassName } from '../lib/soundPlayer';
-import { FeedTab, LiveStream, PrivacySetting, StoryItem, User, VideoPost } from '../types';
+import { CATEGORIES, LIVE_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
+import { getCloudinary480pFallbackUrl, isImageMediaUrl } from '../lib/cloudinary';
+import { getCountryFlag } from '../lib/currency';
+import {
+  buildInfiniteFeedList,
+  getBlockedAndHiddenIds,
+  hideCreator,
+  markNotInterested,
+  rankVideosForYou,
+  recordInteraction,
+  recordSearchInterest,
+  recordWatchEvent,
+  rerankUpcomingFeed,
+  blockCreator,
+} from '../lib/recommendationAlgorithm';
+import { getFilterClassName, soundEngine } from '../lib/soundPlayer';
+import { triggerNativeShare } from '../lib/shareUtils';
+import { downloadBrandedSparkVideo } from '../lib/videoDownloader';
+import { markMediaUrlBroken, warmFeedVideosBatch } from '../lib/videoPreloader';
+import {
+  BackgroundUploadJob,
+  FeedTab,
+  LiveCategory,
+  LiveStream,
+  PrivacySetting,
+  StoryItem,
+  User,
+  VideoCategory,
+  VideoPost,
+} from '../types';
 import { OverlayStaticRenderer } from './OverlayStudioLayer';
 import { getCropFrameClass } from './PostEditScreen';
+import { ShareFriendTarget, ShareSheetModal } from './ShareSheetModal';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface HomeFeedProps {
@@ -33,20 +75,55 @@ interface HomeFeedProps {
   liveStreams: LiveStream[];
   unreadNotificationsCount: number;
   activeVideoId?: string | null;
+  backgroundUpload?: BackgroundUploadJob | null;
+  onRetryBackgroundUpload?: () => void;
+  onDismissBackgroundUpload?: () => void;
+  pinnedPostedVideoSignal?: { videoId: string; nonce: number } | null;
   onToggleLike: (videoId: string) => void;
   onToggleSave: (videoId: string) => void;
   onAddComment: (videoId: string, text: string) => void;
+  onDeleteComment?: (videoId: string, commentId: string) => void;
+  onEditVideo?: (
+    videoId: string,
+    updates: {
+      caption: string;
+      hashtags: string[];
+      category: VideoCategory;
+      privacy: PrivacySetting;
+    }
+  ) => Promise<boolean>;
+  onDeleteOwnVideo?: (videoId: string) => Promise<boolean>;
+  onTrackVideoView?: (
+    videoId: string,
+    opts: { incrementView?: boolean; watchTimeDeltaSec?: number; completed?: boolean }
+  ) => void;
+  onBlockUser?: (userId: string) => void;
   onShareVideo: (videoId: string) => void;
   onToggleFollow: (creatorId: string) => void;
   onHireCreator: (creatorId: string) => void;
   onOpenProfile: (creatorId: string) => void;
   onJoinLive: (liveId: string) => void;
+  onStartLive?: (title: string, category: LiveCategory) => void;
   onOpenBoost: (videoId: string) => void;
   onOpenNotifications: () => void;
   onHashtagClick: (tag: string) => void;
   onDeleteStory?: (storyId: string) => void;
   onOpenCamera?: () => void;
+  onReportVideo?: (videoId: string, reason: string) => void;
+  onSendVideoToFriend: (video: VideoPost, friend: ShareFriendTarget) => void;
+  onRepostVideo: (videoId: string) => void;
+  onAddVideoToStory: (video: VideoPost) => void;
+  onStartDuet: (video: VideoPost) => void;
+  onDownloadVideo?: (video: VideoPost) => void;
+  onOpenMe?: () => void;
+  onOpenDiscoverSearch?: (query: string) => void;
+  onAnalyticsEvent?: (eventType: 'playback_success' | 'playback_fail', targetId?: string) => void;
+  dataSaver?: boolean;
+  tapToPlayVideos?: boolean;
+  isSplashVisible?: boolean;
 }
+
+const getBaseVideoId = (id: string) => id.replace(/-cyc\d+$/, '');
 
 interface BurstHeart {
   id: number;
@@ -61,54 +138,201 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   stories,
   liveStreams,
   unreadNotificationsCount,
+  activeVideoId: deepLinkedVideoId,
+  backgroundUpload = null,
+  onRetryBackgroundUpload,
+  onDismissBackgroundUpload,
+  pinnedPostedVideoSignal = null,
   onToggleLike,
   onToggleSave,
   onAddComment,
+  onDeleteComment,
+  onEditVideo,
+  onDeleteOwnVideo,
+  onTrackVideoView,
+  onBlockUser,
   onShareVideo,
   onToggleFollow,
   onHireCreator,
   onOpenProfile,
   onJoinLive,
+  onStartLive,
   onOpenBoost,
   onOpenNotifications,
   onHashtagClick,
   onDeleteStory,
   onOpenCamera,
+  onReportVideo,
+  onSendVideoToFriend,
+  onRepostVideo,
+  onAddVideoToStory,
+  onStartDuet,
+  onDownloadVideo,
+  onOpenMe,
+  onOpenDiscoverSearch,
+  onAnalyticsEvent,
+  dataSaver = false,
+  tapToPlayVideos = false,
+  isSplashVisible = false,
 }) => {
   const [feedTab, setFeedTab] = useState<FeedTab>('for-you');
-  const [hdMode, setHdMode] = useState(true);
   const [pausedIds, setPausedIds] = useState<Record<string, boolean>>({});
+  const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
+  const [unavailableIds, setUnavailableIds] = useState<Record<string, boolean>>({});
+  const [retrySrcMap, setRetrySrcMap] = useState<Record<string, string>>({});
   const [activeVideoId, setActiveVideoId] = useState<string | null>(videos[0]?.id ?? null);
-  const [needsSoundTap, setNeedsSoundTap] = useState(false);
   const [burstHearts, setBurstHearts] = useState<Record<string, BurstHeart[]>>({});
   const [commentVideoId, setCommentVideoId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
   const [shareToast, setShareToast] = useState<string | null>(null);
+  const [shareSheetVideoId, setShareSheetVideoId] = useState<string | null>(null);
+  const [moreMenuVideoId, setMoreMenuVideoId] = useState<string | null>(null);
+  const [editingVideoId, setEditingVideoId] = useState<string | null>(null);
+  const [editCaption, setEditCaption] = useState('');
+  const [editHashtags, setEditHashtags] = useState('');
+  const [editCategory, setEditCategory] = useState<VideoCategory>('Dance');
+  const [editPrivacy, setEditPrivacy] = useState<PrivacySetting>('Everyone');
+  const [editSaving, setEditSaving] = useState(false);
+  const [deleteConfirmVideoId, setDeleteConfirmVideoId] = useState<string | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
+  const [reportVideoId, setReportVideoId] = useState<string | null>(null);
+  const [showGoLiveModal, setShowGoLiveModal] = useState(false);
+  const [goLiveTitle, setGoLiveTitle] = useState('');
+  const [goLiveCategory, setGoLiveCategory] = useState<LiveCategory>('Chat');
+  const [outroVideoId] = useState<string | null>(null);
+  const [topSearchQuery, setTopSearchQuery] = useState('');
+  const [topSearchOpen, setTopSearchOpen] = useState(false);
+  const [topSearchTab, setTopSearchTab] = useState<'all' | 'accounts' | 'videos'>('all');
+  const [showFollowingSheet, setShowFollowingSheet] = useState(false);
+  const [followingFilter, setFollowingFilter] = useState('');
+  const [forYouCycles, setForYouCycles] = useState(10);
+  const [prefRevision, setPrefRevision] = useState(0);
+  const [rerankedOverride, setRerankedOverride] = useState<VideoPost[] | null>(null);
+  const [pinnedTopIds, setPinnedTopIds] = useState<string[]>([]);
+  const topSearchContainerRef = useRef<HTMLDivElement | null>(null);
 
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
+  const progressBarRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const lastTapRef = useRef<Record<string, number>>({});
   const prevTopVideoIdRef = useRef<string | null>(videos[0]?.id ?? null);
+  const handledDeepLinkRef = useRef<string | null>(null);
+  const lastPinnedNonceRef = useRef<number | null>(null);
+  const pendingPinnedAutoPlayRef = useRef<string | null>(null);
+  const viewedIdsRef = useRef<Set<string>>(new Set());
+  const completedIdsRef = useRef<Set<string>>(new Set());
+  const activeWatchRef = useRef<{ cardId: string; baseVideo: VideoPost; startedAt: number } | null>(null);
+  const fiveSecTriggeredRef = useRef<Set<string>>(new Set());
+  const tenSecTriggeredRef = useRef<Set<string>>(new Set());
+  const pausedIdsRef = useRef<Record<string, boolean>>({});
+  const activeVideoIdRef = useRef<string | null>(activeVideoId);
+  const retryAttemptsRef = useRef<Record<string, number>>({});
+  const retryTimersRef = useRef<Record<string, number>>({});
+  const autoSkipTimersRef = useRef<Record<string, number>>({});
+  pausedIdsRef.current = pausedIds;
+  activeVideoIdRef.current = activeVideoId;
 
   const canViewByPrivacy = (creatorId: string, privacy?: PrivacySetting) => {
     if (!privacy || privacy === 'Everyone') return true;
     if (creatorId === currentUser.id) return true;
-    if (privacy === 'Friends') return currentUser.followingIds.includes(creatorId);
+    if (privacy === 'Followers' || privacy === 'Friends') {
+      return currentUser.followingIds.includes(creatorId);
+    }
     return false;
   };
 
-  const privacyFilteredVideos = videos.filter((v) =>
-    canViewByPrivacy(v.creatorId, v.privacy)
+  const blockedSet = new Set(currentUser.blockedUserIds || []);
+  const algoHidden = getBlockedAndHiddenIds();
+
+  const privacyFilteredVideos = useMemo(() => {
+    const seen = new Set<string>();
+    return videos.filter((v) => {
+      if (seen.has(v.id)) return false;
+      seen.add(v.id);
+      return (
+        !v.isHidden &&
+        !blockedSet.has(v.creatorId) &&
+        !algoHidden.blockedCreatorIds.includes(v.creatorId) &&
+        !algoHidden.hiddenCreatorIds.includes(v.creatorId) &&
+        !algoHidden.notInterestedVideoIds.includes(v.id) &&
+        canViewByPrivacy(v.creatorId, v.privacy)
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videos, currentUser.id, currentUser.followingIds, currentUser.blockedUserIds, prefRevision]);
+
+  const baseRankedForYou = useMemo(
+    () =>
+      rankVideosForYou(
+        privacyFilteredVideos,
+        currentUser.id,
+        undefined,
+        currentUser.followingIds
+      ),
+    [privacyFilteredVideos, currentUser.id, currentUser.followingIds]
   );
 
-  const visibleVideos =
-    feedTab === 'following'
-      ? privacyFilteredVideos.filter(
-          (v) => currentUser.followingIds.includes(v.creatorId) || v.creatorId === currentUser.id
-        )
-      : privacyFilteredVideos;
+  const defaultInfiniteForYou = useMemo(
+    () => buildInfiniteFeedList(baseRankedForYou, forYouCycles),
+    [baseRankedForYou, forYouCycles]
+  );
+
+  // Sync latest live counts/comments into rerankedOverride cards and keep newly uploaded pinned videos at top
+  const visibleVideos = useMemo(() => {
+    const pinnedSet = new Set(pinnedTopIds);
+    const pinnedCards = pinnedTopIds
+      .map((id) => privacyFilteredVideos.find((v) => v.id === id))
+      .filter((v): v is VideoPost => Boolean(v));
+
+    if (feedTab === 'following') {
+      const followingBase = privacyFilteredVideos.filter(
+        (v) => currentUser.followingIds.includes(v.creatorId) || v.creatorId === currentUser.id
+      );
+      const followingPinned = pinnedCards.filter((v) =>
+        followingBase.some((fb) => fb.id === v.id)
+      );
+      const followingRest = followingBase.filter((v) => !pinnedSet.has(v.id));
+      const baseOrdered = [...followingPinned, ...followingRest];
+      return baseOrdered.length > 1
+        ? [
+            ...followingPinned,
+            ...buildInfiniteFeedList(baseOrdered, forYouCycles).filter(
+              (card, idx) => idx >= followingPinned.length || !pinnedSet.has(getBaseVideoId(card.id))
+            ),
+          ]
+        : baseOrdered;
+    }
+
+    if (rerankedOverride && rerankedOverride.length > 0) {
+      const videoMap = new Map(privacyFilteredVideos.map((v) => [v.id, v]));
+      const seenCardIds = new Set<string>();
+      const synced = rerankedOverride
+        .map((card) => {
+          if (seenCardIds.has(card.id)) return null;
+          seenCardIds.add(card.id);
+          const fresh = videoMap.get(getBaseVideoId(card.id));
+          return fresh ? { ...fresh, id: card.id } : null;
+        })
+        .filter((x): x is VideoPost => x !== null);
+      if (synced.length > 0) return synced;
+    }
+
+    if (pinnedCards.length > 0) {
+      const restInfinite = defaultInfiniteForYou.filter(
+        (card) => !pinnedSet.has(card.id)
+      );
+      return [...pinnedCards, ...restInfinite];
+    }
+
+    return defaultInfiniteForYou;
+  }, [feedTab, privacyFilteredVideos, currentUser.followingIds, currentUser.id, forYouCycles, rerankedOverride, defaultInfiniteForYou, pinnedTopIds]);
+
+  // Clear temporary instant re-rank override when underlying video list adds/removes posts
+  useEffect(() => {
+    setRerankedOverride(null);
+  }, [videos.length, prefRevision]);
 
   const nowMs = Date.now();
   const visibleStories = stories.filter(
@@ -119,17 +343,120 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
   const getUserById = (id: string) => users.find((u) => u.id === id);
 
+  // Close top search dropdown when clicking outside
+  useEffect(() => {
+    if (!topSearchOpen) return;
+    const handlePointerDown = (ev: MouseEvent) => {
+      if (
+        topSearchContainerRef.current &&
+        !topSearchContainerRef.current.contains(ev.target as Node)
+      ) {
+        setTopSearchOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    return () => document.removeEventListener('mousedown', handlePointerDown);
+  }, [topSearchOpen]);
+
+  const jumpToSearchVideo = (videoId: string) => {
+    setTopSearchOpen(false);
+    if (feedTab !== 'for-you') {
+      setFeedTab('for-you');
+    }
+    setActiveVideoId(videoId);
+    setPausedIds((prev) => ({ ...prev, [videoId]: false }));
+    window.requestAnimationFrame(() => {
+      const cardEl = cardRefs.current[videoId];
+      if (cardEl) {
+        cardEl.scrollIntoView({ behavior: 'smooth' });
+      }
+    });
+  };
+
+  // Navigate straight to a shared/deep-linked video (/video/[id])
+  useEffect(() => {
+    if (!deepLinkedVideoId) {
+      handledDeepLinkRef.current = null;
+      return;
+    }
+    if (handledDeepLinkRef.current === deepLinkedVideoId) {
+      return;
+    }
+    const targetExists = privacyFilteredVideos.some((v) => v.id === deepLinkedVideoId);
+    if (!targetExists) return;
+
+    handledDeepLinkRef.current = deepLinkedVideoId;
+    if (feedTab !== 'for-you') {
+      setFeedTab('for-you');
+    }
+    setActiveVideoId(deepLinkedVideoId);
+    setPausedIds((prev) => ({ ...prev, [deepLinkedVideoId]: false }));
+    window.requestAnimationFrame(() => {
+      const cardEl = cardRefs.current[deepLinkedVideoId];
+      if (cardEl) {
+        cardEl.scrollIntoView({ behavior: 'auto' });
+      }
+    });
+  }, [deepLinkedVideoId, privacyFilteredVideos, feedTab]);
+
+  // Auto-insert newly uploaded video at the top of the feed and auto-play immediately with sound on
+  useEffect(() => {
+    if (!pinnedPostedVideoSignal) return;
+    if (lastPinnedNonceRef.current === pinnedPostedVideoSignal.nonce) return;
+    lastPinnedNonceRef.current = pinnedPostedVideoSignal.nonce;
+
+    const targetId = pinnedPostedVideoSignal.videoId;
+    pendingPinnedAutoPlayRef.current = targetId;
+    setPinnedTopIds((prev) => [targetId, ...prev.filter((id) => id !== targetId)]);
+    setRerankedOverride(null);
+    setShowFollowingSheet(false);
+    setTopSearchOpen(false);
+    if (feedTab === 'live') {
+      setFeedTab('for-you');
+    }
+    setPausedIds((prev) => ({ ...prev, [targetId]: false }));
+    setActiveVideoId(targetId);
+  }, [pinnedPostedVideoSignal, feedTab]);
+
   // Jump to newly posted / top video when a new post is added
   useEffect(() => {
+    const pendingDeepLink =
+      Boolean(deepLinkedVideoId) && handledDeepLinkRef.current !== deepLinkedVideoId;
     const topId = visibleVideos[0]?.id ?? null;
-    if (topId && topId !== prevTopVideoIdRef.current) {
+
+    if (pendingPinnedAutoPlayRef.current && topId === pendingPinnedAutoPlayRef.current) {
+      const targetId = pendingPinnedAutoPlayRef.current;
+      pendingPinnedAutoPlayRef.current = null;
+      prevTopVideoIdRef.current = topId;
+      setActiveVideoId(targetId);
+      setPausedIds((prev) => ({ ...prev, [targetId]: false }));
+      feedContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+      window.requestAnimationFrame(() => {
+        feedContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+        const el = videoRefs.current[targetId];
+        if (el) {
+          try {
+            el.currentTime = 0;
+          } catch {
+            // Ignore seek before ready
+          }
+          const topVid = visibleVideos[0];
+          el.muted = false;
+          el.volume = Math.max(0, Math.min(1, (topVid?.originalVolume ?? 100) / 100));
+          el.play().catch(() => {});
+        }
+      });
+      return;
+    }
+
+    if (!pendingDeepLink && topId && topId !== prevTopVideoIdRef.current) {
       prevTopVideoIdRef.current = topId;
       setActiveVideoId(topId);
       feedContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
-    } else if (!activeVideoId && topId) {
+    } else if (!activeVideoId && topId && !pendingDeepLink) {
       setActiveVideoId(topId);
     }
-  }, [visibleVideos, activeVideoId]);
+  }, [visibleVideos, activeVideoId, deepLinkedVideoId]);
 
   // Observe which video card is currently in view
   useEffect(() => {
@@ -157,14 +484,210 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     return () => observer.disconnect();
   }, [feedTab, visibleVideos]);
 
-  // Sync play/pause and unmuted sound for the active video only
+
+
+  // Batch-warm initial spread & upcoming videos immediately like TikTok
+  useEffect(() => {
+    if (feedTab === 'live' || visibleVideos.length === 0) return;
+    const idx = Math.max(
+      0,
+      activeVideoId ? visibleVideos.findIndex((v) => v.id === activeVideoId) : 0
+    );
+    warmFeedVideosBatch(visibleVideos, idx, dataSaver ? 6 : 12, dataSaver);
+  }, [feedTab, visibleVideos, activeVideoId, dataSaver]);
+
+  // Auto-append infinite feed cycles well before reaching bottom
+  useEffect(() => {
+    if (!activeVideoId || visibleVideos.length <= 1) return;
+    const idx = visibleVideos.findIndex((v) => v.id === activeVideoId);
+    if (idx >= Math.max(0, visibleVideos.length - 6)) {
+      setForYouCycles((c) => c + 8);
+      if (rerankedOverride && rerankedOverride.length > 0) {
+        setRerankedOverride((prev) => {
+          if (!prev || prev.length === 0) return prev;
+          const existingIds = new Set(prev.map((v) => v.id));
+          const extra = rerankUpcomingFeed(
+            prev,
+            currentUser.id,
+            undefined,
+            existingIds,
+            currentUser.followingIds
+          );
+          return [...prev, ...extra];
+        });
+      }
+    }
+  }, [activeVideoId, visibleVideos, rerankedOverride, currentUser.id, currentUser.followingIds]);
+
+  // Pause active video and sound engine when page goes background / hidden
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.hidden) {
+        soundEngine.stop();
+        Object.values(videoRefs.current).forEach((el) => el?.pause());
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      soundEngine.stop();
+      Object.values(videoRefs.current).forEach((el) => el?.pause());
+    };
+  }, []);
+
+  const clearCardRecoveryTimers = (cardId: string) => {
+    if (retryTimersRef.current[cardId]) {
+      window.clearTimeout(retryTimersRef.current[cardId]);
+      delete retryTimersRef.current[cardId];
+    }
+    if (autoSkipTimersRef.current[cardId]) {
+      window.clearTimeout(autoSkipTimersRef.current[cardId]);
+      delete autoSkipTimersRef.current[cardId];
+    }
+  };
+
+  const markCardUnavailableAndSkip = (cardId: string, rawUrl?: string) => {
+    clearCardRecoveryTimers(cardId);
+    if (rawUrl) markMediaUrlBroken(rawUrl);
+    setRetryingIds((prev) => ({ ...prev, [cardId]: false }));
+    setUnavailableIds((prev) => ({ ...prev, [cardId]: true }));
+    onAnalyticsEvent?.('playback_fail', getBaseVideoId(cardId));
+
+    // Auto-skip to next video after 3 seconds like TikTok if user is still on this card
+    autoSkipTimersRef.current[cardId] = window.setTimeout(() => {
+      delete autoSkipTimersRef.current[cardId];
+      if (activeVideoIdRef.current === cardId) {
+        scrollFeedBy(1);
+      }
+    }, 3000);
+  };
+
+  const triggerVideoRetry = (cardId: string, videoObj: VideoPost) => {
+    if (unavailableIds[cardId]) return;
+    const rawUrl = videoObj.mediaUrl;
+    if (!rawUrl || isImageMediaUrl(rawUrl)) return;
+
+    const attempt = (retryAttemptsRef.current[cardId] || 0) + 1;
+    // Stop permanently after 2 failed retries, show "Video unavailable", and skip after 3s
+    if (attempt > 2) {
+      markCardUnavailableAndSkip(cardId, rawUrl);
+      return;
+    }
+
+    retryAttemptsRef.current[cardId] = attempt;
+    setRetryingIds((prev) => ({ ...prev, [cardId]: true }));
+    if (retryTimersRef.current[cardId]) {
+      window.clearTimeout(retryTimersRef.current[cardId]);
+    }
+
+    const fallback480Url =
+      videoObj.fallbackMediaUrl || getCloudinary480pFallbackUrl(rawUrl);
+
+    retryTimersRef.current[cardId] = window.setTimeout(() => {
+      const currentSrc = retrySrcMap[cardId] || rawUrl;
+      let nextSrc = rawUrl;
+
+      // On first retry, immediately try the 480p Cloudinary fallback version if available
+      if (fallback480Url && currentSrc !== fallback480Url) {
+        nextSrc = fallback480Url;
+      } else if (rawUrl && !rawUrl.startsWith('blob:') && !rawUrl.startsWith('data:')) {
+        const sep = rawUrl.includes('?') ? '&' : '?';
+        nextSrc = `${rawUrl}${sep}_r=${attempt}`;
+      }
+
+      if (nextSrc !== currentSrc) {
+        setRetrySrcMap((prev) => ({
+          ...prev,
+          [cardId]: nextSrc,
+        }));
+      }
+
+      const el = videoRefs.current[cardId];
+      if (el) {
+        try {
+          el.load();
+          el.muted = false;
+          el.play().catch(() => {
+            el.muted = true;
+            el.play().catch(() => {});
+          });
+        } catch {
+          // Ignore transient retry error
+        }
+      }
+    }, 900);
+  };
+
+  // Watchdog: never leave an active video hanging on a black screen if stream 404s or stalls
+  useEffect(() => {
+    const currentId = activeVideoId || visibleVideos[0]?.id;
+    if (!currentId || feedTab === 'live' || isSplashVisible) return;
+    if (pausedIds[currentId] || unavailableIds[currentId]) return;
+
+    const targetVideo = visibleVideos.find((v) => v.id === currentId);
+    if (!targetVideo || !targetVideo.isVideoFile || isImageMediaUrl(targetVideo.mediaUrl)) {
+      return;
+    }
+
+    const watchdog = window.setTimeout(() => {
+      const el = videoRefs.current[currentId];
+      if (!el || el.readyState < 2) {
+        triggerVideoRetry(currentId, targetVideo);
+      }
+    }, 4500);
+
+    return () => {
+      window.clearTimeout(watchdog);
+    };
+  }, [activeVideoId, pausedIds, feedTab, visibleVideos, isSplashVisible, unavailableIds]);
+
+  // Unlock unmuted audio automatically on any user gesture across the app
+  useEffect(() => {
+    const unlockAudio = () => {
+      const currentId = activeVideoIdRef.current;
+      if (!currentId) return;
+      const activeEl = videoRefs.current[currentId];
+      if (activeEl && activeEl.muted && !pausedIdsRef.current[currentId]) {
+        activeEl.muted = false;
+        activeEl.play().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
+    window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio, { capture: true });
+      window.removeEventListener('touchstart', unlockAudio, { capture: true });
+      window.removeEventListener('keydown', unlockAudio, { capture: true });
+      Object.values(retryTimersRef.current).forEach((t) => window.clearTimeout(t));
+      Object.values(autoSkipTimersRef.current).forEach((t) => window.clearTimeout(t));
+    };
+  }, []);
+
+  // Sync play/pause, audio mix, and immediate auto-play for the active video only
   useEffect(() => {
     const currentId = activeVideoId || visibleVideos[0]?.id || null;
+    const modalBlocking =
+      Boolean(isSplashVisible) ||
+      Boolean(commentVideoId) ||
+      Boolean(shareSheetVideoId) ||
+      Boolean(moreMenuVideoId) ||
+      Boolean(editingVideoId) ||
+      Boolean(reportVideoId) ||
+      showGoLiveModal ||
+      activeStoryIndex !== null;
+
+    let activeTrackPlaying = false;
 
     Object.entries(videoRefs.current).forEach(([id, videoEl]) => {
       if (!videoEl) return;
       const shouldPlay =
-        feedTab !== 'live' && id === currentId && !pausedIds[id];
+        feedTab !== 'live' &&
+        !modalBlocking &&
+        !document.hidden &&
+        id === currentId &&
+        !pausedIds[id] &&
+        outroVideoId !== id;
 
       if (!shouldPlay) {
         videoEl.pause();
@@ -173,34 +696,316 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
       const targetVideo = visibleVideos.find((v) => v.id === id);
       videoEl.playbackRate = targetVideo?.playbackRate || 1;
+      const origVol = typeof targetVideo?.originalVolume === 'number' ? targetVideo.originalVolume / 100 : 1;
+      videoEl.volume = Math.max(0, Math.min(1, origVol));
       videoEl.muted = false;
-      videoEl.volume = 1;
+
+      const resolveSoundTrack = (vid?: VideoPost) => {
+        if (!vid) return null;
+        if (vid.soundId) {
+          const builtIn = TRENDING_SOUNDS.find((s) => s.id === vid.soundId);
+          if (builtIn) return builtIn;
+        }
+        if (vid.soundPreviewUrl) {
+          return {
+            id: vid.soundId || `ext-${vid.id}`,
+            title: vid.soundName || 'Music',
+            artist: '',
+            duration: '3:00',
+            durationSec: vid.soundDurationSec || 180,
+            bpm: 110,
+            notes: [],
+            previewUrl: vid.soundPreviewUrl,
+            isFullSong: true,
+          };
+        }
+        return null;
+      };
+
+      const startMusicMix = () => {
+        const track = resolveSoundTrack(targetVideo);
+        if (track) {
+          activeTrackPlaying = true;
+          const trimSpan =
+            typeof targetVideo?.trimEndSec === 'number' && targetVideo.trimEndSec > 0
+              ? Math.min(180, Math.max(1, targetVideo.trimEndSec - (targetVideo.trimStartSec || 0)))
+              : undefined;
+          soundEngine.playLoop(track, {
+            volume: (targetVideo?.soundVolume ?? 85) / 100,
+            startSec: targetVideo?.soundStartSec || 0,
+            maxSegmentSec: trimSpan,
+          });
+        }
+      };
+
       const playPromise = videoEl.play();
       if (playPromise !== undefined) {
         playPromise
           .then(() => {
-            setNeedsSoundTap(false);
+            setRetryingIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
+            setUnavailableIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
+            startMusicMix();
+            onAnalyticsEvent?.('playback_success', getBaseVideoId(id));
           })
           .catch(() => {
-            // Browser blocked unmuted autoplay before user interaction — play muted until tap
             videoEl.muted = true;
-            videoEl.play().catch(() => {});
-            setNeedsSoundTap(true);
+            videoEl
+              .play()
+              .then(() => {
+                setRetryingIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
+                setUnavailableIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
+                onAnalyticsEvent?.('playback_success', getBaseVideoId(id));
+              })
+              .catch(() => {
+                if (targetVideo?.mediaUrl) {
+                  triggerVideoRetry(id, targetVideo);
+                }
+              });
           });
       }
     });
-  }, [activeVideoId, pausedIds, feedTab, visibleVideos]);
+
+    // Also handle photo-motion reels with attached music track
+    if (!activeTrackPlaying && currentId && feedTab !== 'live' && !modalBlocking && !pausedIds[currentId]) {
+      const targetVideo = visibleVideos.find((v) => v.id === currentId);
+      if (
+        targetVideo &&
+        (!targetVideo.isVideoFile || isImageMediaUrl(targetVideo.mediaUrl)) &&
+        (targetVideo.soundId || targetVideo.soundPreviewUrl)
+      ) {
+        const track =
+          (targetVideo.soundId && TRENDING_SOUNDS.find((s) => s.id === targetVideo.soundId)) ||
+          (targetVideo.soundPreviewUrl
+            ? {
+                id: targetVideo.soundId || `ext-${targetVideo.id}`,
+                title: targetVideo.soundName || 'Music',
+                artist: '',
+                duration: '3:00',
+                durationSec: targetVideo.soundDurationSec || 180,
+                bpm: 110,
+                notes: [],
+                previewUrl: targetVideo.soundPreviewUrl,
+                isFullSong: true,
+              }
+            : null);
+        if (track) {
+          activeTrackPlaying = true;
+          soundEngine.playLoop(track, {
+            volume: (targetVideo.soundVolume ?? 85) / 100,
+            startSec: targetVideo.soundStartSec || 0,
+          });
+        }
+      }
+    }
+
+    if (!activeTrackPlaying) {
+      soundEngine.stop();
+    }
+  }, [
+    activeVideoId,
+    pausedIds,
+    feedTab,
+    visibleVideos,
+    outroVideoId,
+    commentVideoId,
+    shareSheetVideoId,
+    moreMenuVideoId,
+    editingVideoId,
+    reportVideoId,
+    showGoLiveModal,
+    activeStoryIndex,
+    isSplashVisible,
+    onAnalyticsEvent,
+  ]);
+
+  // Sync bottom white video progress bar left-to-right with active video playback
+  useEffect(() => {
+    const currentId = activeVideoId || visibleVideos[0]?.id;
+    Object.entries(progressBarRefs.current).forEach(([id, barEl]) => {
+      if (barEl && id !== currentId) {
+        barEl.style.width = '0%';
+      }
+    });
+
+    if (!currentId || feedTab === 'live' || isSplashVisible) return;
+
+    const currentVideo = visibleVideos.find((v) => v.id === currentId);
+    let rafId = 0;
+    let lastPhotoTick = performance.now();
+    let photoElapsedMs = 0;
+
+    const updateProgress = (now: number) => {
+      const barEl = progressBarRefs.current[currentId];
+      if (barEl) {
+        const videoEl = videoRefs.current[currentId];
+        if (videoEl) {
+          const rawDuration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+          const trimStart =
+            typeof currentVideo?.trimStartSec === 'number' && currentVideo.trimStartSec > 0
+              ? currentVideo.trimStartSec
+              : 0;
+          const trimEnd =
+            typeof currentVideo?.trimEndSec === 'number' && currentVideo.trimEndSec > trimStart
+              ? Math.min(currentVideo.trimEndSec, rawDuration || currentVideo.trimEndSec)
+              : rawDuration;
+          const span = trimEnd - trimStart;
+
+          if (videoEl.ended) {
+            barEl.style.width = '100%';
+          } else if (span > 0) {
+            const elapsed = Math.max(0, videoEl.currentTime - trimStart);
+            const pct = Math.max(0, Math.min(100, (elapsed / span) * 100));
+            barEl.style.width = `${pct.toFixed(2)}%`;
+          } else {
+            barEl.style.width = '0%';
+          }
+        } else if (currentVideo && !currentVideo.isVideoFile) {
+          const isPaused = Boolean(pausedIdsRef.current[currentId]);
+          if (!isPaused) {
+            photoElapsedMs = (photoElapsedMs + (now - lastPhotoTick)) % 8000;
+          }
+          lastPhotoTick = now;
+          const pct = Math.max(0, Math.min(100, (photoElapsedMs / 8000) * 100));
+          barEl.style.width = `${pct.toFixed(2)}%`;
+        }
+      }
+      rafId = window.requestAnimationFrame(updateProgress);
+    };
+
+    rafId = window.requestAnimationFrame(updateProgress);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [activeVideoId, pausedIds, feedTab, visibleVideos, isSplashVisible]);
+
+  // Real view count + TikTok 5-second rule + fast-swipe signal tracking
+  useEffect(() => {
+    if (feedTab === 'live') return;
+    const currentId = activeVideoId || visibleVideos[0]?.id;
+    if (!currentId) return;
+    const currentCard = visibleVideos.find((v) => v.id === currentId);
+    if (!currentCard) return;
+    const baseId = getBaseVideoId(currentId);
+    const baseCard = { ...currentCard, id: baseId };
+
+    // Record watch duration for previous card when switching
+    const prev = activeWatchRef.current;
+    if (prev && prev.cardId !== currentId) {
+      const elapsedSec = (Date.now() - prev.startedAt) / 1000;
+      if (elapsedSec > 0.2) {
+        recordWatchEvent(prev.baseVideo, elapsedSec, false);
+      }
+    }
+
+    if (pausedIds[currentId]) {
+      activeWatchRef.current = null;
+      return;
+    }
+
+    activeWatchRef.current = {
+      cardId: currentId,
+      baseVideo: baseCard,
+      startedAt: Date.now(),
+    };
+
+    const viewTimer = window.setTimeout(() => {
+      if (!viewedIdsRef.current.has(baseId)) {
+        viewedIdsRef.current.add(baseId);
+        onTrackVideoView?.(baseId, { incrementView: true });
+      }
+    }, 2000);
+
+    const triggerInstantQueueRerank = (anchorCardId: string) => {
+      if (feedTab !== 'for-you') return;
+      const idx = visibleVideos.findIndex((v) => v.id === anchorCardId);
+      if (idx >= 0 && idx + 1 < visibleVideos.length) {
+        const head = visibleVideos.slice(0, idx + 1);
+        const headIds = new Set(head.map((v) => v.id));
+        const upcoming = rerankUpcomingFeed(
+          visibleVideos.slice(idx + 1),
+          currentUser.id,
+          undefined,
+          headIds,
+          currentUser.followingIds
+        );
+        setRerankedOverride([...head, ...upcoming]);
+      }
+    };
+
+    // 5-second watch: light interest nudge
+    const fiveSecTimer = window.setTimeout(() => {
+      recordWatchEvent(baseCard, 5, false);
+      if (feedTab === 'for-you' && !fiveSecTriggeredRef.current.has(currentId)) {
+        fiveSecTriggeredRef.current.add(currentId);
+        triggerInstantQueueRerank(currentId);
+      }
+    }, 5000);
+
+    // TIKTOK >10-SECOND ADDICTION RULE: strong lock on watched video type + followed creators
+    const tenSecTimer = window.setTimeout(() => {
+      recordWatchEvent(baseCard, 10.5, false);
+      if (feedTab === 'for-you' && !tenSecTriggeredRef.current.has(currentId)) {
+        tenSecTriggeredRef.current.add(currentId);
+        triggerInstantQueueRerank(currentId);
+      }
+    }, 10000);
+
+    const watchInterval = window.setInterval(() => {
+      onTrackVideoView?.(baseId, { watchTimeDeltaSec: 5 });
+    }, 5000);
+
+    return () => {
+      window.clearTimeout(viewTimer);
+      window.clearTimeout(fiveSecTimer);
+      window.clearTimeout(tenSecTimer);
+      window.clearInterval(watchInterval);
+    };
+  }, [
+    activeVideoId,
+    pausedIds,
+    feedTab,
+    visibleVideos,
+    onTrackVideoView,
+    currentUser.id,
+    currentUser.followingIds,
+  ]);
 
   const handleVideoStageTap = (
     videoId: string,
     e: React.MouseEvent<HTMLDivElement>
   ) => {
+    const baseId = getBaseVideoId(videoId);
+    const tappedVideo = videos.find((v) => v.id === baseId);
+
     const activeEl = videoRefs.current[videoId];
     if (activeEl && activeEl.muted) {
       activeEl.muted = false;
-      activeEl.volume = 1;
+      activeEl.volume = Math.max(
+        0,
+        Math.min(1, (tappedVideo?.originalVolume ?? 100) / 100)
+      );
       activeEl.play().catch(() => {});
-      setNeedsSoundTap(false);
+      if (tappedVideo?.soundId || tappedVideo?.soundPreviewUrl) {
+        const track =
+          (tappedVideo.soundId && TRENDING_SOUNDS.find((s) => s.id === tappedVideo.soundId)) ||
+          (tappedVideo.soundPreviewUrl
+            ? {
+                id: tappedVideo.soundId || `ext-${tappedVideo.id}`,
+                title: tappedVideo.soundName || 'Music',
+                artist: '',
+                duration: '0:30',
+                bpm: 110,
+                notes: [],
+                previewUrl: tappedVideo.soundPreviewUrl,
+              }
+            : null);
+        if (track) {
+          soundEngine.playLoop(track, {
+            volume: (tappedVideo.soundVolume ?? 85) / 100,
+            startSec: tappedVideo.soundStartSec || 0,
+          });
+        }
+      }
       return;
     }
 
@@ -212,9 +1017,24 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
     if (now - lastTap < 300) {
       // Double-tap to like
-      const targetVideo = videos.find((v) => v.id === videoId);
-      if (targetVideo && !targetVideo.likedByMe) {
-        onToggleLike(videoId);
+      if (tappedVideo && !tappedVideo.likedByMe) {
+        onToggleLike(baseId);
+        recordInteraction(tappedVideo, 'like');
+        if (feedTab === 'for-you') {
+          const idx = visibleVideos.findIndex((v) => v.id === videoId);
+          if (idx >= 0 && idx + 1 < visibleVideos.length) {
+            const head = visibleVideos.slice(0, idx + 1);
+            const headIds = new Set(head.map((v) => v.id));
+            const upcoming = rerankUpcomingFeed(
+              visibleVideos.slice(idx + 1),
+              currentUser.id,
+              undefined,
+              headIds,
+              currentUser.followingIds
+            );
+            setRerankedOverride([...head, ...upcoming]);
+          }
+        }
       }
       const burstId = now;
       setBurstHearts((prev) => ({
@@ -238,45 +1058,44 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     }
   };
 
-  const handleShare = (videoId: string) => {
-    onShareVideo(videoId);
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(window.location.href).catch(() => {});
+  const handleShare = async (videoId: string) => {
+    const baseId = getBaseVideoId(videoId);
+    const targetVideo = videos.find((v) => v.id === baseId);
+    if (!targetVideo) {
+      setShareSheetVideoId(baseId);
+      return;
     }
-    setShareToast('Link copied! Shared to your clipboard.');
+    const creator = getUserById(targetVideo.creatorId) || null;
+    const outcome = await triggerNativeShare(targetVideo, creator);
+    if (outcome === 'shared') {
+      onShareVideo(baseId);
+      recordInteraction(targetVideo, 'share');
+      showToast('Shared video link!');
+      return;
+    }
+    if (outcome === 'cancelled') {
+      return;
+    }
+    setShareSheetVideoId(baseId);
+  };
+
+  const showToast = (msg: string) => {
+    setShareToast(msg);
     setTimeout(() => setShareToast(null), 2200);
   };
 
-  const handleDownload = async (video: VideoPost) => {
-    try {
-      const ext = video.isVideoFile ? 'mp4' : 'jpg';
-      const safeName = (video.title || 'spark-video')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '');
-      const filename = `${safeName || 'spark-reel'}.${ext}`;
-
-      const response = await fetch(video.mediaUrl);
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = blobUrl;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
-      setShareToast('Video downloaded to your device!');
-    } catch {
-      const link = document.createElement('a');
-      link.href = video.mediaUrl;
-      link.download = 'spark-video';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      setShareToast('Download started!');
+  const handleDownload = (video: VideoPost) => {
+    const baseVideo = { ...video, id: getBaseVideoId(video.id) };
+    if (onDownloadVideo) {
+      onDownloadVideo(baseVideo);
+      return;
     }
-    setTimeout(() => setShareToast(null), 2200);
+    const creator = getUserById(baseVideo.creatorId);
+    const creatorHandle = creator?.handle || '@spark';
+    const creatorName = creator?.name || 'SPARK Creator';
+    void downloadBrandedSparkVideo(baseVideo, creatorHandle, undefined, creatorName).then((res) => {
+      if (res.ok) showToast('Download Complete');
+    });
   };
 
   const scrollFeedBy = (direction: 1 | -1) => {
@@ -287,84 +1106,484 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
   const commentVideo = videos.find((v) => v.id === commentVideoId) || null;
 
+  const trimmedSearch = topSearchQuery.trim().toLowerCase();
+  const cleanSearch = trimmedSearch.replace(/^@+/, '');
+  const compactSearch = cleanSearch.replace(/\s+/g, '');
+
+  const matchesSearchUser = (u: User): boolean => {
+    const nameLower = u.name.toLowerCase();
+    const handleLower = u.handle.toLowerCase();
+    const handleBare = handleLower.replace(/^@+/, '');
+    return (
+      nameLower.includes(trimmedSearch) ||
+      nameLower.includes(cleanSearch) ||
+      nameLower.replace(/\s+/g, '').includes(compactSearch) ||
+      handleLower.includes(trimmedSearch) ||
+      handleBare.includes(cleanSearch) ||
+      handleBare.includes(compactSearch) ||
+      u.skills.some((s) => s.toLowerCase().includes(cleanSearch)) ||
+      u.bio.toLowerCase().includes(cleanSearch)
+    );
+  };
+
+  const searchedAccounts = trimmedSearch
+    ? users.filter(matchesSearchUser)
+    : users.filter((u) => u.id !== currentUser.id).slice(0, 5);
+
+  const searchedVideos = trimmedSearch
+    ? privacyFilteredVideos.filter((v) => {
+        const creator = getUserById(v.creatorId);
+        return (
+          v.title.toLowerCase().includes(trimmedSearch) ||
+          v.caption.toLowerCase().includes(trimmedSearch) ||
+          v.category.toLowerCase().includes(trimmedSearch) ||
+          v.soundName.toLowerCase().includes(trimmedSearch) ||
+          v.hashtags.some((h) => h.toLowerCase().includes(trimmedSearch)) ||
+          (creator ? matchesSearchUser(creator) : false)
+        );
+      })
+    : privacyFilteredVideos.slice(0, 4);
+
+  const followedAccounts = users.filter(
+    (u) => currentUser.followingIds.includes(u.id) && !u.isBanned && u.id !== currentUser.id
+  );
+  const filteredFollowedAccounts = followingFilter.trim()
+    ? followedAccounts.filter((u) => {
+        const q = followingFilter.trim().toLowerCase().replace(/^@+/, '');
+        return (
+          u.name.toLowerCase().includes(q) ||
+          u.handle.toLowerCase().replace(/^@+/, '').includes(q)
+        );
+      })
+    : followedAccounts;
+
   return (
     <div className="relative h-full w-full bg-black flex flex-col items-center justify-center overflow-hidden">
-      {/* Top Overlay Navigation Bar */}
-      <div className="absolute top-0 left-0 right-0 z-30 flex items-center justify-between px-4 pt-3 pb-4 bg-gradient-to-b from-black/45 via-black/15 to-transparent pointer-events-none">
-        {/* Brand Spacer (Coins kept exclusively in Live) */}
-        <div className="min-w-[44px]">
-          <span className="font-display text-sm font-extrabold tracking-tight text-white/90 lg:hidden">
-            SPARK
-          </span>
+      {/* Top Overlay Navigation Bar + Interactive Search */}
+      <div
+        ref={topSearchContainerRef}
+        className="absolute top-0 left-0 right-0 z-35 px-3 sm:px-4 pt-2.5 pb-2 bg-gradient-to-b from-black/80 via-black/45 to-transparent pointer-events-none"
+      >
+        {/* Row 1: Top Search Bar · Notifications */}
+        <div className="pointer-events-auto flex items-center gap-2 max-w-2xl mx-auto">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setTopSearchOpen(true);
+              if (topSearchQuery.trim()) {
+                recordSearchInterest(topSearchQuery.trim());
+              }
+            }}
+            className="relative flex-1 min-w-0"
+          >
+            <Search className="h-4 w-4 text-zinc-300 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={topSearchQuery}
+              onFocus={() => setTopSearchOpen(true)}
+              onChange={(e) => {
+                setTopSearchQuery(e.target.value);
+                if (!topSearchOpen) setTopSearchOpen(true);
+                if (e.target.value.trim().length >= 3) {
+                  recordSearchInterest(e.target.value.trim());
+                }
+              }}
+              placeholder="Search workers & skills"
+              aria-label="Search workers and skills"
+              className="w-full min-h-[38px] rounded-xl bg-black/60 backdrop-blur-md border border-white/15 pl-9 pr-8 text-xs sm:text-sm text-white placeholder:text-zinc-300 focus:outline-none focus:border-[#8000FF]"
+            />
+            {(topSearchQuery || topSearchOpen) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (topSearchQuery) {
+                    setTopSearchQuery('');
+                  } else {
+                    setTopSearchOpen(false);
+                  }
+                }}
+                aria-label="Clear or close search"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 h-7 w-7 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </form>
+
+          <button
+            type="button"
+            onClick={onOpenNotifications}
+            aria-label="Notifications"
+            className="relative min-h-[38px] min-w-[38px] rounded-xl bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:border-white/30 shrink-0 transition-colors"
+          >
+            <Bell className="h-5 w-5 stroke-[1.9]" />
+            {unreadNotificationsCount > 0 && (
+              <span className="absolute -top-1 -right-1 h-4 min-w-[16px] px-1 rounded-full bg-rose-500 text-[10px] font-bold flex items-center justify-center tabular-nums">
+                {unreadNotificationsCount}
+              </span>
+            )}
+          </button>
         </div>
 
-        {/* Top Feed Tabs: For You · Following · Live */}
-        <div className="pointer-events-auto flex items-center gap-4">
+        {/* Row 2: Feed Tabs (For You · Following · GO LIVE) */}
+        <div className="pointer-events-auto mt-1 flex items-center justify-center gap-5 sm:gap-6">
           {(['for-you', 'following', 'live'] as FeedTab[]).map((tab) => {
-            const label = tab === 'for-you' ? 'For You' : tab === 'following' ? 'Following' : 'Live';
+            const label =
+              tab === 'for-you' ? 'For You' : tab === 'following' ? 'Following' : 'GO LIVE';
             const isActive = feedTab === tab;
             return (
               <button
                 key={tab}
                 type="button"
-                onClick={() => setFeedTab(tab)}
-                className={`relative min-h-[40px] px-1 text-sm font-semibold whitespace-nowrap transition-colors flex items-center gap-1.5 ${
-                  isActive ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
+                onClick={() => {
+                  setTopSearchOpen(false);
+                  if (tab === 'following') {
+                    if (feedTab === 'following') {
+                      setShowFollowingSheet((prev) => !prev);
+                    } else {
+                      setFeedTab('following');
+                      setShowFollowingSheet(true);
+                    }
+                  } else {
+                    setShowFollowingSheet(false);
+                    setFeedTab(tab);
+                  }
+                }}
+                className={`relative min-h-[34px] px-1 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 ${
+                  isActive ? 'text-white' : 'text-zinc-300 hover:text-white'
                 }`}
               >
                 {tab === 'live' && (
                   <span className="h-2 w-2 rounded-full bg-red-500 animate-pulse" />
                 )}
                 <span>{label}</span>
+                {tab === 'following' && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-white/15 text-[10px] font-bold text-white tabular-nums leading-none">
+                    {followedAccounts.length}
+                  </span>
+                )}
+                {tab === 'live' && activeLiveStreams.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-red-600/85 text-[10px] font-bold text-white tabular-nums leading-none">
+                    {activeLiveStreams.length}
+                  </span>
+                )}
                 {isActive && (
-                  <span className="absolute bottom-1 left-0 right-0 h-0.5 rounded-full bg-[#7C3AED]" />
+                  <span className="absolute bottom-0.5 left-0 right-0 h-0.5 rounded-full bg-[#7C3AED]" />
                 )}
               </button>
             );
           })}
         </div>
 
-        {/* Right Top Controls: HD Mode + Notification Bell */}
-        <div className="pointer-events-auto flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setHdMode((prev) => {
-                const next = !prev;
-                setShareToast(next ? 'HD+ High-Clarity Playback Enabled' : 'Standard Playback Enabled');
-                setTimeout(() => setShareToast(null), 1800);
-                return next;
-              });
-            }}
-            aria-label="Toggle HD playback quality"
-            className={`min-h-[38px] px-2.5 rounded-lg border text-[11px] font-extrabold tracking-wide transition-colors ${
-              hdMode
-                ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
-                : 'bg-black/55 border-white/15 text-zinc-300 hover:text-white'
-            }`}
-          >
-            {hdMode ? 'HD+' : 'SD'}
-          </button>
+        {/* Accounts You Follow Dropdown (with Unfollow button) */}
+        {feedTab === 'following' && showFollowingSheet && !topSearchOpen && (
+          <div className="pointer-events-auto mt-2 max-w-2xl mx-auto rounded-2xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-800 shadow-2xl max-h-[64dvh] flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-zinc-800/90 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="h-4 w-4 text-[#A78BFA] shrink-0" />
+                <p className="text-xs sm:text-sm font-bold text-white truncate">
+                  Accounts You Follow ({followedAccounts.length})
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {visibleVideos.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowFollowingSheet(false)}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] text-[11px] font-bold text-white"
+                  >
+                    Watch Videos
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowFollowingSheet(false)}
+                  aria-label="Close following list"
+                  className="h-8 w-8 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-300 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
 
-          <button
-            type="button"
-            onClick={onOpenNotifications}
-            aria-label="Notifications"
-            className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white hover:border-[#7C3AED] transition-colors"
-          >
-            <Bell className="h-5 w-5" />
-            {unreadNotificationsCount > 0 && (
-              <span className="absolute top-1.5 right-1.5 h-4 min-w-[16px] px-1 rounded-full bg-[#7C3AED] text-[10px] font-bold flex items-center justify-center tabular-nums">
-                {unreadNotificationsCount}
-              </span>
+            {followedAccounts.length > 3 && (
+              <div className="px-3.5 pt-3">
+                <div className="relative">
+                  <Search className="h-3.5 w-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={followingFilter}
+                    onChange={(e) => setFollowingFilter(e.target.value)}
+                    placeholder="Filter accounts you follow..."
+                    className="w-full min-h-[36px] rounded-xl bg-zinc-900 border border-zinc-800 pl-8 pr-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+              </div>
             )}
-          </button>
-        </div>
+
+            <div className="p-3.5 overflow-y-auto space-y-2">
+              {followedAccounts.length === 0 ? (
+                <div className="py-6 text-center space-y-2.5">
+                  <p className="text-xs font-semibold text-white">
+                    You are not following any accounts yet
+                  </p>
+                  <p className="text-[11px] text-zinc-400">
+                    Follow creators from For You or Search to see them here.
+                  </p>
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    {onOpenDiscoverSearch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowFollowingSheet(false);
+                          onOpenDiscoverSearch('');
+                        }}
+                        className="min-h-[36px] px-3.5 rounded-xl bg-[#7C3AED] text-white text-xs font-bold"
+                      >
+                        Find Accounts
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFollowingSheet(false);
+                        setFeedTab('for-you');
+                      }}
+                      className="min-h-[36px] px-3.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-200 text-xs font-semibold"
+                    >
+                      Explore For You
+                    </button>
+                  </div>
+                </div>
+              ) : filteredFollowedAccounts.length === 0 ? (
+                <p className="text-xs text-zinc-400 text-center py-4">
+                  No followed account matched &ldquo;{followingFilter}&rdquo;.
+                </p>
+              ) : (
+                filteredFollowedAccounts.map((usr) => (
+                  <div
+                    key={usr.id}
+                    className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-zinc-900/80 border border-zinc-800/90"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFollowingSheet(false);
+                        onOpenProfile(usr.id);
+                      }}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                    >
+                      <img
+                        src={usr.avatar}
+                        alt={usr.name}
+                        className="h-10 w-10 rounded-full object-cover border border-zinc-700 shrink-0"
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1">
+                          <span className="text-xs font-bold text-white truncate">
+                            {usr.name}
+                          </span>
+                          <VerifiedBadge followersCount={usr.followersCount} size="sm" />
+                        </div>
+                        <p className="text-[11px] text-zinc-400 truncate">
+                          {usr.handle} · {usr.followersCount.toLocaleString()} followers
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onToggleFollow(usr.id)}
+                      className="min-h-[34px] px-3 rounded-xl bg-zinc-800 hover:bg-red-600/20 border border-zinc-700 hover:border-red-500/50 text-[11px] font-bold text-zinc-100 hover:text-red-300 shrink-0 transition-colors"
+                    >
+                      Unfollow
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Instant Search Results Dropdown (Accounts + Videos) */}
+        {topSearchOpen && (
+          <div className="pointer-events-auto mt-2 max-w-2xl mx-auto rounded-2xl bg-zinc-950/95 backdrop-blur-xl border border-zinc-800 shadow-2xl max-h-[65dvh] overflow-y-auto p-3.5 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'accounts', label: `Accounts (${searchedAccounts.length})` },
+                    { id: 'videos', label: `Videos (${searchedVideos.length})` },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setTopSearchTab(t.id)}
+                    className={`min-h-[32px] px-3 rounded-xl text-[11px] font-bold transition-colors ${
+                      topSearchTab === t.id
+                        ? 'bg-[#7C3AED] text-white'
+                        : 'bg-zinc-900 text-zinc-300 border border-zinc-800 hover:text-white'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                {onOpenDiscoverSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTopSearchOpen(false);
+                      onOpenDiscoverSearch(topSearchQuery.trim());
+                    }}
+                    className="text-[11px] font-bold text-[#A78BFA] hover:text-white"
+                  >
+                    Full Search
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setTopSearchOpen(false)}
+                  className="min-h-[28px] px-2.5 rounded-lg bg-zinc-900 text-[11px] font-semibold text-zinc-300 hover:text-white"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+
+            {/* Accounts Section */}
+            {(topSearchTab === 'all' || topSearchTab === 'accounts') && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 flex items-center gap-1.5">
+                  <Users className="h-3.5 w-3.5 text-[#A78BFA]" />
+                  {trimmedSearch ? 'Matching Accounts' : 'People on SPARK'}
+                </p>
+                {searchedAccounts.length === 0 ? (
+                  <p className="text-xs text-zinc-500 py-2">No accounts matched &ldquo;{topSearchQuery}&rdquo;.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {searchedAccounts.slice(0, 8).map((usr) => {
+                      const isMe = usr.id === currentUser.id;
+                      const isFollowing = currentUser.followingIds.includes(usr.id);
+                      return (
+                        <div
+                          key={usr.id}
+                          className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-zinc-900/75 hover:bg-zinc-900 border border-zinc-800/80"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTopSearchOpen(false);
+                              if (isMe && onOpenMe) {
+                                onOpenMe();
+                              } else {
+                                onOpenProfile(usr.id);
+                              }
+                            }}
+                            className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+                          >
+                            <img
+                              src={usr.avatar}
+                              alt={usr.name}
+                              className="h-10 w-10 rounded-full object-cover border border-zinc-700 shrink-0"
+                              referrerPolicy="no-referrer"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1">
+                                <span className="text-xs font-bold text-white truncate">
+                                  {usr.name}
+                                </span>
+                                <VerifiedBadge followersCount={usr.followersCount} size="sm" />
+                              </div>
+                              <p className="text-[11px] text-zinc-400 truncate">
+                                {usr.handle} · {usr.followersCount.toLocaleString()} followers
+                              </p>
+                            </div>
+                          </button>
+
+                          {!isMe && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleFollow(usr.id)}
+                              className={`min-h-[32px] px-3 rounded-xl text-[11px] font-bold shrink-0 ${
+                                isFollowing
+                                  ? 'bg-zinc-800 text-zinc-200 border border-zinc-700'
+                                  : 'bg-[#7C3AED] text-white'
+                              }`}
+                            >
+                              {isFollowing ? 'Following' : 'Follow'}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Videos Section */}
+            {(topSearchTab === 'all' || topSearchTab === 'videos') && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                  {trimmedSearch ? 'Matching Videos' : 'Trending Videos'}
+                </p>
+                {searchedVideos.length === 0 ? (
+                  <p className="text-xs text-zinc-500 py-2">No videos matched &ldquo;{topSearchQuery}&rdquo;.</p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {searchedVideos.slice(0, 6).map((vid) => {
+                      const vidCreator = getUserById(vid.creatorId);
+                      return (
+                        <button
+                          key={vid.id}
+                          type="button"
+                          onClick={() => jumpToSearchVideo(vid.id)}
+                          className="flex items-center gap-2.5 p-2 rounded-xl bg-zinc-900/75 hover:bg-zinc-900 border border-zinc-800/80 text-left"
+                        >
+                          <div className="h-14 w-11 rounded-lg overflow-hidden bg-zinc-800 shrink-0 flex items-center justify-center">
+                            {vid.coverUrl || !vid.isVideoFile ? (
+                              <img
+                                src={vid.coverUrl || vid.mediaUrl}
+                                alt={vid.title}
+                                className="h-full w-full object-cover"
+                                referrerPolicy="no-referrer"
+                              />
+                            ) : (
+                              <Play className="h-4 w-4 text-white/80" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-white line-clamp-1">
+                              {vid.title || vid.caption}
+                            </p>
+                            <p className="text-[11px] text-zinc-400 truncate">
+                              {vidCreator?.name || 'Creator'} · {vid.likesCount.toLocaleString()} likes
+                            </p>
+                            {vid.hashtags.length > 0 && (
+                              <p className="text-[10px] text-[#C4B5FD] truncate">
+                                {vid.hashtags.slice(0, 3).join(' ')}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Active 24-Hour SPARK Stories Bar */}
-      {feedTab !== 'live' && visibleStories.length > 0 && (
-        <div className="absolute top-14 left-0 right-0 z-30 flex items-center gap-3 px-4 py-1.5 overflow-x-auto no-scrollbar pointer-events-auto">
+      {feedTab !== 'live' && !topSearchOpen && visibleStories.length > 0 && (
+        <div className="absolute top-[94px] left-0 right-0 z-30 flex items-center gap-3 px-3.5 py-1 overflow-x-auto no-scrollbar pointer-events-auto">
           {onOpenCamera && (
             <button
               type="button"
@@ -391,6 +1610,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   <img
                     src={creator.avatar}
                     alt={creator.name}
+                    loading="lazy"
+                    decoding="async"
                     className="h-11 w-11 rounded-full object-cover border-2 border-black"
                     referrerPolicy="no-referrer"
                   />
@@ -401,6 +1622,160 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
               </button>
             );
           })}
+        </div>
+      )}
+
+      {/* TikTok-Style Floating Top-Corner Background Upload Indicator */}
+      {backgroundUpload && !topSearchOpen && !showFollowingSheet && (
+        <div
+          className={`absolute left-3 sm:left-4 z-40 transition-all duration-200 ${
+            feedTab !== 'live' && visibleStories.length > 0
+              ? 'top-[172px]'
+              : 'top-[100px]'
+          }`}
+        >
+          <div
+            role={backgroundUpload.status === 'error' ? 'button' : undefined}
+            tabIndex={backgroundUpload.status === 'error' ? 0 : undefined}
+            onClick={
+              backgroundUpload.status === 'error'
+                ? () => onRetryBackgroundUpload?.()
+                : undefined
+            }
+            onKeyDown={
+              backgroundUpload.status === 'error'
+                ? (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onRetryBackgroundUpload?.();
+                    }
+                  }
+                : undefined
+            }
+            className={`pointer-events-auto rounded-2xl bg-zinc-950/92 backdrop-blur-md border shadow-2xl p-1.5 flex items-center gap-2.5 max-w-[248px] ${
+              backgroundUpload.status === 'error'
+                ? 'border-rose-500/60 cursor-pointer hover:bg-zinc-900 active:scale-[0.98]'
+                : backgroundUpload.status === 'complete'
+                ? 'border-emerald-500/60'
+                : 'border-white/15'
+            }`}
+          >
+            {/* Small Uploading Video Thumbnail + Circular Progress Ring */}
+            <div className="relative w-10 h-14 rounded-xl overflow-hidden bg-zinc-900 border border-white/10 shrink-0">
+              {backgroundUpload.thumbnailUrl ? (
+                <img
+                  src={backgroundUpload.thumbnailUrl}
+                  alt={backgroundUpload.title}
+                  className="h-full w-full object-cover"
+                />
+              ) : backgroundUpload.isVideoFile && backgroundUpload.mediaUrl ? (
+                <video
+                  src={backgroundUpload.mediaUrl}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="h-full w-full object-cover"
+                />
+              ) : backgroundUpload.mediaUrl ? (
+                <img
+                  src={backgroundUpload.mediaUrl}
+                  alt={backgroundUpload.title}
+                  className="h-full w-full object-cover"
+                />
+              ) : null}
+
+              <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
+                {backgroundUpload.status === 'complete' ? (
+                  <div className="h-6 w-6 rounded-full bg-emerald-500 flex items-center justify-center text-white shadow">
+                    <Check className="h-3.5 w-3.5 stroke-[2.8]" />
+                  </div>
+                ) : backgroundUpload.status === 'error' ? (
+                  <div className="h-6 w-6 rounded-full bg-rose-500 flex items-center justify-center text-white shadow">
+                    <RotateCw className="h-3.5 w-3.5" />
+                  </div>
+                ) : (
+                  <div className="relative h-7 w-7 flex items-center justify-center">
+                    <svg className="h-7 w-7 -rotate-90" viewBox="0 0 36 36">
+                      <circle
+                        cx="18"
+                        cy="18"
+                        r="14"
+                        fill="none"
+                        stroke="rgba(255,255,255,0.22)"
+                        strokeWidth="3"
+                      />
+                      <circle
+                        cx="18"
+                        cy="18"
+                        r="14"
+                        fill="none"
+                        stroke="#FFFFFF"
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeDasharray={87.96}
+                        strokeDashoffset={
+                          87.96 - (87.96 * Math.min(100, Math.max(0, backgroundUpload.progress))) / 100
+                        }
+                      />
+                    </svg>
+                    <span className="absolute text-[8px] font-extrabold text-white tabular-nums">
+                      {backgroundUpload.progress}%
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Status Text + Thin Progress Bar */}
+            <div className="min-w-0 flex-1 pr-1">
+              <div className="flex items-center justify-between gap-1.5">
+                <p
+                  className={`text-[11px] font-bold leading-tight truncate ${
+                    backgroundUpload.status === 'complete'
+                      ? 'text-emerald-400'
+                      : backgroundUpload.status === 'error'
+                      ? 'text-rose-400'
+                      : 'text-white'
+                  }`}
+                >
+                  {backgroundUpload.status === 'complete'
+                    ? 'Upload complete'
+                    : backgroundUpload.status === 'error'
+                    ? `${backgroundUpload.progress}% · Tap to Resume`
+                    : `Uploading... ${backgroundUpload.progress}%`}
+                </p>
+
+                {backgroundUpload.status === 'error' && onDismissBackgroundUpload && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDismissBackgroundUpload();
+                    }}
+                    aria-label="Dismiss failed upload"
+                    className="h-5 w-5 rounded-full bg-zinc-800 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 shrink-0"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-1.5 h-1 w-full rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-150 ${
+                    backgroundUpload.status === 'complete'
+                      ? 'bg-emerald-500'
+                      : backgroundUpload.status === 'error'
+                      ? 'bg-rose-500'
+                      : 'bg-gradient-to-r from-[#7C3AED] to-[#EC4899]'
+                  }`}
+                  style={{
+                    width: `${Math.min(100, Math.max(0, backgroundUpload.progress))}%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -435,71 +1810,122 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
       {/* Main Vertical Feed Area */}
       {feedTab === 'live' ? (
-        <div className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar flex flex-col items-center">
-          {activeLiveStreams.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center px-6 text-center">
-              <Radio className="h-10 w-10 text-[#A78BFA] mb-3" />
-              <p className="text-base font-semibold text-white">No creators are live right now</p>
-              <p className="text-xs text-zinc-400 mt-1">Tap + Create in the bottom bar to start your own live stream.</p>
-            </div>
-          ) : (
-            activeLiveStreams.map((stream) => {
-              const creator = getUserById(stream.creatorId);
-              if (!creator) return null;
-              return (
-                <div
-                  key={stream.id}
-                  className="snap-start shrink-0 relative w-full lg:max-w-[430px] h-full flex items-center justify-center bg-black"
+        <div className="h-full w-full overflow-y-auto no-scrollbar pt-24 pb-8 px-4">
+          <div className="max-w-4xl mx-auto space-y-5">
+            {/* Big Prominent GO LIVE Banner CTA */}
+            {onStartLive && (
+              <div className="rounded-2xl bg-gradient-to-r from-[#7C3AED]/25 via-zinc-900 to-red-600/20 border border-white/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-lg font-extrabold text-white">
+                    SPARK LIVE ({activeLiveStreams.length})
+                  </h2>
+                  <p className="text-xs text-zinc-300 mt-0.5">
+                    Watch creators live now or start your own broadcast to earn gifts.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowGoLiveModal(true)}
+                  className="min-h-[48px] px-6 rounded-xl bg-red-600 hover:bg-red-500 active:scale-[0.98] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/35 whitespace-nowrap shrink-0 transition-all"
                 >
-                  <div className="relative h-full w-full lg:h-[calc(100%-24px)] lg:rounded-3xl overflow-hidden bg-zinc-950 border-0 lg:border lg:border-zinc-800">
-                    <img
-                      src={stream.coverImage}
-                      alt={stream.title}
-                      className="h-full w-full object-cover brightness-[1.15] contrast-[1.03] saturate-[1.06] animate-video-motion"
-                      referrerPolicy="no-referrer"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+                  <Radio className="h-4 w-4" />
+                  GO LIVE
+                </button>
+              </div>
+            )}
 
-                    <div className="absolute top-16 left-4 flex items-center gap-2">
-                      <span className="px-2.5 py-1 rounded-md bg-red-600 text-white text-xs font-bold flex items-center gap-1.5">
-                        <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
-                        LIVE
-                      </span>
-                      <span className="px-2.5 py-1 rounded-md bg-black/60 backdrop-blur-sm text-xs font-medium text-white tabular-nums">
-                        {stream.viewersCount.toLocaleString()} watching
-                      </span>
-                    </div>
+            {activeLiveStreams.length === 0 ? (
+              <div className="py-16 flex flex-col items-center justify-center px-6 text-center rounded-3xl bg-zinc-950 border border-zinc-900">
+                <Radio className="h-10 w-10 text-[#A78BFA] mb-3" />
+                <p className="text-base font-semibold text-white">No creators are live right now</p>
+                <p className="text-xs text-zinc-400 mt-1 mb-4">
+                  Tap GO LIVE above to start your broadcast and receive gifts.
+                </p>
+                {onStartLive && (
+                  <button
+                    type="button"
+                    onClick={() => setShowGoLiveModal(true)}
+                    className="min-h-[46px] px-6 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-extrabold flex items-center gap-2"
+                  >
+                    <Radio className="h-4 w-4" />
+                    GO LIVE
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                {activeLiveStreams.map((stream) => {
+                  const creator = getUserById(stream.creatorId);
+                  if (!creator) return null;
+                  const viewerLabel = `${stream.viewersCount.toLocaleString()} ${
+                    stream.viewersCount === 1 ? 'viewer' : 'viewers'
+                  }`;
+                  return (
+                    <button
+                      key={stream.id}
+                      type="button"
+                      onClick={() => onJoinLive(stream.id)}
+                      className="group relative aspect-[3/4] w-full rounded-3xl overflow-hidden bg-zinc-950 border border-zinc-800 hover:border-[#7C3AED] text-left transition-all"
+                    >
+                      <img
+                        src={stream.coverImage}
+                        alt={stream.title}
+                        loading="lazy"
+                        decoding="async"
+                        className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-black/35" />
 
-                    <div className="absolute bottom-6 left-4 right-4 space-y-4">
-                      <div className="flex items-center gap-3">
-                        <img
-                          src={creator.avatar}
-                          alt={creator.name}
-                          className="h-12 w-12 rounded-full object-cover border-2 border-[#7C3AED]"
-                          referrerPolicy="no-referrer"
-                        />
-                        <div>
-                          <div className="flex items-center gap-1.5">
-                            <p className="font-display font-bold text-base text-white">{creator.name}</p>
-                            <VerifiedBadge followersCount={creator.followersCount} size="sm" />
+                      {/* Top LIVE Badge + Viewers Count */}
+                      <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between gap-2">
+                        <span className="px-2.5 py-1 rounded-md bg-red-600 text-white text-[11px] font-extrabold flex items-center gap-1.5">
+                          <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
+                          LIVE
+                        </span>
+                        <span className="px-2.5 py-1 rounded-md bg-black/70 backdrop-blur-sm text-xs font-semibold text-white tabular-nums">
+                          {viewerLabel}
+                        </span>
+                      </div>
+
+                      {/* Bottom Host Profile Picture + Info + Join CTA */}
+                      <div className="absolute bottom-3.5 left-3.5 right-3.5 space-y-3">
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={creator.avatar}
+                            alt={creator.name}
+                            loading="lazy"
+                            decoding="async"
+                            className="h-12 w-12 rounded-full object-cover border-2 border-[#7C3AED] shrink-0"
+                            referrerPolicy="no-referrer"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <p className="font-display font-bold text-sm text-white truncate">
+                                {creator.name}
+                              </p>
+                              <VerifiedBadge followersCount={creator.followersCount} size="sm" />
+                            </div>
+                            <p className="text-xs font-medium text-zinc-200 line-clamp-1">
+                              {stream.title}
+                            </p>
+                            <p className="text-[11px] text-[#C4B5FD]">
+                              {stream.category} · {viewerLabel}
+                            </p>
                           </div>
-                          <p className="text-xs text-zinc-300">{stream.title}</p>
+                        </div>
+
+                        <div className="w-full min-h-[42px] rounded-xl bg-[#7C3AED] group-hover:bg-[#6D28D9] text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors">
+                          <Radio className="h-3.5 w-3.5" />
+                          Tap to Join Live
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => onJoinLive(stream.id)}
-                        className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
-                      >
-                        <Radio className="h-4 w-4" />
-                        Tap to Watch Live &amp; Send Gifts
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div
@@ -508,25 +1934,80 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         >
           {visibleVideos.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center px-6 text-center">
-              <p className="text-base font-semibold text-white">You are not following anyone yet</p>
-              <p className="text-xs text-zinc-400 mt-1.5 mb-4">
-                Switch to For You or follow creators to see their latest videos here.
+              <p className="text-base font-semibold text-white">
+                {followedAccounts.length > 0
+                  ? 'No videos from followed accounts yet'
+                  : 'You are not following anyone yet'}
               </p>
-              <button
-                type="button"
-                onClick={() => setFeedTab('for-you')}
-                className="min-h-[44px] px-5 rounded-xl bg-[#7C3AED] text-white text-sm font-semibold"
-              >
-                Explore For You
-              </button>
+              <p className="text-xs text-zinc-400 mt-1.5 mb-4">
+                {followedAccounts.length > 0
+                  ? `You follow ${followedAccounts.length} account${followedAccounts.length === 1 ? '' : 's'}. Manage them or explore For You.`
+                  : 'Switch to For You or follow creators to see their latest videos here.'}
+              </p>
+              <div className="flex items-center gap-2.5">
+                {followedAccounts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowFollowingSheet(true)}
+                    className="min-h-[44px] px-4 rounded-xl bg-zinc-900 border border-zinc-700 text-white text-sm font-semibold"
+                  >
+                    Following ({followedAccounts.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setFeedTab('for-you')}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#7C3AED] text-white text-sm font-semibold"
+                >
+                  Explore For You
+                </button>
+              </div>
             </div>
           ) : (
-            visibleVideos.map((video) => {
-              const creator = getUserById(video.creatorId);
-              if (!creator) return null;
+            visibleVideos.map((video, index) => {
+              const baseVideoId = getBaseVideoId(video.id);
+              const baseVideoObj = { ...video, id: baseVideoId };
+              const creator: User = getUserById(video.creatorId) || {
+                id: video.creatorId,
+                name: 'SPARK Creator',
+                handle: '@sparkcreator',
+                phone: '',
+                role: 'creator',
+                country: currentUser.country || 'Uganda',
+                avatar: '/assets/aistudio/Screenshot_20261127-224100__1___1__22686f34.png',
+                bio: '',
+                skills: [],
+                rating: 0,
+                reviewsCount: 0,
+                verifiedJobsCount: 0,
+                followersCount: 0,
+                followingIds: [],
+                savedVideoIds: [],
+                coins: 0,
+                diamonds: 0,
+                totalGiftsReceived: 0,
+                online: false,
+                lastSeen: 'Recently',
+              };
+              const currentIndex = Math.max(
+                0,
+                visibleVideos.findIndex((v) => v.id === (activeVideoId || visibleVideos[0]?.id))
+              );
+              const isActiveCard = index === currentIndex;
+              const preloadAhead = dataSaver ? 2 : 5;
+              const mountAhead = dataSaver ? 4 : 8;
+              const isInPreloadWindow =
+                index >= currentIndex - 2 && index <= currentIndex + preloadAhead;
+              const isActualVideo = Boolean(video.isVideoFile) && !isImageMediaUrl(video.mediaUrl);
+              const isInMountWindow =
+                index >= currentIndex - 2 && index <= currentIndex + mountAhead;
+              const shouldMountVideo = isActualVideo && isInMountWindow;
               const isPaused = !!pausedIds[video.id];
+              const isRetrying = !!retryingIds[video.id];
+              const isUnavailable = !!unavailableIds[video.id];
+              const activeSrc = retrySrcMap[video.id] || video.mediaUrl;
               const isFollowing = currentUser.followingIds.includes(creator.id);
-              const isSaved = currentUser.savedVideoIds.includes(video.id);
+              const isSaved = currentUser.savedVideoIds.includes(baseVideoId);
               const isOwnVideo = creator.id === currentUser.id;
               const bursts = burstHearts[video.id] || [];
               const creatorIsLive = activeLiveStreams.some((l) => l.creatorId === creator.id);
@@ -548,26 +2029,119 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       className="relative h-full w-full cursor-pointer select-none overflow-hidden bg-black flex items-center justify-center"
                     >
                       <div className={`${getCropFrameClass(video.cropAspect)} relative overflow-hidden flex items-center justify-center`}>
-                        {video.isVideoFile ? (
+                        {shouldMountVideo && !isUnavailable ? (
                           <video
                             ref={(el) => {
                               videoRefs.current[video.id] = el;
                             }}
-                            src={video.mediaUrl}
+                            src={activeSrc}
+                            poster={video.coverUrl}
+                            autoPlay={isActiveCard && !isPaused}
                             loop
                             playsInline
-                            preload="auto"
-                            className={`h-full w-full object-cover transform-gpu ${
-                              filterClass || (hdMode ? 'contrast-[1.04] saturate-[1.06]' : '')
-                            }`}
+                            preload={isActiveCard || isInPreloadWindow ? 'auto' : 'metadata'}
+                            onLoadedData={() => {
+                              retryAttemptsRef.current[video.id] = 0;
+                              clearCardRecoveryTimers(video.id);
+                              setRetryingIds((prev) =>
+                                prev[video.id] ? { ...prev, [video.id]: false } : prev
+                              );
+                              setUnavailableIds((prev) =>
+                                prev[video.id] ? { ...prev, [video.id]: false } : prev
+                              );
+                            }}
+                            onCanPlay={(e) => {
+                              retryAttemptsRef.current[video.id] = 0;
+                              clearCardRecoveryTimers(video.id);
+                              setRetryingIds((prev) =>
+                                prev[video.id] ? { ...prev, [video.id]: false } : prev
+                              );
+                              setUnavailableIds((prev) =>
+                                prev[video.id] ? { ...prev, [video.id]: false } : prev
+                              );
+                              if (isActiveCard && !isPaused && e.currentTarget.paused) {
+                                e.currentTarget.muted = false;
+                                e.currentTarget.play().catch(() => {
+                                  e.currentTarget.muted = true;
+                                  e.currentTarget.play().catch(() => {});
+                                });
+                              }
+                            }}
+                            onPlaying={() => {
+                              retryAttemptsRef.current[video.id] = 0;
+                              clearCardRecoveryTimers(video.id);
+                              setRetryingIds((prev) =>
+                                prev[video.id] ? { ...prev, [video.id]: false } : prev
+                              );
+                              setUnavailableIds((prev) =>
+                                prev[video.id] ? { ...prev, [video.id]: false } : prev
+                              );
+                            }}
+                            onError={() => {
+                              if (isActiveCard) {
+                                triggerVideoRetry(video.id, video);
+                              }
+                            }}
+                            onStalled={() => {
+                              const el = videoRefs.current[video.id];
+                              if (isActiveCard && el && el.readyState < 2) {
+                                triggerVideoRetry(video.id, video);
+                              }
+                            }}
+                            onEnded={() => {
+                              const barEl = progressBarRefs.current[video.id];
+                              if (barEl) barEl.style.width = '100%';
+                              if (!completedIdsRef.current.has(baseVideoId)) {
+                                completedIdsRef.current.add(baseVideoId);
+                                onTrackVideoView?.(baseVideoId, { completed: true });
+                                recordWatchEvent(baseVideoObj, 8, true);
+                              }
+                            }}
+                            onTimeUpdate={(e) => {
+                              const el = e.currentTarget;
+                              if (
+                                typeof video.trimStartSec === 'number' &&
+                                video.trimStartSec > 0 &&
+                                el.currentTime < video.trimStartSec
+                              ) {
+                                el.currentTime = video.trimStartSec;
+                              }
+                              const effectiveEnd =
+                                typeof video.trimEndSec === 'number' && video.trimEndSec > 0
+                                  ? Math.min(video.trimEndSec, el.duration || video.trimEndSec)
+                                  : el.duration;
+                              if (effectiveEnd > 0 && el.currentTime >= effectiveEnd - 0.5) {
+                                if (!completedIdsRef.current.has(baseVideoId)) {
+                                  completedIdsRef.current.add(baseVideoId);
+                                  onTrackVideoView?.(baseVideoId, { completed: true });
+                                  recordWatchEvent(baseVideoObj, effectiveEnd, true);
+                                }
+                              }
+                            }}
+                            className={`h-full w-full object-cover ${filterClass}`}
                           />
+                        ) : video.isVideoFile ? (
+                          video.coverUrl ? (
+                            <img
+                              src={video.coverUrl}
+                              alt={video.title}
+                              loading="lazy"
+                              decoding="async"
+                              className={`h-full w-full object-cover ${filterClass}`}
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <div className="h-full w-full bg-gradient-to-b from-zinc-900 via-zinc-950 to-black" />
+                          )
                         ) : (
                           <img
                             src={video.mediaUrl}
                             alt={video.title}
-                            className={`h-full w-full object-cover transform-gpu ${
-                              filterClass || (hdMode ? 'contrast-[1.04] saturate-[1.06]' : '')
-                            } ${isPaused ? '' : 'animate-video-motion'}`}
+                            loading={isActiveCard ? 'eager' : 'lazy'}
+                            decoding="async"
+                            className={`h-full w-full object-cover ${filterClass} ${
+                              isPaused || !isActiveCard || dataSaver ? '' : 'animate-video-motion'
+                            }`}
                             referrerPolicy="no-referrer"
                           />
                         )}
@@ -596,21 +2170,63 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
                         {/* Custom Photo / Video / Text Overlays */}
                         <OverlayStaticRenderer overlays={video.overlays} />
+
+                        {/* Small In-App SPARK Overlay Watermark (Never baked into download) */}
+                        <div className="absolute top-[98px] right-3 z-15 pointer-events-none select-none px-2 py-0.5 rounded bg-black/35 backdrop-blur-[2px] text-[10px] font-bold tracking-wide text-white/75">
+                          SPARK · {creator.handle}
+                        </div>
                       </div>
 
-                      {/* Contrast Scrim (minimal bottom edge only so videos stay bright and natural) */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-transparent pointer-events-none" />
+                      {/* Bottom Caption Readability Scrim */}
+                      <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/55 to-transparent pointer-events-none" />
 
-                      {/* Tap for Sound hint if browser blocked initial unmuted autoplay */}
-                      {video.isVideoFile && needsSoundTap && !isPaused && (
-                        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-black/75 border border-white/20 text-xs font-semibold text-white pointer-events-none">
-                          Tap video for sound
+                      {/* Retrying Overlay (max 2 fast retries, never loops forever) */}
+                      {isActualVideo && isRetrying && !isUnavailable && !isPaused && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none bg-black/45">
+                          {video.coverUrl && (
+                            <img
+                              src={video.coverUrl}
+                              alt={video.title}
+                              className="absolute inset-0 h-full w-full object-cover opacity-50"
+                              referrerPolicy="no-referrer"
+                            />
+                          )}
+                          <div className="relative z-10 px-4 py-2 rounded-full bg-black/80 border border-white/15 flex items-center gap-2 text-xs font-semibold text-white">
+                            <Loader2 className="h-4 w-4 animate-spin text-[#A78BFA]" />
+                            <span>Loading video...</span>
+                          </div>
                         </div>
                       )}
 
-                      {/* Pause Indicator */}
+                      {/* Video Unavailable Overlay + Auto-Skip after 3s */}
+                      {isActualVideo && isUnavailable && (
+                        <div className="absolute inset-0 z-25 flex flex-col items-center justify-center gap-3 bg-zinc-950/90 backdrop-blur-sm px-6 text-center">
+                          <div className="h-14 w-14 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center">
+                            <VideoOff className="h-7 w-7 text-zinc-400" />
+                          </div>
+                          <div>
+                            <p className="text-sm font-bold text-white">Video unavailable</p>
+                            <p className="text-xs text-zinc-400 mt-0.5">
+                              Skipping to next video...
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              clearCardRecoveryTimers(video.id);
+                              scrollFeedBy(1);
+                            }}
+                            className="px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold text-white"
+                          >
+                            Next Video
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Pause Indicator (Only when user manually paused) */}
                       {isPaused && (
-                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none">
                           <div className="h-16 w-16 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center text-white border border-white/20">
                             <Play className="h-7 w-7 fill-white ml-0.5" />
                           </div>
@@ -624,29 +2240,48 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           style={{ left: heart.x, top: heart.y }}
                           className="absolute pointer-events-none z-30 animate-double-tap-heart"
                         >
-                          <Heart className="h-20 w-20 text-[#7C3AED] fill-[#7C3AED] drop-shadow-2xl" />
+                          <Heart className="h-20 w-20 text-[#8000FF] fill-[#8000FF] drop-shadow-2xl" />
                         </div>
                       ))}
                     </div>
 
                     {/* Right Side Action Rail */}
-                    <div className="absolute right-3 bottom-24 z-20 flex flex-col items-center gap-3.5">
+                    <div className="absolute right-3 bottom-3.5 z-20 flex flex-col items-center gap-2.5">
                       {/* Like Button */}
                       <button
                         type="button"
-                        onClick={() => onToggleLike(video.id)}
-                        className="min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-1 group"
+                        onClick={() => {
+                          onToggleLike(baseVideoId);
+                          if (!video.likedByMe) {
+                            recordInteraction(baseVideoObj, 'like');
+                            if (feedTab === 'for-you') {
+                              const idx = visibleVideos.findIndex((v) => v.id === video.id);
+                              if (idx >= 0 && idx + 1 < visibleVideos.length) {
+                                const head = visibleVideos.slice(0, idx + 1);
+                                const headIds = new Set(head.map((v) => v.id));
+                                const upcoming = rerankUpcomingFeed(
+                                  visibleVideos.slice(idx + 1),
+                                  currentUser.id,
+                                  undefined,
+                                  headIds,
+                                  currentUser.followingIds
+                                );
+                                setRerankedOverride([...head, ...upcoming]);
+                              }
+                            }
+                          }
+                        }}
+                        aria-label="Like video"
+                        className="min-h-[46px] min-w-[46px] flex flex-col items-center justify-center gap-0.5 group"
                       >
-                        <div className="h-11 w-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center group-active:scale-125 transition-transform">
-                          <Heart
-                            className={`h-6 w-6 transition-colors ${
-                              video.likedByMe
-                                ? 'text-rose-500 fill-rose-500'
-                                : 'text-white'
-                            }`}
-                          />
-                        </div>
-                        <span className="text-xs font-semibold text-white tabular-nums drop-shadow">
+                        <Heart
+                          className={`h-[30px] w-[30px] stroke-[2] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)] group-active:scale-125 transition-transform ${
+                            video.likedByMe
+                              ? 'text-rose-500 fill-rose-500'
+                              : 'text-white'
+                          }`}
+                        />
+                        <span className="text-xs font-semibold text-white tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
                           {video.likesCount.toLocaleString()}
                         </span>
                       </button>
@@ -654,13 +2289,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       {/* Comment Button */}
                       <button
                         type="button"
-                        onClick={() => setCommentVideoId(video.id)}
-                        className="min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-1"
+                        onClick={() => setCommentVideoId(baseVideoId)}
+                        aria-label="Open comments"
+                        className="min-h-[46px] min-w-[46px] flex flex-col items-center justify-center gap-0.5 active:scale-110 transition-transform"
                       >
-                        <div className="h-11 w-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center">
-                          <MessageCircle className="h-6 w-6 text-white" />
-                        </div>
-                        <span className="text-xs font-semibold text-white tabular-nums drop-shadow">
+                        <MessageCircle className="h-[29px] w-[29px] stroke-[2] text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]" />
+                        <span className="text-xs font-semibold text-white tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
                           {video.comments.length}
                         </span>
                       </button>
@@ -668,13 +2302,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       {/* Share Button */}
                       <button
                         type="button"
-                        onClick={() => handleShare(video.id)}
-                        className="min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-1"
+                        onClick={() => handleShare(baseVideoId)}
+                        aria-label="Share video"
+                        className="min-h-[46px] min-w-[46px] flex flex-col items-center justify-center gap-0.5 active:scale-110 transition-transform"
                       >
-                        <div className="h-11 w-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center">
-                          <Share2 className="h-6 w-6 text-white" />
-                        </div>
-                        <span className="text-xs font-semibold text-white tabular-nums drop-shadow">
+                        <Send className="h-[28px] w-[28px] stroke-[2] text-white -rotate-12 drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]" />
+                        <span className="text-xs font-semibold text-white tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
                           {video.sharesCount}
                         </span>
                       </button>
@@ -683,83 +2316,116 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          onToggleSave(video.id);
+                          onToggleSave(baseVideoId);
+                          if (!isSaved) recordInteraction(baseVideoObj, 'save');
                           setShareToast(
                             isSaved ? 'Removed from Saved Videos' : 'Saved to your Profile!'
                           );
                           setTimeout(() => setShareToast(null), 1800);
                         }}
                         aria-label={isSaved ? 'Remove bookmark' : 'Save video'}
-                        className="min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-1"
+                        className="min-h-[44px] min-w-[46px] flex flex-col items-center justify-center gap-0.5 active:scale-110 transition-transform"
                       >
-                        <div className="h-11 w-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center hover:bg-black/65 transition-colors">
-                          <Bookmark
-                            className={`h-5 w-5 transition-colors ${
-                              isSaved
-                                ? 'text-amber-400 fill-amber-400'
-                                : 'text-white'
-                            }`}
-                          />
-                        </div>
-                        <span className="text-xs font-semibold text-white drop-shadow">
+                        <Bookmark
+                          className={`h-[28px] w-[28px] stroke-[2] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)] transition-colors ${
+                            isSaved
+                              ? 'text-amber-400 fill-amber-400'
+                              : 'text-white'
+                          }`}
+                        />
+                        <span className="text-[11px] font-semibold text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
                           {isSaved ? 'Saved' : 'Save'}
                         </span>
                       </button>
 
-                      {/* Download Button */}
-                      <button
-                        type="button"
-                        onClick={() => handleDownload(video)}
-                        aria-label="Download video"
-                        className="min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-1"
-                      >
-                        <div className="h-11 w-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center hover:bg-black/65 transition-colors">
-                          <Download className="h-5 w-5 text-white" />
-                        </div>
-                        <span className="text-xs font-semibold text-white drop-shadow">Download</span>
-                      </button>
-
-                      {/* Boost Button (replaces Gift on Home Feed) */}
+                      {/* Orange #FF8A00 Boost Button */}
                       <button
                         type="button"
                         onClick={() => {
                           if (isOwnVideo) {
-                            onOpenBoost(video.id);
+                            onOpenBoost(baseVideoId);
                           } else {
                             setShareToast('Boost is for your own videos. Post via + Create to boost!');
                             setTimeout(() => setShareToast(null), 2400);
                           }
                         }}
                         aria-label="Boost video"
-                        className="min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-1"
+                        className="min-h-[46px] min-w-[46px] flex flex-col items-center justify-center gap-0.5 active:scale-110 transition-transform"
                       >
-                        <div className="h-11 w-11 rounded-full bg-[#7C3AED]/90 backdrop-blur-sm flex items-center justify-center border border-white/25 hover:bg-[#6D28D9] transition-colors">
-                          <Rocket className="h-5 w-5 text-white" />
-                        </div>
-                        <span className="text-xs font-semibold text-white drop-shadow">Boost</span>
+                        <Rocket
+                          className="h-[27px] w-[27px] stroke-[2] text-[#FF8A00] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]"
+                        />
+                        <span className="text-[11px] font-bold text-[#FF8A00] drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+                          {video.isBoosted ? 'Boosted' : 'Boost'}
+                        </span>
+                      </button>
+
+                      {/* More (⋮) Button — Download, Not Interested, Hide, Block, Report */}
+                      <button
+                        type="button"
+                        onClick={() => setMoreMenuVideoId(baseVideoId)}
+                        aria-label="More video options"
+                        className="min-h-[42px] min-w-[44px] flex items-center justify-center text-white active:scale-110 transition-transform"
+                      >
+                        <MoreVertical className="h-[26px] w-[26px] stroke-[2] drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]" />
+                      </button>
+
+                      {/* Square Sound / Creator Audio Thumbnail */}
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfile(creator.id)}
+                        aria-label={`${creator.name} audio`}
+                        className="mt-0.5 h-8 w-8 rounded-lg overflow-hidden border-2 border-white/90 shadow-md shrink-0"
+                      >
+                        <img
+                          src={creator.avatar}
+                          alt={creator.name}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
                       </button>
                     </div>
 
-                    {/* Boosted Label on Video */}
+                    {/* Orange Boosted Label on Video */}
                     {video.isBoosted && (
-                      <div className="absolute top-16 left-4 z-20 px-2.5 py-1 rounded-md bg-[#7C3AED] text-white text-[11px] font-bold flex items-center gap-1 shadow-lg">
+                      <div className={`absolute ${visibleStories.length > 0 ? 'top-[174px]' : 'top-[104px]'} left-3.5 z-20 px-2.5 py-1 rounded-md bg-[#FF8A00] text-black text-[11px] font-extrabold flex items-center gap-1 shadow-lg`}>
                         <Rocket className="h-3 w-3" />
-                        Boosted
+                        Sponsored · Boosted
                       </div>
                     )}
 
-                    {/* Bottom Info Overlay — Clean Non-Overlapping Lines */}
-                    <div className="absolute bottom-4 left-4 right-20 z-20 flex flex-col gap-1.5">
-                      {/* Line 1: Creator Name + Verified Tick, bold white */}
-                      <div className="flex items-center gap-1.5 min-w-0">
+                    {/* Bottom Info Overlay */}
+                    <div className="absolute bottom-3.5 left-3.5 right-16 z-20 flex flex-col gap-2">
+                      {/* Line 1: Avatar + Creator Name + Flag + Verified + Outlined Follow */}
+                      <div className="flex items-center gap-2 min-w-0">
                         <button
                           type="button"
                           onClick={() => onOpenProfile(creator.id)}
-                          className="font-display font-bold text-base text-white hover:underline text-left truncate leading-tight"
+                          className="flex items-center gap-2 min-w-0 text-left"
                         >
-                          {creator.name}
+                          <img
+                            src={creator.avatar}
+                            alt={creator.name}
+                            loading="lazy"
+                            decoding="async"
+                            className="h-9 w-9 rounded-full object-cover border border-white/85 shrink-0"
+                            referrerPolicy="no-referrer"
+                          />
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="font-display font-bold text-sm text-white truncate drop-shadow">
+                              {creator.name}
+                            </span>
+                            <span className="text-xs shrink-0">{getCountryFlag(creator.country)}</span>
+                            <VerifiedBadge
+                              followersCount={creator.followersCount}
+                              isVerified={creator.isVerified}
+                              size="sm"
+                            />
+                          </div>
                         </button>
-                        <VerifiedBadge followersCount={creator.followersCount} size="sm" />
+
                         {creatorIsLive && (
                           <button
                             type="button"
@@ -773,71 +2439,80 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             LIVE
                           </button>
                         )}
-                      </div>
 
-                      {/* Line 2: @username + Resolution label */}
-                      <div className="flex items-center gap-2">
-                        <p className="text-xs font-medium text-zinc-300 truncate leading-tight">
-                          {creator.handle}
-                        </p>
-                        {(video.qualityLabel || hdMode) && (
-                          <span className="px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-bold text-white shrink-0">
-                            {video.qualityLabel || '1080p HD'}
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Line 3: Caption only */}
-                      <p className="text-sm text-zinc-100 leading-snug line-clamp-2">
-                        {video.caption}
-                      </p>
-
-                      {/* Line 4: Hashtags only */}
-                      <div className="flex flex-wrap gap-x-2 gap-y-0.5">
-                        {video.hashtags.map((tag) => (
-                          <button
-                            key={tag}
-                            type="button"
-                            onClick={() => onHashtagClick(tag)}
-                            className="text-xs font-semibold text-[#C4B5FD] hover:text-white leading-snug"
-                          >
-                            {tag}
-                          </button>
-                        ))}
-                      </div>
-
-                      {/* Bottom CTA Row with clear space */}
-                      <div className="flex items-center gap-2.5 pt-2">
-                        <button
-                          type="button"
-                          onClick={() => onHireCreator(creator.id)}
-                          className="min-h-[42px] px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center gap-2 shadow-lg shadow-[#7C3AED]/30 transition-colors shrink-0"
-                        >
-                          <Briefcase className="h-4 w-4" />
-                          BUSINESS
-                        </button>
                         {!isOwnVideo && (
                           <button
                             type="button"
-                            onClick={() => onToggleFollow(creator.id)}
-                            className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                            onClick={() => {
+                              onToggleFollow(creator.id);
+                              if (!isFollowing) recordInteraction(baseVideoObj, 'follow');
+                            }}
+                            className={`min-h-[36px] px-3.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
                               isFollowing
-                                ? 'border-white/30 bg-white/15 text-zinc-200 hover:bg-white/25'
-                                : 'border-white/80 bg-black/40 text-white hover:bg-white/15'
+                                ? 'border-white/40 bg-white/15 text-zinc-100 hover:bg-white/25'
+                                : 'border-white/85 bg-transparent text-white hover:bg-white/15'
                             }`}
                           >
                             {isFollowing ? 'Following' : 'Follow'}
                           </button>
                         )}
                       </div>
+
+                      {/* Line 2: Caption & Inline Hashtags */}
+                      <p className="text-[13px] text-zinc-100 leading-snug line-clamp-2 drop-shadow">
+                        {video.caption}{' '}
+                        {video.hashtags.map((tag, tagIdx) => (
+                          <button
+                            key={`${tag}-${tagIdx}`}
+                            type="button"
+                            onClick={() => onHashtagClick(tag)}
+                            className="font-semibold text-[#C4B5FD] hover:text-white mr-1.5"
+                          >
+                            {tag}
+                          </button>
+                        ))}
+                      </p>
+
+                      {/* Line 3: Compact Audio + BUSINESS / Orange Boost CTA */}
+                      <div className="flex items-center gap-2 pt-0.5 flex-wrap">
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-black/45 backdrop-blur-sm border border-white/15 text-xs font-medium text-white max-w-[195px]">
+                          <Music2 className="h-3.5 w-3.5 text-[#C4B5FD] shrink-0" />
+                          <span className="truncate">{video.soundName || 'Original sound'}</span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            recordInteraction(baseVideoObj, 'business');
+                            onHireCreator(creator.id);
+                          }}
+                          className="min-h-[38px] px-3.5 rounded-lg bg-[#8000FF] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center gap-1.5 shadow-md transition-colors shrink-0"
+                        >
+                          <Briefcase className="h-4 w-4" />
+                          BUSINESS
+                        </button>
+
+                        {isOwnVideo && !video.isBoosted && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenBoost(baseVideoId)}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-[#FF8A00] hover:bg-orange-500 text-black text-[11px] font-extrabold flex items-center gap-1 shrink-0"
+                          >
+                            <Rocket className="h-3.5 w-3.5" />
+                            Boost
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    {/* Subtle Progress Line */}
-                    <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-white/15">
+                    {/* Video Playback Progress Bar (Left-to-Right White) */}
+                    <div className="absolute bottom-0 left-0 right-0 z-30 h-[2.5px] bg-white/25 pointer-events-none">
                       <div
-                        className={`h-full bg-[#7C3AED] ${
-                          isPaused ? 'w-1/2' : 'w-full transition-all duration-[8000ms]'
-                        }`}
+                        ref={(el) => {
+                          progressBarRefs.current[video.id] = el;
+                        }}
+                        className="h-full bg-white"
+                        style={{ width: '0%' }}
                       />
                     </div>
                   </div>
@@ -873,6 +2548,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
               ) : (
                 commentVideo.comments.map((c) => {
                   const commentUser = users.find((u) => u.id === c.userId);
+                  const canDeleteComment =
+                    Boolean(onDeleteComment) &&
+                    (c.userId === currentUser.id || commentVideo.creatorId === currentUser.id);
                   return (
                     <div key={c.id} className="flex items-start gap-3">
                       <img
@@ -889,6 +2567,16 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         </div>
                         <p className="text-sm text-zinc-200 mt-0.5">{c.text}</p>
                       </div>
+                      {canDeleteComment && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteComment?.(commentVideo.id, c.id)}
+                          aria-label="Delete comment"
+                          className="h-8 w-8 rounded-lg flex items-center justify-center text-zinc-500 hover:text-red-400 hover:bg-red-500/10 shrink-0"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   );
                 })
@@ -900,6 +2588,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 e.preventDefault();
                 if (!commentDraft.trim()) return;
                 onAddComment(commentVideo.id, commentDraft.trim());
+                recordInteraction(commentVideo, 'comment');
                 setCommentDraft('');
               }}
               className="pt-3 border-t border-zinc-800 flex items-center gap-2"
@@ -944,12 +2633,15 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       autoPlay
                       loop
                       playsInline
+                      preload="metadata"
                       className={`h-full w-full object-cover ${storyFilterClass}`}
                     />
                   ) : (
                     <img
                       src={story.mediaUrl}
                       alt="SPARK Story"
+                      loading="lazy"
+                      decoding="async"
                       className={`h-full w-full object-cover ${storyFilterClass}`}
                       referrerPolicy="no-referrer"
                     />
@@ -974,7 +2666,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   ))}
                   <OverlayStaticRenderer overlays={story.overlays} />
                 </div>
-                <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/50 pointer-events-none" />
+                <div className="absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/50 to-transparent pointer-events-none" />
+                <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/45 to-transparent pointer-events-none" />
               </div>
 
               {/* Story Top Bars & Creator Header */}
@@ -1074,6 +2767,487 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           </div>
         );
       })()}
+
+      {/* Report Video Sheet */}
+      {reportVideoId && onReportVideo && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end lg:items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-zinc-950 border border-zinc-800 p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                <Flag className="h-4 w-4 text-red-400" />
+                Report Video
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReportVideoId(null)}
+                className="text-zinc-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-zinc-400">
+              Why are you reporting this video to SPARK Admin?
+            </p>
+            <div className="space-y-2">
+              {[
+                'Inappropriate or unsafe content',
+                'Spam or misleading promotion',
+                'Copyright or stolen clip',
+                'Harassment or bullying',
+              ].map((reason) => (
+                <button
+                  key={reason}
+                  type="button"
+                  onClick={() => {
+                    onReportVideo(reportVideoId, reason);
+                    setReportVideoId(null);
+                    setShareToast('Report submitted to SPARK Admin.');
+                    setTimeout(() => setShareToast(null), 2200);
+                  }}
+                  className="w-full p-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-left text-xs font-semibold text-white"
+                >
+                  {reason}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Go Live Setup Modal */}
+      {showGoLiveModal && onStartLive && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl bg-zinc-950 border border-zinc-800 p-5 space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="h-9 w-9 rounded-xl bg-red-600/20 border border-red-500/40 flex items-center justify-center">
+                  <Radio className="h-4 w-4 text-red-400" />
+                </div>
+                <div>
+                  <h3 className="font-display text-base font-extrabold text-white">
+                    Go Live on SPARK
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Start streaming &amp; receive 50% of all Live Gifts
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGoLiveModal(false)}
+                aria-label="Close Go Live setup"
+                className="min-h-[40px] min-w-[40px] rounded-full bg-zinc-900 flex items-center justify-center text-zinc-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const finalTitle = goLiveTitle.trim() || 'Chilling in Kampala';
+                setShowGoLiveModal(false);
+                setGoLiveTitle('');
+                onStartLive(finalTitle, goLiveCategory);
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
+                  Live Title
+                </label>
+                <input
+                  type="text"
+                  value={goLiveTitle}
+                  onChange={(e) => setGoLiveTitle(e.target.value)}
+                  placeholder="Chilling in Kampala"
+                  autoFocus
+                  className="w-full min-h-[46px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-zinc-300 mb-2">
+                  Choose Category
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {LIVE_CATEGORIES.map((cat) => {
+                    const active = goLiveCategory === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setGoLiveCategory(cat)}
+                        className={`min-h-[42px] px-3 rounded-xl text-xs font-bold transition-colors border whitespace-nowrap ${
+                          active
+                            ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                            : 'bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-white'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full min-h-[48px] rounded-xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition-colors"
+              >
+                <Radio className="h-4 w-4" />
+                Go Live Now
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TikTok-Style 'Send to' Share Bottom Sheet */}
+      {(() => {
+        const shareVideo = shareSheetVideoId
+          ? videos.find((v) => v.id === shareSheetVideoId) || null
+          : null;
+        const shareCreator = shareVideo ? getUserById(shareVideo.creatorId) : undefined;
+        if (!shareVideo || !shareCreator) return null;
+
+        return (
+          <ShareSheetModal
+            video={shareVideo}
+            creator={shareCreator}
+            currentUser={currentUser}
+            users={users}
+            onClose={() => setShareSheetVideoId(null)}
+            onSendToFriend={(vid, friend) => {
+              onSendVideoToFriend(vid, friend);
+              showToast(`Sent to ${friend.name} in SPARK Chat!`);
+            }}
+            onRepost={(vid) => {
+              const wasReposted = Boolean(vid.repostedByIds?.includes(currentUser.id));
+              onRepostVideo(vid.id);
+              showToast(wasReposted ? 'Removed repost from profile' : 'Reposted to your profile!');
+            }}
+            onTrackExternalShare={(videoId, channelLabel) => {
+              onShareVideo(videoId);
+              showToast(channelLabel);
+            }}
+            onReport={(vid) => {
+              setShareSheetVideoId(null);
+              setReportVideoId(vid.id);
+            }}
+            onDownload={(vid) => {
+              setShareSheetVideoId(null);
+              onShareVideo(vid.id);
+              handleDownload(vid);
+            }}
+            onAddToStory={(vid) => {
+              onAddVideoToStory(vid);
+              setShareSheetVideoId(null);
+              showToast('Added to your SPARK Story!');
+            }}
+            onDuet={(vid) => {
+              setShareSheetVideoId(null);
+              onStartDuet(vid);
+            }}
+          />
+        );
+      })()}
+
+      {/* Instagram-style More (⋮) Video Actions Drawer */}
+      {(() => {
+        const moreVideo = moreMenuVideoId
+          ? videos.find((v) => v.id === moreMenuVideoId) || null
+          : null;
+        if (!moreVideo) return null;
+        const own = moreVideo.creatorId === currentUser.id;
+        return (
+          <div
+            onClick={() => setMoreMenuVideoId(null)}
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end justify-center"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-t-3xl bg-zinc-950 border-t border-zinc-800 p-4 pb-6 space-y-2 animate-slide-up"
+            >
+              <div className="w-10 h-1 rounded-full bg-zinc-700 mx-auto mb-2" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuVideoId(null);
+                  handleDownload(moreVideo);
+                }}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 flex items-center gap-3 text-sm font-semibold text-white"
+              >
+                <Download className="h-4 w-4 text-zinc-300" />
+                Download Video
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuVideoId(null);
+                  if (own) {
+                    onOpenBoost(moreVideo.id);
+                  } else {
+                    showToast('Boost is for your own videos. Post via + Create to boost!');
+                  }
+                }}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 flex items-center gap-3 text-sm font-semibold text-white"
+              >
+                <Rocket className="h-4 w-4 text-[#A78BFA]" />
+                Boost Video
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreMenuVideoId(null);
+                  setShareSheetVideoId(moreVideo.id);
+                }}
+                className="w-full min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 flex items-center gap-3 text-sm font-semibold text-white"
+              >
+                <Share2 className="h-4 w-4 text-zinc-300" />
+                Share &amp; Send to Friends
+              </button>
+              {own && onEditVideo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuVideoId(null);
+                    setEditingVideoId(moreVideo.id);
+                    setEditCaption(moreVideo.caption || '');
+                    setEditHashtags((moreVideo.hashtags || []).join(' '));
+                    setEditCategory(moreVideo.category || 'Dance');
+                    setEditPrivacy(moreVideo.privacy || 'Everyone');
+                  }}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 flex items-center gap-3 text-sm font-semibold text-white"
+                >
+                  <Edit3 className="h-4 w-4 text-[#A78BFA]" />
+                  Edit Caption &amp; Settings
+                </button>
+              )}
+              {own && onDeleteOwnVideo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuVideoId(null);
+                    setDeleteConfirmVideoId(moreVideo.id);
+                  }}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-red-500/10 hover:bg-red-500/20 flex items-center gap-3 text-sm font-semibold text-red-400"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  Delete My Video
+                </button>
+              )}
+              {!own && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuVideoId(null);
+                    markNotInterested(moreVideo);
+                    setPrefRevision((r) => r + 1);
+                    showToast('Got it. Showing fewer videos like this.');
+                  }}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 flex items-center gap-3 text-sm font-semibold text-zinc-200"
+                >
+                  <ThumbsDown className="h-4 w-4 text-zinc-400" />
+                  Not Interested
+                </button>
+              )}
+              {!own && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuVideoId(null);
+                    hideCreator(moreVideo.creatorId);
+                    setPrefRevision((r) => r + 1);
+                    showToast('Creator hidden from your For You feed.');
+                  }}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 flex items-center gap-3 text-sm font-semibold text-zinc-200"
+                >
+                  <EyeOff className="h-4 w-4 text-zinc-400" />
+                  Hide Creator
+                </button>
+              )}
+              {!own && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuVideoId(null);
+                    blockCreator(moreVideo.creatorId);
+                    onBlockUser?.(moreVideo.creatorId);
+                    setPrefRevision((r) => r + 1);
+                    showToast('Creator blocked. You can unblock in Profile Settings.');
+                  }}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 flex items-center gap-3 text-sm font-semibold text-amber-300"
+                >
+                  <UserX className="h-4 w-4" />
+                  Block Creator
+                </button>
+              )}
+              {!own && onReportVideo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreMenuVideoId(null);
+                    setReportVideoId(moreVideo.id);
+                  }}
+                  className="w-full min-h-[46px] px-4 rounded-xl bg-red-500/10 hover:bg-red-500/20 flex items-center gap-3 text-sm font-semibold text-red-400"
+                >
+                  <Flag className="h-4 w-4" />
+                  Report Video
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Creator Edit Video Modal */}
+      {editingVideoId && onEditVideo && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl bg-zinc-950 border border-zinc-800 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-white flex items-center gap-2">
+                <Edit3 className="h-4 w-4 text-[#A78BFA]" />
+                Edit Video Details
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingVideoId(null)}
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center text-zinc-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!editCaption.trim()) return;
+                setEditSaving(true);
+                const parsedTags = editHashtags
+                  .split(/\s+/)
+                  .map((t) => t.trim())
+                  .filter(Boolean)
+                  .map((t) => (t.startsWith('#') ? t : `#${t}`));
+                const ok = await onEditVideo(editingVideoId, {
+                  caption: editCaption.trim(),
+                  hashtags: parsedTags,
+                  category: editCategory,
+                  privacy: editPrivacy,
+                });
+                setEditSaving(false);
+                if (ok) {
+                  setEditingVideoId(null);
+                  showToast('Video details updated!');
+                } else {
+                  showToast('Could not update video right now.');
+                }
+              }}
+              className="space-y-3.5"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                  Caption
+                </label>
+                <textarea
+                  rows={3}
+                  value={editCaption}
+                  onChange={(e) => setEditCaption(e.target.value)}
+                  className="w-full rounded-xl bg-zinc-900 border border-zinc-800 p-3 text-sm text-white focus:outline-none focus:border-[#7C3AED]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                  Hashtags
+                </label>
+                <input
+                  type="text"
+                  value={editHashtags}
+                  onChange={(e) => setEditHashtags(e.target.value)}
+                  placeholder="#spark #kampala"
+                  className="w-full min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-800 px-3 text-sm text-white focus:outline-none focus:border-[#7C3AED]"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    Category
+                  </label>
+                  <select
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value as VideoCategory)}
+                    className="w-full min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-800 px-3 text-xs text-white focus:outline-none focus:border-[#7C3AED]"
+                  >
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {c === 'Business' ? 'BUSINESS' : c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-zinc-300 mb-1">
+                    Privacy
+                  </label>
+                  <select
+                    value={editPrivacy}
+                    onChange={(e) => setEditPrivacy(e.target.value as PrivacySetting)}
+                    className="w-full min-h-[42px] rounded-xl bg-zinc-900 border border-zinc-800 px-3 text-xs text-white focus:outline-none focus:border-[#7C3AED]"
+                  >
+                    <option value="Everyone">Everyone</option>
+                    <option value="Followers">Followers</option>
+                    <option value="Only Me">Only me</option>
+                  </select>
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={editSaving}
+                className="w-full min-h-[46px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-sm font-bold"
+              >
+                {editSaving ? 'Saving...' : 'Save Video Changes'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Creator Delete Video Confirm Modal */}
+      {deleteConfirmVideoId && onDeleteOwnVideo && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-zinc-950 border border-zinc-800 p-5 space-y-4">
+            <h3 className="font-display text-base font-bold text-white">
+              Delete this video?
+            </h3>
+            <p className="text-xs text-zinc-400">
+              This removes your video from the For You feed and your profile permanently.
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmVideoId(null)}
+                className="min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-semibold text-zinc-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteBusy}
+                onClick={async () => {
+                  setDeleteBusy(true);
+                  const ok = await onDeleteOwnVideo(deleteConfirmVideoId);
+                  setDeleteBusy(false);
+                  setDeleteConfirmVideoId(null);
+                  showToast(ok ? 'Video deleted.' : 'Could not delete video.');
+                }}
+                className="min-h-[44px] rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-60 text-xs font-bold text-white"
+              >
+                {deleteBusy ? 'Deleting...' : 'Delete Video'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 };

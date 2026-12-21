@@ -1,0 +1,562 @@
+import React, { useState } from 'react';
+import {
+  AlertCircle,
+  Building2,
+  CheckCircle2,
+  CreditCard,
+  Loader2,
+  Lock,
+  Receipt,
+  ShieldCheck,
+  Smartphone,
+  XCircle,
+} from 'lucide-react';
+import { formatMoneyFromUgx, getCountryConfig, getCountryFlag } from '../lib/currency';
+import { api } from '../lib/realtime';
+import {
+  CountryCode,
+  GiftId,
+  LiveStream,
+  PaymentReceipt,
+  User,
+  VideoPost,
+} from '../types';
+
+export interface FlutterwavePaymentResult {
+  ok: boolean;
+  status: 'successful' | 'failed' | 'cancelled';
+  receipt: PaymentReceipt;
+  user?: User;
+  live?: LiveStream;
+  video?: VideoPost;
+}
+
+interface FlutterwavePaymentFormProps {
+  purpose: 'coins' | 'gift' | 'boost';
+  country: CountryCode;
+  amountUgx: number;
+  targetLabel: string;
+  targetId?: string;
+  packageId?: string;
+  giftId?: GiftId;
+  boostType?: 'video' | 'business' | 'sponsored';
+  accentColor?: 'purple' | 'orange';
+  onResult: (res: FlutterwavePaymentResult) => void;
+  onCancel?: () => void;
+}
+
+interface InitiatedSummary {
+  txRef: string;
+  purpose: 'coins' | 'gift' | 'boost';
+  targetLabel: string;
+  method: string;
+  country: CountryCode;
+  currency: string;
+  amountLocal: number;
+  ugxAmount: number;
+  feeUgx: number;
+  netUgx: number;
+}
+
+const formatCardNumber = (val: string) => {
+  const digits = val.replace(/\D/g, '').slice(0, 16);
+  return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
+};
+
+const formatExpiry = (val: string) => {
+  const digits = val.replace(/\D/g, '').slice(0, 4);
+  if (digits.length >= 3) {
+    return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  }
+  return digits;
+};
+
+export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
+  purpose,
+  country,
+  amountUgx,
+  targetLabel,
+  targetId,
+  packageId,
+  giftId,
+  boostType = 'video',
+  accentColor = 'purple',
+  onResult,
+  onCancel,
+}) => {
+  const countryCfg = getCountryConfig(country);
+  const flag = getCountryFlag(country);
+
+  const [method, setMethod] = useState<string>(countryCfg.paymentMethods[0]);
+  // Blank inputs as requested: user enters phone/card & MoMo PIN directly
+  const [momoPhone, setMomoPhone] = useState('');
+  const [momoPin, setMomoPin] = useState('');
+  const [cardName, setCardName] = useState('');
+  const [cardNumber, setCardNumber] = useState('');
+  const [cardExpiry, setCardExpiry] = useState('');
+  const [cardCvv, setCardCvv] = useState('');
+
+  const [step, setStep] = useState<'form' | 'confirm' | 'receipt'>('form');
+  const [initiated, setInitiated] = useState<InitiatedSummary | null>(null);
+  const [finalReceipt, setFinalReceipt] = useState<PaymentReceipt | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const isCard = method.toLowerCase().includes('card');
+  const isBank = method.toLowerCase().includes('bank');
+
+  const btnPrimaryClass =
+    accentColor === 'orange'
+      ? 'bg-[#FF8A00] hover:bg-orange-500 text-black font-extrabold'
+      : 'bg-[#8000FF] hover:bg-[#6D28D9] text-white font-bold';
+
+  const activeBorderClass =
+    accentColor === 'orange'
+      ? 'border-[#FF8A00] bg-[#FF8A00]/15 text-white'
+      : 'border-[#8000FF] bg-[#8000FF]/15 text-white';
+
+  const handleInitiate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setErrorMsg(null);
+
+    let phoneOrCard = '';
+    if (isCard) {
+      const digits = cardNumber.replace(/\s+/g, '');
+      if (!cardName.trim()) {
+        setErrorMsg('Enter cardholder name.');
+        return;
+      }
+      if (digits.length < 13 || digits.length > 16) {
+        setErrorMsg('Enter a valid 13–16 digit card number.');
+        return;
+      }
+      const [mmStr, yyStr] = cardExpiry.split('/');
+      const mm = Number(mmStr);
+      if (!mmStr || !yyStr || yyStr.length < 2 || mm < 1 || mm > 12) {
+        setErrorMsg('Enter valid card expiry (MM/YY).');
+        return;
+      }
+      if (cardCvv.replace(/\D/g, '').length < 3) {
+        setErrorMsg('Enter valid 3 or 4-digit CVV.');
+        return;
+      }
+      phoneOrCard = digits;
+    } else if (isBank) {
+      const cleanBank = momoPhone.trim();
+      if (cleanBank.length < 6) {
+        setErrorMsg('Enter your bank account reference.');
+        return;
+      }
+      phoneOrCard = cleanBank;
+    } else {
+      const cleanDigits = momoPhone.replace(/[^\d+]/g, '');
+      if (cleanDigits.length < 7) {
+        setErrorMsg(`Enter your ${method} phone number.`);
+        return;
+      }
+      if (!momoPin.trim()) {
+        setErrorMsg('Enter your MoMo PIN.');
+        return;
+      }
+      phoneOrCard = momoPhone.trim();
+    }
+
+    setBusy(true);
+    try {
+      const res = await api.post<{
+        requiresConfirm: boolean;
+        txRef: string;
+        summary: Omit<InitiatedSummary, 'txRef'>;
+      }>('/api/payments/flutterwave/initiate', {
+        purpose,
+        country,
+        method,
+        phoneOrCard,
+        pin: isCard || isBank ? undefined : momoPin,
+        targetId,
+        packageId,
+        giftId,
+        boostType,
+      });
+
+      // Immediately wipe PIN from memory once verified
+      setMomoPin('');
+      setCardCvv('');
+      setInitiated({ txRef: res.txRef, ...res.summary });
+      setStep('confirm');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Payment initiation failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmOutcome = async (outcome: 'confirm' | 'cancel' | 'fail') => {
+    if (!initiated || busy) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const res = await api.post<{
+        ok: boolean;
+        status: 'successful' | 'failed' | 'cancelled';
+        receipt: PaymentReceipt;
+        user?: User;
+        live?: LiveStream;
+        video?: VideoPost;
+        message?: string;
+      }>('/api/payments/flutterwave/confirm', {
+        txRef: initiated.txRef,
+        outcome,
+      });
+
+      setFinalReceipt(res.receipt);
+      setStep('receipt');
+      onResult({
+        ok: Boolean(res.ok),
+        status: res.status,
+        receipt: res.receipt,
+        user: res.user,
+        live: res.live,
+        video: res.video,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Payment confirmation failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (step === 'receipt' && finalReceipt) {
+    const isOk = finalReceipt.status === 'successful';
+    const isCancelled = finalReceipt.status === 'cancelled';
+    return (
+      <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-4 space-y-3.5">
+        <div className="flex items-center gap-3">
+          <div
+            className={`h-11 w-11 rounded-2xl flex items-center justify-center shrink-0 ${
+              isOk
+                ? 'bg-emerald-500/20 text-emerald-400'
+                : isCancelled
+                ? 'bg-zinc-800 text-zinc-300'
+                : 'bg-red-500/20 text-red-400'
+            }`}
+          >
+            {isOk ? (
+              <CheckCircle2 className="h-6 w-6" />
+            ) : isCancelled ? (
+              <XCircle className="h-6 w-6" />
+            ) : (
+              <AlertCircle className="h-6 w-6" />
+            )}
+          </div>
+          <div>
+            <p className="text-sm font-extrabold text-white capitalize">
+              Payment {finalReceipt.status}
+            </p>
+            <p className="text-[11px] text-zinc-400">
+              {isOk
+                ? 'Verified via secure checkout'
+                : isCancelled
+                ? 'Cancelled before charging'
+                : 'Transaction declined. Please try again.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-zinc-400">Receipt Ref</span>
+            <span className="font-mono text-[11px] text-white truncate max-w-[200px]">
+              {finalReceipt.txRef}
+            </span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-zinc-400">Item</span>
+            <span className="font-semibold text-white">{finalReceipt.targetLabel || finalReceipt.purpose}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-zinc-400">Method</span>
+            <span className="text-zinc-200">{finalReceipt.method} ({flag} {finalReceipt.country})</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-zinc-400">Amount</span>
+            <span className="font-mono font-bold text-white tabular-nums">
+              {finalReceipt.amountLocal.toLocaleString()} {finalReceipt.currency}
+            </span>
+          </div>
+          {isOk && (
+            <div className="flex items-center justify-between pt-1 border-t border-zinc-800">
+              <span className="text-zinc-400">Status</span>
+              <span className="font-mono font-bold text-emerald-400 tabular-nums">
+                Confirmed · {formatMoneyFromUgx(finalReceipt.netUgx, country)}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="flex gap-2">
+          {!isOk && (
+            <button
+              type="button"
+              onClick={() => {
+                setFinalReceipt(null);
+                setInitiated(null);
+                setStep('form');
+              }}
+              className={`flex-1 min-h-[44px] rounded-xl text-xs ${btnPrimaryClass}`}
+            >
+              Try Again
+            </button>
+          )}
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="flex-1 min-h-[44px] rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white"
+            >
+              Done
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (step === 'confirm' && initiated) {
+    return (
+      <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 p-4 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <div className="h-9 w-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+            <ShieldCheck className="h-5 w-5 text-emerald-400" />
+          </div>
+          <div>
+            <p className="text-sm font-extrabold text-white">Confirm Secure Payment</p>
+            <p className="text-[11px] text-zinc-400">
+              Review your payment details before authorizing
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-2 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-zinc-400">Purpose</span>
+            <span className="font-semibold text-white">{initiated.targetLabel}</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-zinc-400">Payment Method</span>
+            <span className="text-zinc-200">{initiated.method}</span>
+          </div>
+          <div className="flex items-center justify-between pt-1.5 border-t border-zinc-800">
+            <span className="text-zinc-300 font-semibold">Total Amount</span>
+            <span className="font-mono font-bold text-emerald-400 tabular-nums">
+              {initiated.amountLocal.toLocaleString()} {initiated.currency}
+            </span>
+          </div>
+        </div>
+
+        {errorMsg && (
+          <div className="rounded-xl bg-red-500/15 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+            {errorMsg}
+          </div>
+        )}
+
+        <div className="space-y-2">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => handleConfirmOutcome('confirm')}
+            className={`w-full min-h-[48px] rounded-xl text-sm flex items-center justify-center gap-2 transition-colors ${btnPrimaryClass}`}
+          >
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Receipt className="h-4 w-4" />}
+            Confirm Secure Payment
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => handleConfirmOutcome('cancel')}
+            className="w-full min-h-[40px] rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={handleInitiate} className="space-y-4">
+      {/* Country Payment Methods */}
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <p className="text-xs font-semibold text-zinc-300">
+            {flag} Payment Methods for {countryCfg.country} ({countryCfg.currency})
+          </p>
+          <span className="font-mono text-xs font-bold text-white tabular-nums">
+            {formatMoneyFromUgx(amountUgx, country)}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {countryCfg.paymentMethods.map((m) => {
+            const active = method === m;
+            const mCard = m.toLowerCase().includes('card');
+            const mBank = m.toLowerCase().includes('bank');
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => {
+                  setMethod(m);
+                  setErrorMsg(null);
+                  setMomoPin('');
+                }}
+                className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2 transition-colors ${
+                  active
+                    ? activeBorderClass
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+                }`}
+              >
+                {mCard ? (
+                  <CreditCard className="h-4 w-4 shrink-0 text-[#A78BFA]" />
+                ) : mBank ? (
+                  <Building2 className="h-4 w-4 shrink-0 text-[#A78BFA]" />
+                ) : (
+                  <Smartphone className="h-4 w-4 shrink-0 text-[#A78BFA]" />
+                )}
+                <span className="truncate">{m}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {isCard ? (
+        <div className="space-y-3 rounded-2xl bg-zinc-900/60 border border-zinc-800 p-3.5">
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1">
+              Cardholder Name
+            </label>
+            <input
+              type="text"
+              value={cardName}
+              onChange={(e) => setCardName(e.target.value)}
+              placeholder="Full Name on Card"
+              className="w-full min-h-[42px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1">
+              Card Number (Visa / Mastercard / Verve)
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={cardNumber}
+              onChange={(e) => setCardNumber(formatCardNumber(e.target.value))}
+              placeholder="0000 0000 0000 0000"
+              className="w-full min-h-[42px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm font-mono text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
+                Expiry Date
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={cardExpiry}
+                onChange={(e) => setCardExpiry(formatExpiry(e.target.value))}
+                placeholder="MM/YY"
+                maxLength={5}
+                className="w-full min-h-[42px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm font-mono text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
+                CVV
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                value={cardCvv}
+                onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="123"
+                maxLength={4}
+                className="w-full min-h-[42px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm font-mono text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+              />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3 rounded-2xl bg-zinc-900/60 border border-zinc-800 p-3.5">
+          <div>
+            <label className="block text-xs font-medium text-zinc-300 mb-1">
+              {isBank ? 'Bank Account Number' : `${method} Phone Number`}
+            </label>
+            <input
+              type={isBank ? 'text' : 'tel'}
+              value={momoPhone}
+              onChange={(e) => {
+                setMomoPhone(e.target.value);
+                setErrorMsg(null);
+              }}
+              placeholder={countryCfg.phonePlaceholder}
+              className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+            />
+          </div>
+
+          {!isBank && (
+            <div>
+              <label className="block text-xs font-medium text-zinc-300 mb-1">
+                {method} PIN (Encrypted · Never saved)
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={6}
+                autoComplete="off"
+                value={momoPin}
+                onChange={(e) => {
+                  setMomoPin(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  setErrorMsg(null);
+                }}
+                placeholder="Enter your MoMo PIN"
+                className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm font-mono tracking-widest text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3.5 py-2.5 text-xs font-bold text-red-300 flex items-center gap-2">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      <button
+        type="submit"
+        disabled={busy}
+        className={`w-full min-h-[48px] rounded-xl text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60 ${btnPrimaryClass}`}
+      >
+        {busy ? (
+          <>
+            <Loader2 className="h-4 w-4 animate-spin" />
+            Confirming secure payment...
+          </>
+        ) : (
+          <>
+            Continue · {formatMoneyFromUgx(amountUgx, country)}
+          </>
+        )}
+      </button>
+
+      <p className="text-[10px] text-center text-zinc-500 flex items-center justify-center gap-1">
+        <Lock className="h-3 w-3 shrink-0" />
+        256-bit Encrypted Checkout · PIN is never stored
+      </p>
+    </form>
+  );
+};

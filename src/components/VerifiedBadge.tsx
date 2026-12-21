@@ -3,14 +3,19 @@ import React, { useId } from 'react';
 interface VerifiedBadgeProps {
   followersCount: number;
   size?: 'sm' | 'md';
+  isVerified?: boolean;
 }
 
 export const VerifiedBadge: React.FC<VerifiedBadgeProps> = ({
   followersCount,
   size = 'sm',
+  isVerified,
 }) => {
   const gradientId = useId();
   const isGold = followersCount >= 1_000_000;
+  if (isVerified === false && !isGold) {
+    return null;
+  }
   const dim = size === 'md' ? 'h-5 w-5' : 'h-4 w-4';
 
   return (

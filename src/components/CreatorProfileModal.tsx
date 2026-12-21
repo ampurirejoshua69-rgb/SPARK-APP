@@ -3,8 +3,10 @@ import {
   ArrowLeft,
   Briefcase,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Flag,
   Heart,
   Lock,
   MapPin,
@@ -12,11 +14,14 @@ import {
   Play,
   Plus,
   Radio,
+  Share2,
   Star,
+  UserX,
   X,
 } from 'lucide-react';
+import { getCountryFlag } from '../lib/currency';
 import { getFilterClassName } from '../lib/soundPlayer';
-import { CreatorReview, LiveStream, User, VideoPost } from '../types';
+import { BusinessEnquiry, ChatThread, CreatorReview, LiveStream, User, VideoPost } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface CreatorProfileModalProps {
@@ -24,14 +29,20 @@ interface CreatorProfileModalProps {
   currentUser: User;
   videos: VideoPost[];
   reviews: CreatorReview[];
+  enquiries?: BusinessEnquiry[];
+  chats?: ChatThread[];
   activeLive?: LiveStream;
   initialTab?: 'profile' | 'business';
   onClose: () => void;
   onHireMe: (creatorId: string) => void;
+  onSendEnquiry?: (creatorId: string) => void;
   onOpenChat: (creatorId: string) => void;
   onToggleFollow: (creatorId: string) => void;
+  onToggleBlockUser?: (creatorId: string) => void;
   onJoinLive: (liveId: string) => void;
   onAddReview: (creatorId: string, rating: number, comment: string) => void;
+  onReportCreator?: (creatorId: string, reason: string) => void;
+  dataSaver?: boolean;
 }
 
 export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
@@ -39,37 +50,88 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
   currentUser,
   videos,
   reviews,
+  enquiries = [],
+  chats = [],
   activeLive,
   initialTab = 'profile',
   onClose,
   onHireMe,
+  onSendEnquiry,
   onOpenChat,
   onToggleFollow,
+  onToggleBlockUser,
   onJoinLive,
   onAddReview,
+  onReportCreator,
+  dataSaver = true,
 }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'business'>(initialTab);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewText, setReviewText] = useState('');
+  const [showReportPicker, setShowReportPicker] = useState(false);
+  const [reportNotice, setReportNotice] = useState<string | null>(null);
+  const [shareToast, setShareToast] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveTab(initialTab);
     setLightboxIndex(null);
+    setShowReportPicker(false);
   }, [creator.id, initialTab]);
 
   const isFollowing = currentUser.followingIds.includes(creator.id);
   const isMe = currentUser.id === creator.id;
-  const creatorVideos = videos.filter((v) => v.creatorId === creator.id);
+  const seenCreatorVidIds = new Set<string>();
+  const creatorVideos = videos.filter((v) => {
+    if (!v?.id || seenCreatorVidIds.has(v.id)) return false;
+    seenCreatorVidIds.add(v.id);
+    return v.creatorId === creator.id || v.repostedByIds?.includes(creator.id);
+  });
   const creatorReviews = reviews.filter((r) => r.creatorId === creator.id);
   const businessPhotos = (creator.businessPhotos || []).slice(0, 10);
   const businessLocation = creator.businessLocation?.trim() || creator.country;
   const businessDescription =
     creator.businessDescription?.trim() || creator.bio;
+  const creatorServices = creator.services || [];
+  const countryFlag = creator.countryFlag || getCountryFlag(creator.country);
+  const verifiedJobs = creator.verifiedJobsCount || 0;
+  const hasRealReviews = verifiedJobs > 0 || creator.reviewsCount > 0;
+
+  const hasCompletedJobWithCreator =
+    enquiries.some(
+      (e) =>
+        e.creatorId === creator.id &&
+        e.senderId === currentUser.id &&
+        e.status === 'completed'
+    ) ||
+    chats.some(
+      (c) =>
+        c.participantId === creator.id &&
+        c.messages.some((m) => m.bookingQuote?.status === 'Completed')
+    );
+
+  const handleShareProfile = async () => {
+    const url = `${window.location.origin}/@${creator.handle.replace(/^@+/, '')}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({
+          title: `${creator.name} on SPARK`,
+          text: `Check out ${creator.name} (${creator.handle}) on SPARK`,
+          url,
+        });
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(url);
+      }
+      setShareToast('Profile link copied!');
+    } catch {
+      setShareToast('Profile link ready to share.');
+    }
+    setTimeout(() => setShareToast(null), 2200);
+  };
 
   const handleReviewSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reviewText.trim()) return;
+    if (!reviewText.trim() || !hasCompletedJobWithCreator) return;
     onAddReview(creator.id, reviewRating, reviewText.trim());
     setReviewText('');
     setReviewRating(5);
@@ -90,11 +152,16 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
           <div className="text-center">
             <div className="flex items-center justify-center gap-1">
               <p className="font-display text-sm font-bold text-white">{creator.name}</p>
-              <VerifiedBadge followersCount={creator.followersCount} size="sm" />
+              <span className="text-xs">{countryFlag}</span>
+              <VerifiedBadge
+                followersCount={creator.followersCount}
+                isVerified={creator.isVerified}
+                size="sm"
+              />
             </div>
             <p className="text-xs text-zinc-400">{creator.handle}</p>
           </div>
-          <div className="min-w-[44px] flex justify-end">
+          <div className="min-w-[44px] flex items-center justify-end gap-1.5">
             {activeLive && (
               <button
                 type="button"
@@ -105,8 +172,77 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                 LIVE
               </button>
             )}
+            <button
+              type="button"
+              onClick={handleShareProfile}
+              aria-label="Share profile"
+              className="min-h-[38px] min-w-[38px] rounded-xl bg-zinc-900 border border-zinc-800 hover:border-[#8000FF] flex items-center justify-center text-zinc-300 hover:text-white"
+            >
+              <Share2 className="h-4 w-4" />
+            </button>
+            {!isMe && onToggleBlockUser && (
+              <button
+                type="button"
+                onClick={() => onToggleBlockUser(creator.id)}
+                aria-label="Block user"
+                title="Block user"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-zinc-900 border border-zinc-800 hover:border-amber-500/40 flex items-center justify-center text-zinc-400 hover:text-amber-300"
+              >
+                <UserX className="h-4 w-4" />
+              </button>
+            )}
+            {!isMe && onReportCreator && (
+              <button
+                type="button"
+                onClick={() => setShowReportPicker((s) => !s)}
+                aria-label="Report user"
+                className="min-h-[38px] min-w-[38px] rounded-xl bg-zinc-900 border border-zinc-800 hover:border-red-500/40 flex items-center justify-center text-zinc-400 hover:text-red-300"
+              >
+                <Flag className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
+
+        {(reportNotice || shareToast) && (
+          <div className="px-5 py-2 bg-emerald-500/15 border-b border-emerald-500/30 text-xs text-emerald-300 text-center shrink-0">
+            {reportNotice || shareToast}
+          </div>
+        )}
+
+        {showReportPicker && onReportCreator && (
+          <div className="px-5 py-3 bg-zinc-900 border-b border-zinc-800 space-y-2 shrink-0">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-white">Report {creator.name}</p>
+              <button
+                type="button"
+                onClick={() => setShowReportPicker(false)}
+                className="text-xs text-zinc-400 hover:text-white"
+              >
+                Cancel
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {['Spam or scam', 'Inappropriate content', 'Fake BUSINESS info', 'Harassment'].map(
+                (reason) => (
+                  <button
+                    key={reason}
+                    type="button"
+                    onClick={() => {
+                      onReportCreator(creator.id, reason);
+                      setShowReportPicker(false);
+                      setReportNotice('Report sent to SPARK Admin.');
+                      setTimeout(() => setReportNotice(null), 2500);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-700 hover:border-red-400 text-xs text-zinc-200"
+                  >
+                    {reason}
+                  </button>
+                )
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Sticky Profile vs BUSINESS Tab Bar */}
         <div className="px-5 py-2.5 border-b border-zinc-900 shrink-0 bg-zinc-950">
@@ -116,7 +252,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
               onClick={() => setActiveTab('business')}
               className={`min-h-[40px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
                 activeTab === 'business'
-                  ? 'bg-[#7C3AED] text-white'
+                  ? 'bg-[#8000FF] text-white'
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
@@ -132,7 +268,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
-              Profile &amp; Videos ({creatorVideos.length})
+              Portfolio &amp; Videos ({creatorVideos.length})
             </button>
           </div>
         </div>
@@ -141,31 +277,42 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
           {activeTab === 'business' ? (
             /* Public BUSINESS Tab — Visible to Everyone */
             <div className="space-y-5">
-              {/* Owner Compact Header + Location */}
+              {/* Owner Compact Header + Location + Verified Jobs */}
               <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-4 flex items-center gap-3.5">
                 <img
                   src={creator.avatar}
                   alt={creator.name}
-                  className="h-14 w-14 rounded-full object-cover border-2 border-[#7C3AED] shrink-0"
+                  className="h-14 w-14 rounded-full object-cover border-2 border-[#8000FF] shrink-0"
                   referrerPolicy="no-referrer"
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <h2 className="font-display text-base font-bold text-white truncate">
                       {creator.name}
                     </h2>
-                    <VerifiedBadge followersCount={creator.followersCount} size="sm" />
+                    <span className="text-sm">{countryFlag}</span>
+                    <VerifiedBadge
+                      followersCount={creator.followersCount}
+                      isVerified={creator.isVerified}
+                      size="sm"
+                    />
                   </div>
                   <p className="text-xs text-[#C4B5FD] font-medium flex items-center gap-1 mt-1">
                     <MapPin className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">{businessLocation}</span>
                   </p>
+                  {verifiedJobs > 0 && (
+                    <p className="text-[11px] text-emerald-400 font-semibold flex items-center gap-1 mt-1">
+                      <CheckCircle2 className="h-3 w-3" />
+                      {verifiedJobs} verified completed {verifiedJobs === 1 ? 'job' : 'jobs'}
+                    </p>
+                  )}
                 </div>
               </div>
 
               {/* Big Business Information Card */}
               <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
                     <Briefcase className="h-4 w-4 text-[#A78BFA]" />
                     About This BUSINESS
@@ -177,17 +324,56 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                 <p className="text-sm text-zinc-200 leading-relaxed whitespace-pre-wrap">
                   {businessDescription}
                 </p>
-                <div className="pt-2 border-t border-zinc-800/80 flex items-center gap-2 text-xs text-zinc-400">
-                  <MapPin className="h-3.5 w-3.5 text-[#A78BFA] shrink-0" />
-                  <span>Location: <strong className="text-white">{businessLocation}</strong></span>
+                <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2 text-xs text-zinc-400">
+                  <span className="flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5 text-[#A78BFA] shrink-0" />
+                    Location: <strong className="text-white">{businessLocation}</strong>
+                  </span>
+                  {hasRealReviews ? (
+                    <span className="text-amber-400 font-bold flex items-center gap-1">
+                      <Star className="h-3.5 w-3.5 fill-amber-400" />
+                      {creator.rating.toFixed(1)} ({creator.reviewsCount})
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-zinc-500">No verified reviews yet</span>
+                  )}
                 </div>
               </div>
+
+              {/* Services List */}
+              {creatorServices.length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="font-display text-sm font-bold text-white">
+                    Services Offered ({creatorServices.length})
+                  </h3>
+                  <div className="space-y-2">
+                    {creatorServices.map((srv) => (
+                      <div
+                        key={srv.id}
+                        className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-3.5 flex items-start justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white">{srv.title}</p>
+                          {srv.description && (
+                            <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                              {srv.description}
+                            </p>
+                          )}
+                        </div>
+                        <span className="text-xs font-mono font-bold text-[#C4B5FD] shrink-0">
+                          {srv.priceLabel}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Business Photos Gallery (Up to 10) */}
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="font-display text-sm font-bold text-white">
-                    BUSINESS Photos ({businessPhotos.length}/10)
+                    Portfolio Photos ({businessPhotos.length}/10)
                   </h3>
                   {businessPhotos.length > 0 && (
                     <span className="text-[11px] text-zinc-400">Tap any photo to view full size</span>
@@ -196,7 +382,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
 
                 {businessPhotos.length === 0 ? (
                   <div className="rounded-2xl border border-zinc-900 bg-zinc-900/30 p-6 text-center text-xs text-zinc-500">
-                    No BUSINESS photos uploaded yet.
+                    No BUSINESS portfolio photos uploaded yet.
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -205,7 +391,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                         key={`${idx}-${photoUrl.slice(0, 24)}`}
                         type="button"
                         onClick={() => setLightboxIndex(idx)}
-                        className="relative aspect-square rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-[#7C3AED] transition-colors group"
+                        className="relative aspect-square rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-[#8000FF] transition-colors group"
                       >
                         <img
                           src={photoUrl}
@@ -219,26 +405,36 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                 )}
               </div>
 
-              {/* Free BUSINESS Chat CTA */}
+              {/* Action Bar: Send Enquiry + Message for BUSINESS */}
               {!isMe && (
                 <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <p className="text-sm font-bold text-white">Price: Ask in Chat</p>
-                      <p className="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
-                        <Lock className="h-3 w-3 text-[#A78BFA]" />
-                        BUSINESS &amp; messaging are 100% free forever
-                      </p>
-                    </div>
+                  <div>
+                    <p className="text-sm font-bold text-white">Work With {creator.name}</p>
+                    <p className="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
+                      <Lock className="h-3 w-3 text-[#A78BFA]" />
+                      BUSINESS enquiries &amp; direct messaging are 100% free
+                    </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onHireMe(creator.id)}
-                    className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors shadow-lg shadow-[#7C3AED]/25"
-                  >
-                    <MessageCircle className="h-4 w-4" />
-                    Message for BUSINESS (Free)
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {onSendEnquiry && (
+                      <button
+                        type="button"
+                        onClick={() => onSendEnquiry(creator.id)}
+                        className="min-h-[46px] rounded-xl bg-[#FF8A00] hover:bg-orange-500 text-black font-extrabold text-sm flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Briefcase className="h-4 w-4" />
+                        Send Enquiry
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onHireMe(creator.id)}
+                      className="min-h-[46px] rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors shadow-lg shadow-[#8000FF]/25"
+                    >
+                      <MessageCircle className="h-4 w-4" />
+                      Message for BUSINESS
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -250,7 +446,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                   <img
                     src={creator.avatar}
                     alt={creator.name}
-                    className="h-24 w-24 rounded-full object-cover border-2 border-[#7C3AED]"
+                    className="h-24 w-24 rounded-full object-cover border-2 border-[#8000FF]"
                     referrerPolicy="no-referrer"
                   />
                   {creator.online && (
@@ -260,14 +456,19 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
 
                 <div className="mt-3 flex items-center justify-center gap-1.5">
                   <h2 className="font-display text-xl font-bold text-white">{creator.name}</h2>
-                  <VerifiedBadge followersCount={creator.followersCount} size="md" />
+                  <span className="text-base">{countryFlag}</span>
+                  <VerifiedBadge
+                    followersCount={creator.followersCount}
+                    isVerified={creator.isVerified}
+                    size="md"
+                  />
                 </div>
                 <p className="text-xs text-zinc-400 mt-0.5">
                   {creator.handle} · {creator.role === 'creator' ? 'Creator' : 'BUSINESS'} · {creator.lastSeen}
                 </p>
 
-                {/* Rating & Stats */}
-                <div className="mt-4 grid grid-cols-3 gap-6 py-3 px-6 rounded-2xl bg-zinc-900/70 border border-zinc-800/80 w-full max-w-sm">
+                {/* Real Stats Only */}
+                <div className="mt-4 grid grid-cols-3 gap-4 py-3 px-4 rounded-2xl bg-zinc-900/70 border border-zinc-800/80 w-full max-w-sm">
                   <div>
                     <p className="font-mono text-base font-bold text-white tabular-nums">
                       {creator.followersCount.toLocaleString()}
@@ -275,13 +476,22 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                     <p className="text-[11px] text-zinc-400">Followers</p>
                   </div>
                   <div>
-                    <p className="font-mono text-base font-bold text-white tabular-nums flex items-center justify-center gap-1">
-                      {creator.rating.toFixed(1)}
-                      <Star className="h-3.5 w-3.5 text-amber-400 fill-amber-400" />
-                    </p>
-                    <p className="text-[11px] text-zinc-400 tabular-nums">
-                      {creator.reviewsCount} Reviews
-                    </p>
+                    {hasRealReviews ? (
+                      <>
+                        <p className="font-mono text-base font-bold text-white tabular-nums flex items-center justify-center gap-1">
+                          {creator.rating.toFixed(1)}
+                          <Star className="h-3.5 w-3.5 text-amber-400 fill-amber-400" />
+                        </p>
+                        <p className="text-[11px] text-zinc-400 tabular-nums">
+                          {verifiedJobs > 0 ? `${verifiedJobs} Verified Jobs` : `${creator.reviewsCount} Reviews`}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="font-mono text-sm font-bold text-zinc-400">—</p>
+                        <p className="text-[10px] text-zinc-500">No verified jobs yet</p>
+                      </>
+                    )}
                   </div>
                   <div>
                     <p className="font-mono text-base font-bold text-white tabular-nums">
@@ -294,23 +504,25 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                 <p className="mt-4 text-sm text-zinc-300 leading-relaxed max-w-md">{creator.bio}</p>
 
                 {/* Skills */}
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-zinc-400">
-                  <span className="font-semibold text-zinc-200">Skills:</span>
-                  {creator.skills.map((skill, idx) => (
-                    <React.Fragment key={skill}>
-                      <span>{skill}</span>
-                      {idx < creator.skills.length - 1 && <span aria-hidden="true">·</span>}
-                    </React.Fragment>
-                  ))}
-                </div>
+                {creator.skills.length > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-zinc-400">
+                    <span className="font-semibold text-zinc-200">Skills:</span>
+                    {creator.skills.map((skill, idx) => (
+                      <React.Fragment key={skill}>
+                        <span>{skill}</span>
+                        {idx < creator.skills.length - 1 && <span aria-hidden="true">·</span>}
+                      </React.Fragment>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              {/* Price: Ask in Chat + Free Action Bar */}
+              {/* Action Bar */}
               {!isMe && (
                 <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <div>
-                      <p className="text-sm font-bold text-white">Price: Ask in Chat</p>
+                      <p className="text-sm font-bold text-white">Connect &amp; Book</p>
                       <p className="text-xs text-zinc-400 flex items-center gap-1 mt-0.5">
                         <Lock className="h-3 w-3 text-[#A78BFA]" />
                         BUSINESS &amp; messaging are 100% free forever
@@ -322,7 +534,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                       className={`min-h-[40px] px-3.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition-colors ${
                         isFollowing
                           ? 'border-zinc-700 bg-zinc-800 text-zinc-200'
-                          : 'border-zinc-700 bg-zinc-950 text-white hover:border-[#7C3AED]'
+                          : 'border-zinc-700 bg-zinc-950 text-white hover:border-[#8000FF]'
                       }`}
                     >
                       {isFollowing ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
@@ -330,19 +542,28 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                     <button
                       type="button"
                       onClick={() => setActiveTab('business')}
-                      className="min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                      className="min-h-[46px] rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors"
                     >
                       <Briefcase className="h-4 w-4" />
                       BUSINESS
                     </button>
+                    {onSendEnquiry && (
+                      <button
+                        type="button"
+                        onClick={() => onSendEnquiry(creator.id)}
+                        className="min-h-[46px] rounded-xl bg-[#FF8A00] hover:bg-orange-500 text-black font-extrabold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        Send Enquiry
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onOpenChat(creator.id)}
-                      className="min-h-[48px] rounded-xl bg-white text-black hover:bg-zinc-200 font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+                      className="min-h-[46px] rounded-xl bg-white text-black hover:bg-zinc-200 font-semibold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors col-span-2 sm:col-span-1"
                     >
                       <MessageCircle className="h-4 w-4" />
                       Chat
@@ -353,58 +574,64 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
             </>
           )}
 
-          {/* BUSINESS Reviews & Ratings */}
+          {/* Verified Job Reviews */}
           <div className="space-y-3">
             <h3 className="font-display text-sm font-bold text-white">
-              BUSINESS Reviews ({creator.reviewsCount})
+              Verified Reviews ({creator.reviewsCount})
             </h3>
 
             {!isMe && (
-              <form
-                onSubmit={handleReviewSubmit}
-                className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-3.5 space-y-2.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-300">
-                    Rate your experience with {creator.name}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {[1, 2, 3, 4, 5].map((num) => (
-                      <button
-                        key={num}
-                        type="button"
-                        onClick={() => setReviewRating(num)}
-                        aria-label={`Rate ${num} stars`}
-                        className="p-0.5"
-                      >
-                        <Star
-                          className={`h-4 w-4 ${
-                            num <= reviewRating
-                              ? 'text-amber-400 fill-amber-400'
-                              : 'text-zinc-600'
-                          }`}
-                        />
-                      </button>
-                    ))}
+              hasCompletedJobWithCreator ? (
+                <form
+                  onSubmit={handleReviewSubmit}
+                  className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-300">
+                      Review your completed job with {creator.name}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {[1, 2, 3, 4, 5].map((num) => (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => setReviewRating(num)}
+                          aria-label={`Rate ${num} stars`}
+                          className="p-0.5"
+                        >
+                          <Star
+                            className={`h-4 w-4 ${
+                              num <= reviewRating
+                                ? 'text-amber-400 fill-amber-400'
+                                : 'text-zinc-600'
+                            }`}
+                          />
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={reviewText}
-                    onChange={(e) => setReviewText(e.target.value)}
-                    placeholder="Write a quick BUSINESS review..."
-                    className="flex-1 min-h-[40px] rounded-xl bg-zinc-950 border border-zinc-800 px-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!reviewText.trim()}
-                    className="min-h-[40px] px-3.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-40 text-xs font-semibold text-white shrink-0"
-                  >
-                    Post
-                  </button>
-                </div>
-              </form>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={reviewText}
+                      onChange={(e) => setReviewText(e.target.value)}
+                      placeholder="Write your verified job review..."
+                      className="flex-1 min-h-[40px] rounded-xl bg-zinc-950 border border-zinc-800 px-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!reviewText.trim()}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] disabled:opacity-40 text-xs font-semibold text-white shrink-0"
+                    >
+                      Post
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <p className="text-[11px] text-zinc-500 rounded-2xl bg-zinc-900/40 border border-zinc-900 p-3">
+                  Verified reviews unlock after completing a real BUSINESS enquiry or booking job with {creator.name}.
+                </p>
+              )
             )}
 
             {creatorReviews.length > 0 && (
@@ -456,22 +683,45 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                       key={vid.id}
                       className="relative aspect-[9/16] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-800/80"
                     >
-                      {vid.isVideoFile ? (
-                        <video
-                          src={vid.mediaUrl}
-                          muted
-                          playsInline
+                      {vid.coverUrl ? (
+                        <img
+                          src={vid.coverUrl}
+                          alt={vid.title}
+                          loading="lazy"
+                          decoding="async"
                           className={`h-full w-full object-cover ${getFilterClassName(vid.filterId)}`}
+                          referrerPolicy="no-referrer"
                         />
+                      ) : vid.isVideoFile ? (
+                        dataSaver ? (
+                          <div className="h-full w-full bg-gradient-to-br from-zinc-900 via-zinc-950 to-[#2E1065]/45 flex items-center justify-center">
+                            <Play className="h-6 w-6 text-white/75" />
+                          </div>
+                        ) : (
+                          <video
+                            src={vid.mediaUrl}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className={`h-full w-full object-cover ${getFilterClassName(vid.filterId)}`}
+                          />
+                        )
                       ) : (
                         <img
                           src={vid.mediaUrl}
                           alt={vid.title}
+                          loading="lazy"
+                          decoding="async"
                           className={`h-full w-full object-cover ${getFilterClassName(vid.filterId)}`}
                           referrerPolicy="no-referrer"
                         />
                       )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+                      {vid.creatorId !== creator.id && (
+                        <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-amber-400 text-[10px] font-extrabold text-zinc-950">
+                          Reposted
+                        </span>
+                      )}
                       <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between text-[11px] font-semibold text-white tabular-nums">
                         <span className="flex items-center gap-1">
                           <Heart className="h-3 w-3" />

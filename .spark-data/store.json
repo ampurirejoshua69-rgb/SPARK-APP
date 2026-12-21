@@ -1,0 +1,1609 @@
+{
+  "state": {
+    "currentUserId": null,
+    "adminEmail": null,
+    "dataSaver": true,
+    "tapToPlayVideos": false,
+    "users": [
+      {
+        "id": "user-1797152712826-c567",
+        "name": "Test Buyer B",
+        "handle": "@testbuyerb",
+        "phone": "+256701304246",
+        "role": "hirer",
+        "country": "Kenya",
+        "avatar": "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
+        "bio": "Looking to discover and do BUSINESS with talented creators on SPARK.",
+        "skills": [
+          "Talent Scouting"
+        ],
+        "rating": 0,
+        "reviewsCount": 0,
+        "verifiedJobsCount": 0,
+        "followersCount": 1,
+        "followingIds": [
+          "creator-zara"
+        ],
+        "savedVideoIds": [],
+        "blockedUserIds": [],
+        "coins": 100,
+        "diamonds": 0,
+        "realEarningsUgx": 0,
+        "totalGiftsReceived": 0,
+        "online": true,
+        "lastSeen": "Online",
+        "isVerified": false,
+        "businessDescription": "",
+        "businessLocation": "Kenya",
+        "businessPhotos": [],
+        "services": []
+      },
+      {
+        "id": "user-1797152712686-82cb",
+        "name": "Test Creator A",
+        "handle": "@testcreatora",
+        "phone": "+256700722354",
+        "role": "creator",
+        "country": "Uganda",
+        "avatar": "/src/assets/images/creator_dance_stage_1796742345627.jpg",
+        "bio": "New creator on SPARK. Available for bookings and collaborations!",
+        "skills": [
+          "Video Content",
+          "Collaborations"
+        ],
+        "rating": 0,
+        "reviewsCount": 0,
+        "verifiedJobsCount": 0,
+        "followersCount": 1,
+        "followingIds": [
+          "creator-zara"
+        ],
+        "savedVideoIds": [],
+        "blockedUserIds": [],
+        "coins": 100,
+        "diamonds": 0,
+        "realEarningsUgx": 0,
+        "totalGiftsReceived": 0,
+        "online": true,
+        "lastSeen": "Online",
+        "isVerified": false,
+        "businessDescription": "",
+        "businessLocation": "Uganda",
+        "businessPhotos": [],
+        "services": []
+      },
+      {
+        "id": "user-demo",
+        "name": "Joshua Demo",
+        "handle": "@joshua.spark",
+        "phone": "+256770100200",
+        "role": "creator",
+        "country": "Uganda",
+        "avatar": "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
+        "bio": "Creative producer, brand strategist & live host on SPARK. Open for collaborations and direct bookings.",
+        "skills": [
+          "Creative Direction",
+          "Brand Promos",
+          "Live Hosting"
+        ],
+        "rating": 4.9,
+        "reviewsCount": 27,
+        "followersCount": 1420,
+        "followingIds": [
+          "creator-zara",
+          "creator-kato"
+        ],
+        "savedVideoIds": [
+          "vid-1",
+          "vid-2"
+        ],
+        "coins": 1500,
+        "diamonds": 750,
+        "totalGiftsReceived": 4,
+        "online": true,
+        "lastSeen": "Online",
+        "isVerified": true,
+        "businessDescription": "SPARK Creative Studio & Brand Production.\n\nWe handle commercial video shoots, product launch direction, live event hosting, and creator talent management across East Africa. Message us anytime for custom packages, studio dates, and rates.",
+        "businessLocation": "Acacia Avenue, Kololo · Kampala, Uganda",
+        "businessPhotos": [
+          "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
+          "/src/assets/images/creator_music_studio_1796742346053.jpg"
+        ],
+        "blockedUserIds": [],
+        "services": [],
+        "verifiedJobsCount": 0,
+        "realEarningsUgx": 0
+      },
+      {
+        "id": "creator-zara",
+        "name": "Zara K.",
+        "handle": "@zara.moves",
+        "phone": "+256771234567",
+        "role": "creator",
+        "country": "Uganda",
+        "avatar": "/src/assets/images/creator_dance_stage_1796742345627.jpg",
+        "bio": "Lead Afrobeats choreographer & stage dancer in Kampala. Available for music videos, weddings & brand campaigns.",
+        "skills": [
+          "Afrobeats Choreography",
+          "Music Video Dance",
+          "Event Performance"
+        ],
+        "rating": 4.9,
+        "reviewsCount": 64,
+        "followersCount": 18400,
+        "followingIds": [],
+        "savedVideoIds": [],
+        "coins": 600,
+        "diamonds": 4250,
+        "totalGiftsReceived": 28,
+        "online": true,
+        "lastSeen": "Online",
+        "isVerified": true,
+        "businessDescription": "Zara Dance Crew & Choreography Agency.\n\nProfessional Afrobeats dancers for music videos, TV commercials, weddings, corporate events, and live stage tours. Rehearsal studio available with full lighting and wardrobe coordination.",
+        "businessLocation": "Bukoto Street · Kampala, Uganda",
+        "businessPhotos": [
+          "/src/assets/images/creator_dance_stage_1796742345627.jpg",
+          "/src/assets/images/creator_fashion_kampala_1796742346048.jpg"
+        ],
+        "blockedUserIds": [],
+        "services": [],
+        "verifiedJobsCount": 0,
+        "realEarningsUgx": 0
+      },
+      {
+        "id": "creator-kato",
+        "name": "Kato Beats",
+        "handle": "@katobeats",
+        "phone": "+256702345678",
+        "role": "creator",
+        "country": "Uganda",
+        "avatar": "/src/assets/images/creator_music_studio_1796742346053.jpg",
+        "bio": "Afropop producer, vocalist & sound designer. Hit me up for custom jingles, studio sessions, and live vocals.",
+        "skills": [
+          "Music Production",
+          "Vocal Recording",
+          "Commercial Jingles"
+        ],
+        "rating": 4.8,
+        "reviewsCount": 41,
+        "followersCount": 12900,
+        "followingIds": [],
+        "savedVideoIds": [],
+        "coins": 320,
+        "diamonds": 3100,
+        "totalGiftsReceived": 19,
+        "online": true,
+        "lastSeen": "Online",
+        "isVerified": true,
+        "businessDescription": "Kato Beats Recording & Audio House.\n\nFull mixing, mastering, custom brand jingles, Afropop instrumentals, podcast audio engineering, and live vocal tracking. Fast 48-hour turnaround for commercial campaigns.",
+        "businessLocation": "Ntinda Complex · Kampala, Uganda",
+        "businessPhotos": [
+          "/src/assets/images/creator_music_studio_1796742346053.jpg"
+        ],
+        "blockedUserIds": [],
+        "services": [],
+        "verifiedJobsCount": 0,
+        "realEarningsUgx": 0
+      },
+      {
+        "id": "creator-nadia",
+        "name": "Nadia Couture",
+        "handle": "@nadiacouture",
+        "phone": "+256783456789",
+        "role": "creator",
+        "country": "Uganda",
+        "avatar": "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
+        "bio": "Fashion entrepreneur & wardrobe stylist crafting modern East African streetwear for shoots and launches.",
+        "skills": [
+          "Wardrobe Styling",
+          "Brand Apparel",
+          "Lookbook Direction"
+        ],
+        "rating": 5,
+        "reviewsCount": 53,
+        "followersCount": 22600,
+        "followingIds": [],
+        "savedVideoIds": [],
+        "coins": 900,
+        "diamonds": 2400,
+        "totalGiftsReceived": 15,
+        "online": false,
+        "lastSeen": "Last seen 12m ago",
+        "isVerified": true,
+        "businessDescription": "Nadia Couture Atelier & Styling.\n\nCustom tailored East African streetwear, bridal reception outfits, brand uniforms, and full lookbook wardrobe styling. Walk-ins and custom fittings by appointment.",
+        "businessLocation": "Kampala Boulevard · Kampala, Uganda",
+        "businessPhotos": [
+          "/src/assets/images/creator_fashion_kampala_1796742346048.jpg"
+        ],
+        "blockedUserIds": [],
+        "services": [],
+        "verifiedJobsCount": 0,
+        "realEarningsUgx": 0
+      },
+      {
+        "id": "creator-milo",
+        "name": "Milo Laughs",
+        "handle": "@milolaughs",
+        "phone": "+256754567890",
+        "role": "creator",
+        "country": "Kenya",
+        "avatar": "/src/assets/images/creator_comedy_podcast_1796742346357.jpg",
+        "bio": "Stand-up comic, corporate MC & viral skit creator. Book me for your product launch or comedy night.",
+        "skills": [
+          "Event MC",
+          "Comedy Skits",
+          "Product Launch Hosting"
+        ],
+        "rating": 4.9,
+        "reviewsCount": 38,
+        "followersCount": 31200,
+        "followingIds": [],
+        "savedVideoIds": [],
+        "coins": 450,
+        "diamonds": 1850,
+        "totalGiftsReceived": 21,
+        "online": true,
+        "lastSeen": "Online",
+        "isVerified": true,
+        "businessDescription": "Milo Laughs Entertainment & MC Services.\n\nCorporate event hosting, brand comedy skits, product launch activations, and live stand-up bookings across Kenya, Uganda, and Rwanda.",
+        "businessLocation": "Westlands · Nairobi, Kenya",
+        "businessPhotos": [
+          "/src/assets/images/creator_comedy_podcast_1796742346357.jpg"
+        ],
+        "blockedUserIds": [],
+        "services": [],
+        "verifiedJobsCount": 0,
+        "realEarningsUgx": 0
+      },
+      {
+        "id": "creator-amina",
+        "name": "Amina Glam",
+        "handle": "@aminaglam",
+        "phone": "+256775678901",
+        "role": "creator",
+        "country": "Tanzania",
+        "avatar": "/src/assets/images/creator_beauty_glam_1796742346912.jpg",
+        "bio": "Editorial & bridal makeup artist. Clean glow, editorial campaigns, and on-set glam for video shoots.",
+        "skills": [
+          "Bridal Makeup",
+          "Editorial Glam",
+          "On-Set Beauty"
+        ],
+        "rating": 4.9,
+        "reviewsCount": 72,
+        "followersCount": 27800,
+        "followingIds": [],
+        "savedVideoIds": [],
+        "coins": 200,
+        "diamonds": 2950,
+        "totalGiftsReceived": 32,
+        "online": false,
+        "lastSeen": "Last seen today at 14:20",
+        "isVerified": true,
+        "businessDescription": "Amina Glam Beauty Studio.\n\nBridal glam packages, editorial photoshoot makeup, skincare prep, and on-set beauty direction for film and music video productions.",
+        "businessLocation": "Masaki · Dar es Salaam, Tanzania",
+        "businessPhotos": [
+          "/src/assets/images/creator_beauty_glam_1796742346912.jpg"
+        ],
+        "blockedUserIds": [],
+        "services": [],
+        "verifiedJobsCount": 0,
+        "realEarningsUgx": 0
+      }
+    ],
+    "videos": [
+      {
+        "id": "vid-1",
+        "creatorId": "creator-zara",
+        "title": "Purple Energy Afrobeats Routine",
+        "caption": "New 8-count Kampala studio routine ready for your next music video or brand campaign.",
+        "hashtags": [
+          "#AfrobeatsUG",
+          "#DanceChallenge",
+          "#KampalaCreators"
+        ],
+        "category": "Dance",
+        "mediaUrl": "/src/assets/images/creator_dance_stage_1796742345627.jpg",
+        "likesCount": 4820,
+        "likedByMe": false,
+        "sharesCount": 312,
+        "soundName": "Midnight Violet Riddim · Kato Beats",
+        "soundId": "snd-midnight-violet",
+        "createdAt": "2h ago",
+        "comments": [
+          {
+            "id": "c-1",
+            "userId": "creator-kato",
+            "userName": "Kato Beats",
+            "userHandle": "@katobeats",
+            "userAvatar": "/src/assets/images/creator_music_studio_1796742346053.jpg",
+            "text": "The footwork on that beat drop is unreal.",
+            "createdAt": "1h ago"
+          },
+          {
+            "id": "c-2",
+            "userId": "creator-amina",
+            "userName": "Amina Glam",
+            "userHandle": "@aminaglam",
+            "userAvatar": "/src/assets/images/creator_beauty_glam_1796742346912.jpg",
+            "text": "Need your crew for our beauty launch next month!",
+            "createdAt": "42m ago"
+          }
+        ],
+        "viewsCount": 19283,
+        "watchTimeSec": 58325,
+        "completionsCount": 4820,
+        "likedByUserIds": [],
+        "isVideoFile": false
+      },
+      {
+        "id": "vid-2",
+        "creatorId": "creator-kato",
+        "title": "Late Night Vocal Session",
+        "caption": "Tracking harmonies for a new fintech commercial jingle. Swipe or tap BUSINESS if your brand needs a signature sound.",
+        "hashtags": [
+          "#StudioSession",
+          "#AfrobeatsUG",
+          "#BUSINESS"
+        ],
+        "category": "Music",
+        "mediaUrl": "/src/assets/images/creator_music_studio_1796742346053.jpg",
+        "likesCount": 3290,
+        "likedByMe": true,
+        "sharesCount": 194,
+        "soundName": "Kampala Bounce · Zara & Kato",
+        "soundId": "snd-kampala-bounce",
+        "createdAt": "4h ago",
+        "comments": [
+          {
+            "id": "c-3",
+            "userId": "creator-zara",
+            "userHandle": "@zara.moves",
+            "userName": "Zara K.",
+            "userAvatar": "/src/assets/images/creator_dance_stage_1796742345627.jpg",
+            "text": "Send me the stems, choreo loading!",
+            "createdAt": "3h ago"
+          }
+        ],
+        "viewsCount": 13162,
+        "watchTimeSec": 39490,
+        "completionsCount": 3290,
+        "likedByUserIds": [
+          "user-demo"
+        ],
+        "isVideoFile": false
+      },
+      {
+        "id": "vid-3",
+        "creatorId": "creator-nadia",
+        "title": "Violet Tailored Streetwear Drop",
+        "caption": "Behind the scenes building custom capsule uniforms and lookbook styling for creative teams.",
+        "hashtags": [
+          "#KampalaCreators",
+          "#BUSINESS",
+          "#SparkLive"
+        ],
+        "category": "Business",
+        "mediaUrl": "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
+        "likesCount": 2740,
+        "likedByMe": false,
+        "sharesCount": 168,
+        "soundName": "Clean Cut Acoustic · Nadia Studio",
+        "soundId": "snd-sunset-acoustic",
+        "createdAt": "6h ago",
+        "comments": [
+          {
+            "id": "c-4",
+            "userId": "creator-milo",
+            "userName": "Milo Laughs",
+            "userHandle": "@milolaughs",
+            "userAvatar": "/src/assets/images/creator_comedy_podcast_1796742346357.jpg",
+            "text": "That purple sleeve trim is clean.",
+            "createdAt": "5h ago"
+          }
+        ],
+        "viewsCount": 10960,
+        "watchTimeSec": 32880,
+        "completionsCount": 2740,
+        "likedByUserIds": [],
+        "isVideoFile": false
+      },
+      {
+        "id": "vid-4",
+        "creatorId": "creator-milo",
+        "title": "When the Client Says \"Make It Viral\"",
+        "caption": "Every creative director knows this exact phone call. Booking weekend corporate gigs & comedy nights now.",
+        "hashtags": [
+          "#ComedyNight",
+          "#KampalaCreators",
+          "#BUSINESS"
+        ],
+        "category": "Comedy",
+        "mediaUrl": "/src/assets/images/creator_comedy_podcast_1796742346357.jpg",
+        "likesCount": 6150,
+        "likedByMe": false,
+        "sharesCount": 540,
+        "soundName": "Milo Live Podcast Mic",
+        "createdAt": "9h ago",
+        "comments": [],
+        "viewsCount": 24601,
+        "watchTimeSec": 73935,
+        "completionsCount": 6150,
+        "likedByUserIds": [],
+        "viewedByUserIds": [
+          "user-demo"
+        ],
+        "isVideoFile": false
+      },
+      {
+        "id": "vid-5",
+        "creatorId": "creator-amina",
+        "title": "5-Minute Glass Skin Ring Light Prep",
+        "caption": "Soft lavender shimmer & camera-ready finish for shoots. Ask availability directly in chat.",
+        "hashtags": [
+          "#BridalGlam",
+          "#KampalaCreators",
+          "#SparkLive"
+        ],
+        "category": "Beauty",
+        "mediaUrl": "/src/assets/images/creator_beauty_glam_1796742346912.jpg",
+        "likesCount": 5410,
+        "likedByMe": false,
+        "sharesCount": 410,
+        "soundName": "Velvet Morning Lo-Fi · Studio Keys",
+        "soundId": "snd-velvet-keys",
+        "createdAt": "12h ago",
+        "comments": [],
+        "viewsCount": 21640,
+        "watchTimeSec": 64920,
+        "completionsCount": 5410,
+        "likedByUserIds": [],
+        "isVideoFile": false
+      },
+      {
+        "id": "vid-1797066738809",
+        "creatorId": "user-demo",
+        "title": "FUTURE INTELLIGENCE",
+        "caption": "FUTURE INTELLIGENCE",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244418/spark/videos/ztwomdhcw9q0yctbt6og.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244418/spark/videos/ztwomdhcw9q0yctbt6og.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244418/spark/videos/ztwomdhcw9q0yctbt6og.mp4"
+      },
+      {
+        "id": "vid-1797005206401",
+        "creatorId": "user-demo",
+        "title": "This guy for sure 😊😊",
+        "caption": "This guy for sure 😊😊",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244421/spark/videos/g3pkmzrrls1wiozovavl.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244421/spark/videos/g3pkmzrrls1wiozovavl.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244421/spark/videos/g3pkmzrrls1wiozovavl.mp4"
+      },
+      {
+        "id": "vid-1797005097951",
+        "creatorId": "user-demo",
+        "title": "Christmas 🎄",
+        "caption": "Christmas 🎄",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244423/spark/videos/cpo8k3d46j6egbbvy5nm.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244423/spark/videos/cpo8k3d46j6egbbvy5nm.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244423/spark/videos/cpo8k3d46j6egbbvy5nm.mp4"
+      },
+      {
+        "id": "vid-1797002950672",
+        "creatorId": "user-1797002855500-f447",
+        "title": "WAS THAT TRUE",
+        "caption": "WAS THAT TRUE",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244426/spark/videos/lt6anlxmsd8x6dkchah5.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244426/spark/videos/lt6anlxmsd8x6dkchah5.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244426/spark/videos/lt6anlxmsd8x6dkchah5.mp4"
+      },
+      {
+        "id": "vid-1797001620034",
+        "creatorId": "user-demo",
+        "title": "Is it true",
+        "caption": "Is it true",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244429/spark/videos/xyzn1rvrdbyfmrq56jyp.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244429/spark/videos/xyzn1rvrdbyfmrq56jyp.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244429/spark/videos/xyzn1rvrdbyfmrq56jyp.mp4"
+      },
+      {
+        "id": "vid-1797000651659",
+        "creatorId": "user-demo",
+        "title": "Talented",
+        "caption": "Talented",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_720,q_auto:good,vc_h264,w_1280/v1797244431/spark/videos/h3ompgo0tstzs3c5zior.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/c_limit,h_720,q_auto:good,vc_h264,w_1280/v1797244431/spark/videos/h3ompgo0tstzs3c5zior.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244431/spark/videos/h3ompgo0tstzs3c5zior.mp4"
+      },
+      {
+        "id": "vid-1796998380999",
+        "creatorId": "user-demo",
+        "title": "Future if Ai",
+        "caption": "Future if Ai",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_720,q_auto:good,vc_h264,w_1280/v1797244434/spark/videos/vpis4mk3udribtbmszly.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/c_limit,h_720,q_auto:good,vc_h264,w_1280/v1797244434/spark/videos/vpis4mk3udribtbmszly.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244434/spark/videos/vpis4mk3udribtbmszly.mp4"
+      },
+      {
+        "id": "vid-1796996563953",
+        "creatorId": "user-demo",
+        "title": "SPARK",
+        "caption": "SPARK",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/image/upload/v1797244436/spark/images/pswfbmkums6wqdwwao9k.jpg",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/image/upload/v1797244577/spark/images/hge4lj4tcqjbdxxdpjou.jpg",
+        "isVideoFile": false,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music"
+      },
+      {
+        "id": "vid-1796985168844",
+        "creatorId": "user-demo",
+        "title": "Improvising",
+        "caption": "Improvising",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244438/spark/videos/rbvv7lc20dr4e5t556q8.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244438/spark/videos/rbvv7lc20dr4e5t556q8.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244438/spark/videos/rbvv7lc20dr4e5t556q8.mp4"
+      },
+      {
+        "id": "vid-1797072636235",
+        "creatorId": "user-1797072597229-f35b",
+        "title": "High school",
+        "caption": "High school",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244441/spark/videos/bocct7gldiaqkmkcrn3n.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244441/spark/videos/bocct7gldiaqkmkcrn3n.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244441/spark/videos/bocct7gldiaqkmkcrn3n.mp4"
+      },
+      {
+        "id": "vid-1797071983069",
+        "creatorId": "user-1797071943543-592f",
+        "title": "Future ai",
+        "caption": "Future ai",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244444/spark/videos/sjncmozlvcwislb1j6hg.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244444/spark/videos/sjncmozlvcwislb1j6hg.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244444/spark/videos/sjncmozlvcwislb1j6hg.mp4"
+      },
+      {
+        "id": "vid-1797071403254",
+        "creatorId": "user-1797071298713-50dd",
+        "title": "Future ai",
+        "caption": "Future ai",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244446/spark/videos/siegntzcero3tmzix7gg.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244446/spark/videos/siegntzcero3tmzix7gg.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244446/spark/videos/siegntzcero3tmzix7gg.mp4"
+      },
+      {
+        "id": "vid-1797070414070",
+        "creatorId": "user-1797070238551-5836",
+        "title": "Future of ai",
+        "caption": "Future of ai",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244449/spark/videos/tce7hjakya238dxehkvx.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244449/spark/videos/tce7hjakya238dxehkvx.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244449/spark/videos/tce7hjakya238dxehkvx.mp4"
+      },
+      {
+        "id": "vid-1797096314354",
+        "creatorId": "user-demo",
+        "title": "Different people",
+        "caption": "Different people",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda",
+          "#Trending"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244451/spark/videos/awyonyfxhkfnwgbkk7dw.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244451/spark/videos/awyonyfxhkfnwgbkk7dw.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "No music",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244451/spark/videos/awyonyfxhkfnwgbkk7dw.mp4"
+      },
+      {
+        "id": "vid-1797153506717",
+        "creatorId": "user-demo",
+        "title": "Chameleon",
+        "caption": "Chameleon",
+        "hashtags": [
+          "#spark",
+          "#kampala",
+          "#uganda"
+        ],
+        "category": "Dance",
+        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244453/spark/videos/r7tzbhqhbqqfkfqrp5fq.mp4",
+        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244453/spark/videos/r7tzbhqhbqqfkfqrp5fq.jpg",
+        "isVideoFile": true,
+        "likesCount": 0,
+        "viewsCount": 0,
+        "likedByMe": false,
+        "sharesCount": 0,
+        "comments": [],
+        "createdAt": "Recently",
+        "soundName": "Original sound",
+        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244453/spark/videos/r7tzbhqhbqqfkfqrp5fq.mp4"
+      }
+    ],
+    "stories": [],
+    "chats": [
+      {
+        "id": "chat-zara",
+        "participantId": "creator-zara",
+        "lastMessage": "Yes! I am free this Friday for the video shoot.",
+        "lastMessageTime": "10:42",
+        "unreadCount": 1,
+        "messages": [
+          {
+            "id": "m-1",
+            "senderId": "user-demo",
+            "text": "Hi, I want to do BUSINESS with you. Are you available?",
+            "timestamp": "10:38",
+            "isHireStarter": true,
+            "status": "read"
+          },
+          {
+            "id": "m-2",
+            "senderId": "creator-zara",
+            "text": "Hi Joshua! Yes! I am free this Friday for the video shoot. Let me know the location and track.",
+            "timestamp": "10:42",
+            "status": "read"
+          }
+        ],
+        "participantIds": [
+          "user-demo",
+          "creator-zara"
+        ]
+      },
+      {
+        "id": "chat-kato",
+        "participantId": "creator-kato",
+        "lastMessage": "I can send a 30s beat preview in 20 minutes.",
+        "lastMessageTime": "Yesterday",
+        "unreadCount": 0,
+        "messages": [
+          {
+            "id": "m-3",
+            "senderId": "user-demo",
+            "text": "Hey Kato, loved the booth session! Can we collaborate on a 30s brand intro?",
+            "timestamp": "Yesterday",
+            "status": "read"
+          },
+          {
+            "id": "m-4",
+            "senderId": "creator-kato",
+            "text": "I can send a 30s beat preview in 20 minutes.",
+            "timestamp": "Yesterday",
+            "status": "read"
+          }
+        ],
+        "participantIds": [
+          "user-demo",
+          "creator-kato"
+        ]
+      }
+    ],
+    "liveStreams": [
+      {
+        "id": "live-1797152727762",
+        "creatorId": "user-1797152727603-5443",
+        "title": "Live Music Test",
+        "category": "Music",
+        "coverImage": "/src/assets/images/creator_dance_stage_1796742345627.jpg",
+        "isLive": false,
+        "viewersCount": 1,
+        "peakViewers": 1,
+        "heartsCount": 0,
+        "diamondsEarned": 50,
+        "sparkEarned": 50,
+        "giftsCount": 1,
+        "startedAt": 1797152727762,
+        "comments": [
+          {
+            "id": "lc-gift-1797152727771",
+            "userName": "Test Buyer B",
+            "text": "Sent Diamond 💎 via M-Pesa",
+            "isGift": true
+          }
+        ],
+        "pinnedComment": null,
+        "guests": []
+      },
+      {
+        "id": "live-kato",
+        "creatorId": "creator-kato",
+        "title": "Making Beats Live · Song Requests",
+        "category": "Music",
+        "coverImage": "/src/assets/images/creator_music_studio_1796742346053.jpg",
+        "isLive": true,
+        "viewersCount": 342,
+        "peakViewers": 410,
+        "heartsCount": 1840,
+        "diamondsEarned": 1250,
+        "sparkEarned": 1250,
+        "giftsCount": 14,
+        "startedAt": 1797064146351,
+        "comments": [
+          {
+            "id": "lc-1",
+            "userName": "Zara K.",
+            "text": "Drop the bassline!"
+          },
+          {
+            "id": "lc-2",
+            "userName": "Milo Laughs",
+            "text": "This hook is fire 🔥"
+          },
+          {
+            "id": "lc-3",
+            "userName": "Sarah N.",
+            "text": "Sent a Car! 🚗",
+            "isGift": true
+          }
+        ]
+      },
+      {
+        "id": "live-zara",
+        "creatorId": "creator-zara",
+        "title": "Afrobeats Dance Rehearsal Q&A",
+        "category": "Chat",
+        "coverImage": "/src/assets/images/creator_dance_stage_1796742345627.jpg",
+        "isLive": true,
+        "viewersCount": 218,
+        "peakViewers": 265,
+        "heartsCount": 980,
+        "diamondsEarned": 800,
+        "sparkEarned": 800,
+        "giftsCount": 9,
+        "startedAt": 1797064686351,
+        "comments": [
+          {
+            "id": "lc-4",
+            "userName": "Amina Glam",
+            "text": "Teach the chorus step next!"
+          },
+          {
+            "id": "lc-5",
+            "userName": "David O.",
+            "text": "Kampala energy! 💜"
+          }
+        ]
+      }
+    ],
+    "giftTransactions": [
+      {
+        "id": "gt-1797152727771",
+        "liveId": "live-1797152727762",
+        "liveTitle": "Live Music Test",
+        "senderId": "user-1797152727667-69bb",
+        "senderName": "Test Buyer B",
+        "creatorId": "user-1797152727603-5443",
+        "creatorName": "Test Creator A",
+        "giftId": "diamond",
+        "giftName": "Diamond",
+        "giftEmoji": "💎",
+        "totalCoins": 100,
+        "creatorDiamonds": 50,
+        "sparkCoins": 50,
+        "ugxTotal": 1000,
+        "ugxCreator": 485,
+        "ugxSpark": 485,
+        "createdAt": "Just now"
+      },
+      {
+        "id": "gt-1",
+        "liveId": "live-kato",
+        "liveTitle": "Making Beats Live · Song Requests",
+        "senderId": "user-demo",
+        "senderName": "Joshua Demo",
+        "creatorId": "creator-kato",
+        "creatorName": "Kato Beats",
+        "giftId": "lion",
+        "giftName": "Lion",
+        "giftEmoji": "🦁",
+        "totalCoins": 1000,
+        "creatorDiamonds": 500,
+        "sparkCoins": 500,
+        "ugxTotal": 10000,
+        "ugxCreator": 5000,
+        "ugxSpark": 5000,
+        "createdAt": "18m ago"
+      },
+      {
+        "id": "gt-2",
+        "liveId": "live-zara",
+        "liveTitle": "Afrobeats Dance Rehearsal Q&A",
+        "senderId": "creator-milo",
+        "senderName": "Milo Laughs",
+        "creatorId": "creator-zara",
+        "creatorName": "Zara K.",
+        "giftId": "car",
+        "giftName": "Car",
+        "giftEmoji": "🚗",
+        "totalCoins": 500,
+        "creatorDiamonds": 250,
+        "sparkCoins": 250,
+        "ugxTotal": 5000,
+        "ugxCreator": 2500,
+        "ugxSpark": 2500,
+        "createdAt": "9m ago"
+      }
+    ],
+    "coinPurchases": [
+      {
+        "id": "cp-1",
+        "userId": "user-demo",
+        "coins": 500,
+        "ugx": 5000,
+        "method": "MTN MoMo",
+        "accountRef": "+256770100200",
+        "createdAt": "2h ago"
+      },
+      {
+        "id": "cp-2",
+        "userId": "creator-milo",
+        "coins": 1000,
+        "ugx": 10000,
+        "method": "M-Pesa",
+        "accountRef": "+254712345678",
+        "createdAt": "45m ago"
+      }
+    ],
+    "cashOuts": [
+      {
+        "id": "co-seed-1",
+        "userId": "creator-zara",
+        "ugx": 15000,
+        "amountLocal": 15000,
+        "currency": "UGX",
+        "method": "MTN MoMo",
+        "accountNumber": "+256771234567",
+        "status": "Pending",
+        "date": "Today · 10:25"
+      },
+      {
+        "id": "co-seed-2",
+        "userId": "creator-kato",
+        "ugx": 10000,
+        "amountLocal": 10000,
+        "currency": "UGX",
+        "method": "Airtel Money",
+        "accountNumber": "+256702345678",
+        "status": "Pending",
+        "date": "Today · 09:40"
+      }
+    ],
+    "notifications": [
+      {
+        "id": "notif-boost-1797152727837",
+        "type": "payment",
+        "title": "Boost Active!",
+        "body": "1 Day Boost (video) paid via MTN MoMo (5,000 UGX). Ref: FLW-1797152727835-69957E",
+        "time": "Just now",
+        "read": false,
+        "recipientUserId": "user-1797152727603-5443",
+        "targetUserId": "user-1797152727603-5443"
+      },
+      {
+        "id": "notif-gift-1797152727771",
+        "type": "gift",
+        "title": "Real Money Live Gift Received!",
+        "body": "Test Buyer B sent 💎 Diamond (+485 UGX real balance) in \"Live Music Test\".",
+        "time": "Just now",
+        "read": false,
+        "recipientUserId": "user-1797152727603-5443",
+        "targetUserId": "user-1797152727667-69bb",
+        "targetLiveId": "live-1797152727762"
+      },
+      {
+        "id": "notif-live-1797152727762",
+        "type": "live",
+        "title": "Live Started",
+        "body": "Test Creator A started a live stream: \"Live Music Test\"",
+        "time": "Just now",
+        "read": false,
+        "targetLiveId": "live-1797152727762"
+      },
+      {
+        "id": "notif-enqr-1797152727750",
+        "type": "enquiry",
+        "title": "Enquiry Reply",
+        "body": "Test Creator A: \"I am available! Let us lock it in.\"",
+        "time": "Just now",
+        "read": false,
+        "recipientUserId": "user-1797152727667-69bb",
+        "targetUserId": "user-1797152727603-5443",
+        "targetEnquiryId": "enq-1797152727745-adea"
+      },
+      {
+        "id": "notif-enq-1797152727746",
+        "type": "enquiry",
+        "title": "New Business Enquiry",
+        "body": "Test Buyer B sent an enquiry: \"Music video shoot\" (Next week)",
+        "time": "Just now",
+        "read": false,
+        "recipientUserId": "user-1797152727603-5443",
+        "targetUserId": "user-1797152727667-69bb",
+        "targetEnquiryId": "enq-1797152727745-adea"
+      },
+      {
+        "id": "n-1",
+        "type": "like",
+        "title": "New Like",
+        "body": "Zara K. liked your latest showcase reel.",
+        "time": "4m ago",
+        "read": false,
+        "targetUserId": "creator-zara"
+      },
+      {
+        "id": "n-2",
+        "type": "follower",
+        "title": "New Follower",
+        "body": "Nadia Couture started following you.",
+        "time": "15m ago",
+        "read": false,
+        "targetUserId": "creator-nadia"
+      },
+      {
+        "id": "n-3",
+        "type": "message",
+        "title": "New Message",
+        "body": "Zara K.: \"Yes! I am free this Friday for the video shoot.\"",
+        "time": "28m ago",
+        "read": false,
+        "targetUserId": "creator-zara"
+      },
+      {
+        "id": "n-4",
+        "type": "gift",
+        "title": "New Gift",
+        "body": "You received a Car (500 Coins) — +250 Diamonds earned!",
+        "time": "1h ago",
+        "read": true
+      },
+      {
+        "id": "n-5",
+        "type": "live",
+        "title": "Live Started",
+        "body": "Kato Beats is LIVE now: \"Making Beats Live · Song Requests\"",
+        "time": "18m ago",
+        "read": false,
+        "targetLiveId": "live-kato"
+      },
+      {
+        "id": "n-6",
+        "type": "payment",
+        "title": "Payment Received",
+        "body": "MTN MoMo top-up complete: +500 Coins added to your wallet.",
+        "time": "2h ago",
+        "read": true
+      }
+    ],
+    "reviews": [
+      {
+        "id": "rev-1797152727759",
+        "creatorId": "user-1797152727603-5443",
+        "reviewerId": "user-1797152727667-69bb",
+        "reviewerName": "Test Buyer B",
+        "reviewerAvatar": "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
+        "rating": 5,
+        "comment": "Great studio job!",
+        "createdAt": "Just now"
+      },
+      {
+        "id": "rev-1",
+        "creatorId": "creator-zara",
+        "reviewerId": "user-demo",
+        "reviewerName": "Joshua Demo",
+        "reviewerAvatar": "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
+        "rating": 5,
+        "comment": "Super punctual and brought amazing energy to our Kampala launch video!",
+        "createdAt": "2d ago"
+      },
+      {
+        "id": "rev-2",
+        "creatorId": "creator-kato",
+        "reviewerId": "creator-nadia",
+        "reviewerName": "Nadia Couture",
+        "reviewerAvatar": "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
+        "rating": 5,
+        "comment": "Delivered a crisp 30-second commercial jingle ahead of schedule.",
+        "createdAt": "4d ago"
+      }
+    ],
+    "reports": [
+      {
+        "id": "rep-seed-1",
+        "targetType": "video",
+        "targetId": "vid-4",
+        "targetTitle": "When the Client Says \"Make It Viral\"",
+        "targetUserId": "creator-milo",
+        "targetUserName": "Milo Laughs",
+        "reporterId": "creator-nadia",
+        "reporterName": "Nadia Couture",
+        "reason": "Reposted clip needs copyright review",
+        "createdAt": "25m ago"
+      },
+      {
+        "id": "rep-seed-2",
+        "targetType": "user",
+        "targetId": "creator-amina",
+        "targetTitle": "Amina Glam (@aminaglam)",
+        "targetUserId": "creator-amina",
+        "targetUserName": "Amina Glam",
+        "reporterId": "creator-kato",
+        "reporterName": "Kato Beats",
+        "reason": "Suspected duplicate promotional booking message",
+        "createdAt": "1h ago"
+      }
+    ],
+    "enquiries": [
+      {
+        "id": "enq-1797152727745-adea",
+        "creatorId": "user-1797152727603-5443",
+        "senderId": "user-1797152727667-69bb",
+        "senderName": "Test Buyer B",
+        "senderHandle": "@testbuyerb71",
+        "senderAvatar": "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
+        "whatWanted": "Music video shoot",
+        "whenNeeded": "Next week",
+        "requirements": "4K vertical",
+        "attachments": [],
+        "status": "completed",
+        "replies": [
+          {
+            "id": "enqr-1797152727750",
+            "senderId": "user-1797152727603-5443",
+            "senderName": "Test Creator A",
+            "text": "I am available! Let us lock it in.",
+            "createdAt": "09:05"
+          }
+        ],
+        "createdAt": "09:05"
+      }
+    ],
+    "paymentReceipts": [
+      {
+        "id": "rcpt-1797152727838",
+        "txRef": "FLW-1797152727835-69957E (sandbox)",
+        "payerId": "user-1797152727603-5443",
+        "payerName": "Test Creator A",
+        "purpose": "boost",
+        "targetId": "vid-1797152727728",
+        "targetLabel": "1 Day Boost (video)",
+        "method": "MTN MoMo",
+        "country": "Uganda",
+        "currency": "UGX",
+        "amountLocal": 5000,
+        "ugxAmount": 5000,
+        "feeUgx": 150,
+        "netUgx": 4850,
+        "status": "successful",
+        "provider": "flutterwave",
+        "createdAt": "2026-12-13T09:05:27.838Z"
+      },
+      {
+        "id": "rcpt-1797152727832",
+        "txRef": "FLW-1797152727768-2229AE (sandbox)",
+        "payerId": "user-1797152727667-69bb",
+        "payerName": "Test Buyer B",
+        "recipientId": "user-1797152727603-5443",
+        "recipientName": "Test Creator A",
+        "purpose": "gift",
+        "targetId": "live-1797152727762",
+        "targetLabel": "💎 Diamond Live Gift",
+        "method": "M-Pesa",
+        "country": "Kenya",
+        "currency": "KSH",
+        "amountLocal": 35,
+        "ugxAmount": 1000,
+        "feeUgx": 30,
+        "netUgx": 970,
+        "status": "successful",
+        "provider": "flutterwave",
+        "createdAt": "2026-12-13T09:05:27.832Z"
+      }
+    ],
+    "analyticsEvents": [
+      {
+        "id": "evt-up-1797152712936",
+        "eventType": "upload_success",
+        "userId": "user-1797152712686-82cb",
+        "targetId": "vid-1797152712936",
+        "createdAt": 1797152712936
+      },
+      {
+        "id": "evt-w-1797152712981-mey",
+        "eventType": "watch",
+        "userId": "user-1797152712826-c567",
+        "targetId": "vid-1797152712936",
+        "durationSec": 6,
+        "createdAt": 1797152712981
+      },
+      {
+        "id": "evt-c-1797152712981-0mh",
+        "eventType": "completion",
+        "userId": "user-1797152712826-c567",
+        "targetId": "vid-1797152712936",
+        "createdAt": 1797152712981
+      },
+      {
+        "id": "evt-w-1797152712995-juj",
+        "eventType": "watch",
+        "userId": "user-1797152712826-c567",
+        "targetId": "vid-1797152712936",
+        "durationSec": 4,
+        "createdAt": 1797152712995
+      },
+      {
+        "id": "evt-c-1797152712995-eol",
+        "eventType": "completion",
+        "userId": "user-1797152712826-c567",
+        "targetId": "vid-1797152712936",
+        "createdAt": 1797152712995
+      },
+      {
+        "id": "evt-up-1797152727728",
+        "eventType": "upload_success",
+        "userId": "user-1797152727603-5443",
+        "targetId": "vid-1797152727728",
+        "createdAt": 1797152727728
+      },
+      {
+        "id": "evt-w-1797152727733-ooq",
+        "eventType": "watch",
+        "userId": "user-1797152727667-69bb",
+        "targetId": "vid-1797152727728",
+        "durationSec": 6,
+        "createdAt": 1797152727733
+      },
+      {
+        "id": "evt-c-1797152727733-ara",
+        "eventType": "completion",
+        "userId": "user-1797152727667-69bb",
+        "targetId": "vid-1797152727728",
+        "createdAt": 1797152727733
+      },
+      {
+        "id": "evt-w-1797152727737-frv",
+        "eventType": "watch",
+        "userId": "user-1797152727667-69bb",
+        "targetId": "vid-1797152727728",
+        "durationSec": 4,
+        "createdAt": 1797152727737
+      },
+      {
+        "id": "evt-c-1797152727737-hc3",
+        "eventType": "completion",
+        "userId": "user-1797152727667-69bb",
+        "targetId": "vid-1797152727728",
+        "createdAt": 1797152727737
+      },
+      {
+        "id": "evt-1797152727960-e457",
+        "eventType": "session",
+        "userId": "user-1797152727603-5443",
+        "targetId": "user-1797152727603-5443",
+        "createdAt": 1797152727960
+      },
+      {
+        "id": "evt-w-1797152896120-xet",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152896120
+      },
+      {
+        "id": "evt-w-1797152904097-p7y",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152904097
+      },
+      {
+        "id": "evt-w-1797152911099-tel",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152911099
+      },
+      {
+        "id": "evt-w-1797152918104-56n",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152918104
+      },
+      {
+        "id": "evt-w-1797152925102-55d",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152925102
+      },
+      {
+        "id": "evt-w-1797152932103-s5k",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152932103
+      },
+      {
+        "id": "evt-w-1797152939134-e9u",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152939134
+      },
+      {
+        "id": "evt-w-1797152946113-a08",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152946113
+      },
+      {
+        "id": "evt-w-1797152953097-fbx",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152953097
+      },
+      {
+        "id": "evt-w-1797152960135-4b9",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152960135
+      },
+      {
+        "id": "evt-w-1797152967100-515",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152967100
+      },
+      {
+        "id": "evt-w-1797152974098-4qq",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152974098
+      },
+      {
+        "id": "evt-w-1797152981100-axu",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152981100
+      },
+      {
+        "id": "evt-w-1797152988095-url",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152988095
+      },
+      {
+        "id": "evt-w-1797152995085-4q8",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797152995085
+      },
+      {
+        "id": "evt-w-1797153002135-e3r",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797153002135
+      },
+      {
+        "id": "evt-w-1797153009132-ask",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797153009132
+      },
+      {
+        "id": "evt-w-1797153823151-t5b",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797153823151
+      },
+      {
+        "id": "evt-w-1797153830165-juz",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797153830165
+      },
+      {
+        "id": "evt-1797153832706-0bad",
+        "eventType": "playback_fail",
+        "userId": "user-demo",
+        "targetId": "vid-1797153506717",
+        "createdAt": 1797153832706
+      },
+      {
+        "id": "evt-w-1797153837136-unj",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797153837136
+      },
+      {
+        "id": "evt-w-1797153845126-33f",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797153845126
+      },
+      {
+        "id": "evt-w-1797153852144-0j3",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797153852144
+      },
+      {
+        "id": "evt-w-1797153860127-94d",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797153860127
+      },
+      {
+        "id": "evt-w-1797153867146-wd4",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797153867146
+      },
+      {
+        "id": "evt-w-1797237117796-ino",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797237117796
+      },
+      {
+        "id": "evt-w-1797237125476-x5k",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797237125476
+      },
+      {
+        "id": "evt-w-1797237132775-y7e",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797237132775
+      },
+      {
+        "id": "evt-up-1797244597716",
+        "eventType": "upload_success",
+        "userId": "user-demo",
+        "targetId": "vid-1797244597716",
+        "createdAt": 1797244597716
+      }
+    ],
+    "uploadedSounds": []
+  },
+  "userPasswordHashes": {
+    "user-demo": "c82a8f6ffb0e31e0ae37073984f9edf3:c8d58fb96e3bb636bbdc3e37acb261ca3d92e86032c7f331d3ec4cc536bc333563299ccc277691bbddccad364c42c81c8796f91fa9f3795fc039d28ce8e8ba12",
+    "user-1797152712686-82cb": "619ed2b408347c81a5312312f160c883:9b492bf0b54388916ac28817df08e056660564752450016f50df3cc0ff159fd47d9fa211a9600a647e7fadd7e5b8fa96a6f122a434eb4ea25bc98f911b4eb3e2",
+    "user-1797152712826-c567": "751a8998c69bef3592898f3e12500c4e:56d24de37e3a83f932838e2272fd00ec9cd54b8c74167d3ddd596e516580d4e33a22bbea73167469f8694556188804a9b5d99922df851b8fb992798e95699a49"
+  },
+  "adminPasswordHash": null
+}
