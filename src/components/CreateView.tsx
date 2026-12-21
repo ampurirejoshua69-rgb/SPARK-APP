@@ -166,6 +166,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const remixCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const remixAnimationRef = useRef<number | null>(null);
   const remixCaptureStreamRef = useRef<MediaStream | null>(null);
+  const audioMixContextRef = useRef<AudioContext | null>(null);
   const recordStreamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
@@ -186,6 +187,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
       if (remixAnimationRef.current !== null) cancelAnimationFrame(remixAnimationRef.current);
       remixCaptureStreamRef.current?.getTracks().forEach((track) => track.stop());
       remixCaptureStreamRef.current = null;
+      audioMixContextRef.current?.close().catch(() => {});
+      audioMixContextRef.current = null;
     };
   }, []);
 
@@ -380,7 +383,6 @@ export const CreateView: React.FC<CreateViewProps> = ({
         if (!ctx) throw new Error('Could not prepare the remix video layout.');
         remixCanvasRef.current = canvas;
         const canvasStream = canvas.captureStream(30);
-        recordStreamRef.current.getAudioTracks().forEach((track) => canvasStream.addTrack(track));
         remixCaptureStreamRef.current = canvasStream;
         recordingStream = canvasStream;
 
@@ -437,6 +439,42 @@ export const CreateView: React.FC<CreateViewProps> = ({
         drawFrame();
       }
 
+      let finalRecordingStream = recordingStream || recordStreamRef.current;
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          const mixContext = new AudioCtx();
+          const mixDestination = mixContext.createMediaStreamDestination();
+          const microphoneTracks = recordStreamRef.current.getAudioTracks();
+          if (microphoneTracks.length) {
+            mixContext
+              .createMediaStreamSource(new MediaStream(microphoneTracks))
+              .connect(mixDestination);
+          }
+          const generatedSoundTrack = soundEngine.getCaptureAudioTrack();
+          if (generatedSoundTrack) {
+            mixContext
+              .createMediaStreamSource(new MediaStream([generatedSoundTrack]))
+              .connect(mixDestination);
+            soundEngine.playLoop(selectedSound);
+          }
+          const mixedAudioTrack = mixDestination.stream.getAudioTracks()[0];
+          if (mixedAudioTrack) {
+            finalRecordingStream = new MediaStream([
+              ...(recordingStream || recordStreamRef.current).getVideoTracks(),
+              mixedAudioTrack,
+            ]);
+            audioMixContextRef.current = mixContext;
+          } else {
+            mixContext.close().catch(() => {});
+          }
+        }
+      } catch {
+        // If audio mixing is unavailable, keep the camera's original recording stream.
+      }
+
       const preferredTypes = [
         'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
         'video/webm;codecs=vp9,opus',
@@ -451,15 +489,15 @@ export const CreateView: React.FC<CreateViewProps> = ({
           : undefined;
       let recorder: MediaRecorder;
       try {
-        recorder = new MediaRecorder(recordingStream || recordStreamRef.current, {
+        recorder = new MediaRecorder(finalRecordingStream, {
           ...(supportedMime ? { mimeType: supportedMime } : {}),
           videoBitsPerSecond: q.videoBitsPerSecond,
           audioBitsPerSecond: q.audioBitsPerSecond,
         });
       } catch {
         recorder = supportedMime
-          ? new MediaRecorder(recordingStream || recordStreamRef.current, { mimeType: supportedMime })
-          : new MediaRecorder(recordingStream || recordStreamRef.current);
+          ? new MediaRecorder(finalRecordingStream, { mimeType: supportedMime })
+          : new MediaRecorder(finalRecordingStream);
       }
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
@@ -473,6 +511,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
         remixCaptureStreamRef.current = null;
         remixCanvasRef.current = null;
         remixSourceVideoRef.current?.pause();
+        soundEngine.stop();
+        audioMixContextRef.current?.close().catch(() => {});
+        audioMixContextRef.current = null;
         const blob = new Blob(recordedChunksRef.current, {
           type: supportedMime || 'video/webm',
         });
@@ -498,6 +539,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
       remixAnimationRef.current = null;
       remixCaptureStreamRef.current?.getTracks().forEach((track) => track.stop());
       remixCaptureStreamRef.current = null;
+      audioMixContextRef.current?.close().catch(() => {});
+      audioMixContextRef.current = null;
+      soundEngine.stop();
       setVideoError(error instanceof Error ? error.message : 'Camera recording is not supported in this browser. Try uploading a video file.');
     }
   };
