@@ -29,6 +29,7 @@ import {
   recordVideoCompletion,
   recordVideoImpression,
   recordWatchTime,
+  recordWatchProgress,
   recordQuickSkip,
 } from '../lib/recommendations';
 import { FeedTab, LiveStream, PrivacySetting, StoryItem, User, VideoPost } from '../types';
@@ -632,7 +633,20 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             loop
                             playsInline
                             preload="auto"
-                            onEnded={() => recordVideoCompletion(currentUser.id, video)}
+                            onTimeUpdate={(event) => {
+                              const media = event.currentTarget;
+                              if (Number.isFinite(media.duration) && media.duration > 0) {
+                                recordWatchProgress(
+                                  currentUser.id,
+                                  video,
+                                  (media.currentTime / media.duration) * 100
+                                );
+                              }
+                            }}
+                            onEnded={() => {
+                              recordVideoCompletion(currentUser.id, video);
+                              setRecommendationRevision((value) => value + 1);
+                            }}
                             className={`h-full w-full object-cover transform-gpu ${
                               filterClass || (hdMode ? 'contrast-[1.04] saturate-[1.06]' : '')
                             }`}
