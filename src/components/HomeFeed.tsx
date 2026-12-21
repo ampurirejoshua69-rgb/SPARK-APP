@@ -99,6 +99,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const [notInterestedVideoId, setNotInterestedVideoId] = useState<string | null>(null);
   const [, setRecommendationRevision] = useState(0);
   const activeWatchSessionRef = useRef<{ videoId: string; seconds: number } | null>(null);
+  const completedVideosRef = useRef<Record<string, boolean>>({});
 
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
@@ -615,6 +616,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           <button type="button" onClick={() => {
                             recordVideoAction(currentUser.id, video, 'notInterested');
                             setNotInterestedVideoId(null);
+                            const currentIndex = visibleVideos.findIndex((item) => item.id === video.id);
+                            setActiveVideoId(
+                              visibleVideos[currentIndex + 1]?.id ||
+                              visibleVideos[currentIndex - 1]?.id ||
+                              null
+                            );
                             setRecommendationRevision((value) => value + 1);
                             setShareToast('We will show you fewer videos like this.');
                             setTimeout(() => setShareToast(null), 2200);
@@ -641,16 +648,14 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             onTimeUpdate={(event) => {
                               const media = event.currentTarget;
                               if (Number.isFinite(media.duration) && media.duration > 0) {
-                                recordWatchProgress(
-                                  currentUser.id,
-                                  video,
-                                  (media.currentTime / media.duration) * 100
-                                );
+                                const percentage = (media.currentTime / media.duration) * 100;
+                                recordWatchProgress(currentUser.id, video, percentage);
+                                if (percentage >= 95 && !completedVideosRef.current[video.id]) {
+                                  completedVideosRef.current[video.id] = true;
+                                  recordVideoCompletion(currentUser.id, video);
+                                  setRecommendationRevision((value) => value + 1);
+                                }
                               }
-                            }}
-                            onEnded={() => {
-                              recordVideoCompletion(currentUser.id, video);
-                              setRecommendationRevision((value) => value + 1);
                             }}
                             className={`h-full w-full object-cover transform-gpu ${
                               filterClass || (hdMode ? 'contrast-[1.04] saturate-[1.06]' : '')
