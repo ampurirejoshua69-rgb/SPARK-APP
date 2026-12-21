@@ -479,9 +479,14 @@ export const CreateView: React.FC<CreateViewProps> = ({
           } else {
             mixContext.close().catch(() => {});
           }
+        } else if (remixCaptureStreamRef.current) {
+          recordStreamRef.current.getAudioTracks().forEach((track) => remixCaptureStreamRef.current?.addTrack(track));
         }
       } catch {
-        // If audio mixing is unavailable, keep the camera's original recording stream.
+        // If audio mixing is unavailable, preserve microphone audio in the remix canvas stream.
+        if (remixCaptureStreamRef.current) {
+          recordStreamRef.current.getAudioTracks().forEach((track) => remixCaptureStreamRef.current?.addTrack(track));
+        }
       }
 
       const preferredTypes = [
