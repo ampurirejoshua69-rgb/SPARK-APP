@@ -246,7 +246,11 @@ export async function saveVideoToSupabase(
       if (sourceFile) {
         const uploadedUrl = await uploadMediaToSupabaseStorage(sourceFile, video.creatorId, 'videos');
         if (uploadedUrl) finalVideoUrl = uploadedUrl;
-      } else if (finalVideoUrl.startsWith('blob:') || finalVideoUrl.startsWith('data:')) {
+      } else if (
+        finalVideoUrl.startsWith('blob:') ||
+        finalVideoUrl.startsWith('data:') ||
+        finalVideoUrl.startsWith('/uploads/')
+      ) {
         const uploadedUrl = await uploadMediaToSupabaseStorage(finalVideoUrl, video.creatorId, 'videos');
         if (uploadedUrl) finalVideoUrl = uploadedUrl;
       }
