@@ -865,6 +865,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           {video.remixType === 'duet' ? 'Duet response' : 'Stitch response'}
                         </span>
                       )}
+                      {video.remixSourceId && videos.find((source) => source.id === video.remixSourceId) && (
+                        <span className="text-[10px] font-medium text-[#DDD6FE] drop-shadow">
+                          Inspired by {getUserById(videos.find((source) => source.id === video.remixSourceId)!.creatorId)?.handle || 'a SPARK creator'}
+                        </span>
+                      )}
                       {/* Line 1: Creator Name + Verified Tick, bold white */}
                       <div className="flex items-center gap-1.5 min-w-0">
                         <button
