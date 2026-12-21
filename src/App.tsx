@@ -1206,11 +1206,13 @@ export default function App() {
             onHireCreator={handleOpenBusinessTab}
             onSelectVideo={() => setActiveTab('home')}
             onUseSound={(soundId) => {
+              setCreateInitialMode('video');
               setCreateInitialSoundId(soundId);
               setRemixDraft(null);
               setActiveTab('create');
             }}
             onRemixVideo={(video, type) => {
+              setCreateInitialMode('video');
               setRemixDraft({ source: video, type });
               setCreateInitialSoundId(undefined);
               setActiveTab('create');
