@@ -2040,6 +2040,13 @@ export default function App() {
       const remoteRes = await saveVideoToSupabase(baseVideo, normalizedSourceFile);
       if (uploadRunIdRef.current !== jobId) return;
 
+      // A server-local /uploads path is temporary on serverless hosts. Never publish it
+      // unless the storage layer has replaced it with a durable public URL.
+      if (remoteRes.videoUrl.startsWith('/uploads/')) {
+        failJob('SPARK could not save this video to permanent storage. Please try again.');
+        return;
+      }
+
       if (needsServerUpload && !serverUploadSucceeded && !remoteRes.savedRemote) {
         failJob('Tap to Resume');
         return;
