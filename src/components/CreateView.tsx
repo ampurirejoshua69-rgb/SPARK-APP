@@ -139,6 +139,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [sourceTab, setSourceTab] = useState<'upload' | 'camera'>('upload');
   const [uploadedUrl, setUploadedUrl] = useState<string>('');
   const [isVideoFile, setIsVideoFile] = useState(false);
+  const [isRemixRecordingOutput, setIsRemixRecordingOutput] = useState(false);
   const [sampleUrl, setSampleUrl] = useState(STUDIO_SAMPLE_CLIPS[0].url);
   const [caption, setCaption] = useState('');
   const [hashtagsRaw, setHashtagsRaw] = useState('#KampalaCreators #SparkLive');
@@ -182,6 +183,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
   useEffect(() => {
     return () => {
       soundEngine.stop();
+      if (remixAnimationRef.current !== null) cancelAnimationFrame(remixAnimationRef.current);
+      remixCaptureStreamRef.current?.getTracks().forEach((track) => track.stop());
+      remixCaptureStreamRef.current = null;
     };
   }, []);
 
@@ -475,6 +479,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
         const url = URL.createObjectURL(blob);
         setUploadedUrl(url);
         setIsVideoFile(true);
+        setIsRemixRecordingOutput(Boolean(remixSource && remixType));
         setSourceTab('upload');
         setIsRecording(false);
         if (recordTimerRef.current !== null) {
@@ -523,6 +528,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
       /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
     setUploadedUrl(url);
     setIsVideoFile(detectedVideo);
+    setIsRemixRecordingOutput(false);
     setSourceTab('upload');
     setVideoError(null);
   };
@@ -532,6 +538,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
     setVideoError(null);
     if (!caption.trim()) {
       setVideoError('Please add a caption for your post.');
+      return;
+    }
+    if (remixSource && remixType && !isRemixRecordingOutput) {
+      setVideoError('For a Duet or Stitch, record your contribution with the camera so SPARK can combine it with the source clip.');
       return;
     }
 
@@ -636,8 +646,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
                     <p className="text-xs text-zinc-300">By {remixCreatorName || 'SPARK creator'}</p>
                     <p className="text-[11px] text-zinc-400 mt-1">
                       {remixType === 'duet'
-                        ? 'Record your response alongside this reference video.'
-                        : 'Use this original video as the reference for your stitched response.'}
+                        ? 'Your camera recording is combined side-by-side with this source video.'
+                        : 'SPARK places the first 3 seconds of this source before your recorded response.'}
                     </p>
                   </div>
                 </div>
