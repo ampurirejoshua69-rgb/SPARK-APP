@@ -164,6 +164,8 @@ export interface VideoPost {
   createdAt: string;
   soundName: string;
   soundId?: string;
+  remixType?: 'duet' | 'stitch';
+  remixSourceId?: string;
   filterId?: VideoFilterId;
   qualityLabel?: string;
   privacy?: PrivacySetting;
