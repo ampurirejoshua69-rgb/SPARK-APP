@@ -99,6 +99,7 @@ export function recordWatchTime(userId: string, video: VideoPost, seconds = 1) {
 
 export function recordWatchProgress(userId: string, video: VideoPost, percentage: number) {
   const previous = readWatchSignals(userId)[video.id];
+  if (Math.floor(percentage) <= Math.floor(previous?.watchPercentage || 0)) return;
   updateSignal(userId, video, {
     watchPercentage: Math.max(previous?.watchPercentage || 0, Math.min(100, percentage)),
   });
