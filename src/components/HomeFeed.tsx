@@ -793,6 +793,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         onClick={() => {
                           onToggleSave(video.id);
                           recordVideoAction(currentUser.id, video, 'saved', !isSaved);
+                          setRecommendationRevision((value) => value + 1);
                           setShareToast(
                             isSaved ? 'Removed from Saved Videos' : 'Saved to your Profile!'
                           );
