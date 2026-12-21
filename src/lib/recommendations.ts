@@ -158,15 +158,18 @@ function personalScore(video: VideoPost, signals: SignalMap) {
   }
 
   const history = Object.values(signals).filter((item) =>
-    !item.notInterested && (item.watchSeconds >= 10 || item.completed || item.liked || item.saved)
+    item.notInterested || item.skippedQuickly ||
+    item.watchSeconds >= 10 || item.completed || item.liked || item.saved
   );
   for (const item of history) {
     if (item.videoId === video.id) continue;
-    if (item.category === video.category) score += 5;
-    if (video.soundId && item.soundId === video.soundId) score += 6;
+    const negative = item.notInterested || item.skippedQuickly;
+    const direction = negative ? -1 : 1;
+    if (item.category === video.category) score += 5 * direction;
+    if (video.soundId && item.soundId === video.soundId) score += 6 * direction;
     const sharedTags = video.hashtags.filter((tag) => item.hashtags.includes(tag)).length;
-    score += Math.min(sharedTags, 3) * 2;
-    if (item.creatorId === video.creatorId) score += 2;
+    score += Math.min(sharedTags, 3) * 2 * direction;
+    if (item.creatorId === video.creatorId) score += 2 * direction;
   }
 
   return score;
