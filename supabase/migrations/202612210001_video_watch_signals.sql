@@ -29,6 +29,8 @@ create index if not exists video_watch_signals_user_recent_idx
   on public.video_watch_signals (user_id, last_watched_at desc);
 
 alter table public.video_watch_signals enable row level security;
+revoke all on table public.video_watch_signals from anon;
+grant select, insert, update, delete on table public.video_watch_signals to authenticated;
 
 drop policy if exists "Users can read their own watch signals" on public.video_watch_signals;
 create policy "Users can read their own watch signals"
