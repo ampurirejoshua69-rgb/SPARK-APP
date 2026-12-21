@@ -192,6 +192,8 @@ export default function App() {
   );
   const [discoverInitialQuery, setDiscoverInitialQuery] = useState('');
   const [createInitialMode, setCreateInitialMode] = useState<'video' | 'live'>('video');
+  const [createInitialSoundId, setCreateInitialSoundId] = useState<string | undefined>(undefined);
+  const [remixDraft, setRemixDraft] = useState<{ source: VideoPost; type: 'duet' | 'stitch' } | null>(null);
   const [studioOverlay, setStudioOverlay] = useState<'none' | 'camera' | 'edit'>('none');
   const [postInitialStep, setPostInitialStep] = useState<'edit' | 'post'>('edit');
   const [showPlusChooser, setShowPlusChooser] = useState(false);
@@ -2864,6 +2866,18 @@ export default function App() {
               if (videoId) setDeepLinkedVideoId(videoId);
               setActiveTab('home');
             }}
+            onUseSound={(soundId) => {
+              setCreateInitialMode('video');
+              setCreateInitialSoundId(soundId);
+              setRemixDraft(null);
+              setActiveTab('create');
+            }}
+            onRemixVideo={(video, type) => {
+              setCreateInitialMode('video');
+              setRemixDraft({ source: video, type });
+              setCreateInitialSoundId(undefined);
+              setActiveTab('create');
+            }}
             dataSaver={dataSaver}
           />
         )}
@@ -2872,6 +2886,10 @@ export default function App() {
           <CreateView
             currentUser={currentUser}
             initialMode={createInitialMode}
+            initialSoundId={createInitialSoundId}
+            remixSource={remixDraft?.source || null}
+            remixType={remixDraft?.type || null}
+            remixCreatorName={remixDraft ? state.users.find((user) => user.id === remixDraft.source.creatorId)?.name : undefined}
             onPostVideo={handlePostVideo}
             onStartLive={handleStartLive}
             dataSaver={dataSaver}

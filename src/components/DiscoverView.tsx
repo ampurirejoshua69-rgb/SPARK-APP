@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Briefcase,
   Compass,
@@ -16,6 +16,7 @@ import {
   CATEGORIES,
   POPULAR_SKILLS,
   TRENDING_HASHTAGS,
+  TRENDING_SOUNDS,
   TRENDING_TOPICS,
 } from '../data/seedData';
 import { getCountryFlag } from '../lib/currency';
@@ -34,6 +35,8 @@ interface DiscoverViewProps {
   onHireCreator: (userId: string) => void;
   onSendEnquiry?: (userId: string) => void;
   onSelectVideo: (videoId?: string) => void;
+  onUseSound: (soundId: string) => void;
+  onRemixVideo: (video: VideoPost, type: 'duet' | 'stitch') => void;
   dataSaver?: boolean;
 }
 
@@ -48,6 +51,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   onHireCreator,
   onSendEnquiry,
   onSelectVideo,
+  onUseSound,
+  onRemixVideo,
   dataSaver = true,
 }) => {
   const [query, setQuery] = useState(initialSearch);
@@ -140,6 +145,19 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   const trendingVideos = [...filteredVideos]
     .sort((a, b) => (b.viewsCount || 0) + b.likesCount * 2 - ((a.viewsCount || 0) + a.likesCount * 2))
     .slice(0, 8);
+
+  const trendingSounds = useMemo(() => {
+    return [...TRENDING_SOUNDS]
+      .map((sound) => ({
+        sound,
+        uses: videos.filter((video) => video.soundId === sound.id).length,
+        engagement: videos
+          .filter((video) => video.soundId === sound.id)
+          .reduce((total, video) => total + video.likesCount + video.sharesCount * 2, 0),
+      }))
+      .sort((a, b) => b.uses - a.uses || b.engagement - a.engagement)
+      .slice(0, 6);
+  }, [videos]);
 
   const localVideos = filteredVideos.filter((v) => {
     const creator = users.find((u) => u.id === v.creatorId);
@@ -448,6 +466,41 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           </div>
         )}
 
+        {/* Trending Sounds */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="font-display text-base font-bold text-white flex items-center gap-2">
+              <span className="text-[#A78BFA]">♫</span>
+              Trending Sounds
+            </h2>
+            <span className="text-[10px] text-zinc-500">Popular on SPARK</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {trendingSounds.map(({ sound, uses, engagement }, index) => (
+              <div key={sound.id} className="flex items-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-950 p-3">
+                <div className="h-11 w-11 shrink-0 rounded-xl bg-gradient-to-br from-[#7C3AED] to-[#312E81] flex items-center justify-center text-white font-bold">
+                  {index + 1}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold text-white">{sound.title}</p>
+                  <p className="truncate text-[11px] text-zinc-400">{sound.artist} · {sound.duration}</p>
+                  <p className="text-[10px] text-[#C4B5FD] mt-0.5">{uses} videos · {engagement.toLocaleString()} engagement</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onUseSound(sound.id)}
+                  className="min-h-[38px] shrink-0 rounded-xl bg-[#7C3AED] px-3 text-[11px] font-bold text-white hover:bg-[#6D28D9]"
+                >
+                  Use sound
+                </button>
+              </div>
+            ))}
+          </div>
+          <p className="text-[10px] leading-relaxed text-zinc-500">
+            Sound trends are ranked from videos currently in SPARK. The starter sounds are studio-generated previews; licensed audio tracks can be connected in a later audio-library update.
+          </p>
+        </section>
+
         {/* Trending Topics */}
         {searchScope === 'all' && !q && (
           <section className="space-y-3">
@@ -595,10 +648,14 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
                 {(q ? filteredVideos : trendingVideos).map((vid) => {
                   const creator = users.find((u) => u.id === vid.creatorId);
+                  const canRemix = !vid.privacy || vid.privacy === 'Everyone' ||
+                    vid.creatorId === currentUser.id ||
+                    (vid.privacy === 'Friends' && currentUser.followingIds.includes(vid.creatorId) && (creator?.followingIds.includes(currentUser.id) ?? false));
                   return (
-                    <button
+                    <div
                       key={vid.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onClick={() => onSelectVideo(vid.id)}
                       className="relative aspect-[9/16] rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 text-left group"
                     >
@@ -655,7 +712,25 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                           </span>
                         </div>
                       </div>
-                    </button>
+                    {canRemix && (
+                      <div className="absolute top-2 left-2 right-2 flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(event) => { event.stopPropagation(); onRemixVideo(vid, 'duet'); }}
+                          className="min-h-[34px] flex-1 rounded-lg border border-white/20 bg-black/75 px-2 text-[10px] font-bold text-white backdrop-blur"
+                        >
+                          Duet
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => { event.stopPropagation(); onRemixVideo(vid, 'stitch'); }}
+                          className="min-h-[34px] flex-1 rounded-lg border border-white/20 bg-black/75 px-2 text-[10px] font-bold text-white backdrop-blur"
+                        >
+                          Stitch
+                        </button>
+                      </div>
+                    )}
+                    </div>
                   );
                 })}
               </div>

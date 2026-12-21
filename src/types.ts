@@ -236,6 +236,8 @@ export interface VideoPost {
   createdAt: string;
   soundName: string;
   soundId?: string;
+  remixType?: 'duet' | 'stitch';
+  remixSourceId?: string;
   soundPreviewUrl?: string;
   soundDurationSec?: number;
   soundVolume?: number; // 0-100

@@ -893,7 +893,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     if (prev && prev.cardId !== currentId) {
       const elapsedSec = (Date.now() - prev.startedAt) / 1000;
       if (elapsedSec > 0.2) {
-        recordWatchEvent(prev.baseVideo, elapsedSec, false);
+        // Treat every For You swipe under 2 seconds as a quick-skip signal.
+        recordWatchEvent(prev.baseVideo, elapsedSec < 2 ? Math.min(elapsedSec, 1.4) : elapsedSec, false);
       }
     }
 
