@@ -129,6 +129,16 @@ function engagementScore(video: VideoPost) {
     + (video.isBoosted ? 3 : 0);
 }
 
+function freshnessScore(createdAt: string) {
+  const value = createdAt.toLowerCase();
+  if (value.includes('just now') || value.includes('minute')) return 6;
+  const hours = value.match(/(\\d+)\\s*h/);
+  if (hours) return Math.max(0, 6 - Number(hours[1]) * 0.3);
+  const days = value.match(/(\\d+)\\s*d/);
+  if (days) return Math.max(0, 3 - Number(days[1]) * 0.5);
+  return 1;
+}
+
 function personalScore(video: VideoPost, signals: SignalMap) {
   const own = signals[video.id];
   if (own?.notInterested) return -1000;
@@ -173,6 +183,8 @@ export function rankForYouVideos(
     .map((video) => ({
       video,
       score: engagementScore(video) + personalScore(video, signals)
+        + freshnessScore(video.createdAt)
+        + (!Object.values(signals).some((signal) => signal.creatorId === video.creatorId) ? 3 : 0)
         + (video.isBoosted ? 2 : 0),
     }))
     .sort((a, b) => b.score - a.score);
