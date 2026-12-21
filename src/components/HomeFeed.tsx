@@ -18,10 +18,19 @@ import {
   ChevronRight,
   Plus,
   Trash2,
+  ThumbsDown,
 } from 'lucide-react';
 import { getFilterClassName } from '../lib/soundPlayer';
 import { createBrandedDownload } from '../lib/brandedDownload';
 import { SPARK_LOGO } from '../data/seedData';
+import {
+  rankForYouVideos,
+  recordVideoAction,
+  recordVideoCompletion,
+  recordVideoImpression,
+  recordWatchTime,
+  recordQuickSkip,
+} from '../lib/recommendations';
 import { FeedTab, LiveStream, PrivacySetting, StoryItem, User, VideoPost } from '../types';
 import { OverlayStaticRenderer } from './OverlayStudioLayer';
 import { getCropFrameClass } from './PostEditScreen';
@@ -87,6 +96,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const [commentDraft, setCommentDraft] = useState('');
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
+  const [notInterestedVideoId, setNotInterestedVideoId] = useState<string | null>(null);
+  const [, setRecommendationRevision] = useState(0);
+  const activeWatchSessionRef = useRef<{ videoId: string; seconds: number } | null>(null);
 
   const feedContainerRef = useRef<HTMLDivElement | null>(null);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
@@ -110,7 +122,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       ? privacyFilteredVideos.filter(
           (v) => currentUser.followingIds.includes(v.creatorId) || v.creatorId === currentUser.id
         )
-      : privacyFilteredVideos;
+      : feedTab === 'for-you'
+        ? rankForYouVideos(privacyFilteredVideos, currentUser.id, currentUser.followingIds)
+        : privacyFilteredVideos;
 
   const nowMs = Date.now();
   const visibleStories = stories.filter(
@@ -120,6 +134,40 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const activeLiveStreams = liveStreams.filter((l) => l.isLive);
 
   const getUserById = (id: string) => users.find((u) => u.id === id);
+
+  // Record impressions and short skips for the For You recommendation model.
+  useEffect(() => {
+    const previous = activeWatchSessionRef.current;
+    if (previous && previous.videoId !== activeVideoId && feedTab === 'for-you') {
+      const previousVideo = videos.find((video) => video.id === previous.videoId);
+      if (previousVideo) recordQuickSkip(currentUser.id, previousVideo, previous.seconds);
+    }
+
+    const activeVideo = videos.find((video) => video.id === activeVideoId);
+    if (feedTab === 'for-you' && activeVideo) {
+      recordVideoImpression(currentUser.id, activeVideo);
+      activeWatchSessionRef.current = { videoId: activeVideo.id, seconds: 0 };
+      setRecommendationRevision((value) => value + 1);
+    } else {
+      activeWatchSessionRef.current = null;
+    }
+  }, [activeVideoId, feedTab, currentUser.id]);
+
+  // Count real foreground viewing time; Following remains chronological and untracked for ranking.
+  useEffect(() => {
+    if (feedTab !== 'for-you' || !activeVideoId || pausedIds[activeVideoId]) return;
+    const activeVideo = videos.find((video) => video.id === activeVideoId);
+    if (!activeVideo) return;
+
+    const timer = window.setInterval(() => {
+      recordWatchTime(currentUser.id, activeVideo, 1);
+      if (activeWatchSessionRef.current?.videoId === activeVideo.id) {
+        activeWatchSessionRef.current.seconds += 1;
+      }
+      setRecommendationRevision((value) => value + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeVideoId, feedTab, pausedIds, videos, currentUser.id]);
 
   // Jump to newly posted / top video when a new post is added
   useEffect(() => {
@@ -217,6 +265,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       const targetVideo = videos.find((v) => v.id === videoId);
       if (targetVideo && !targetVideo.likedByMe) {
         onToggleLike(videoId);
+        recordVideoAction(currentUser.id, targetVideo, 'liked');
       }
       const burstId = now;
       setBurstHearts((prev) => ({
@@ -241,6 +290,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   };
 
   const handleShare = (videoId: string) => {
+    const video = videos.find((item) => item.id === videoId);
+    if (video) recordVideoAction(currentUser.id, video, 'shared');
     onShareVideo(videoId);
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(window.location.href).catch(() => {});
@@ -543,9 +594,29 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     cardRefs.current[video.id] = el;
                   }}
                   data-video-id={video.id}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setNotInterestedVideoId(video.id);
+                  }}
                   className="snap-start shrink-0 relative w-full h-full flex items-center justify-center bg-black"
                 >
                   <div className="relative w-full h-full lg:max-w-[430px] lg:h-[calc(100%-24px)] lg:rounded-3xl overflow-hidden bg-zinc-950 border-0 lg:border lg:border-zinc-800">
+                    {notInterestedVideoId === video.id && (
+                      <div className="absolute top-20 left-4 right-20 z-50 rounded-2xl border border-white/15 bg-zinc-950/95 p-3 shadow-2xl">
+                        <p className="text-sm font-semibold text-white">Not interested in this video?</p>
+                        <p className="mt-1 text-xs text-zinc-400">SPARK will show you fewer videos like this.</p>
+                        <div className="mt-3 flex gap-2">
+                          <button type="button" onClick={() => {
+                            recordVideoAction(currentUser.id, video, 'notInterested');
+                            setNotInterestedVideoId(null);
+                            setRecommendationRevision((value) => value + 1);
+                            setShareToast('We will show you fewer videos like this.');
+                            setTimeout(() => setShareToast(null), 2200);
+                          }} className="rounded-lg bg-[#7C3AED] px-3 py-2 text-xs font-bold text-white">Not interested</button>
+                          <button type="button" onClick={() => setNotInterestedVideoId(null)} className="rounded-lg bg-white/10 px-3 py-2 text-xs font-semibold text-white">Cancel</button>
+                        </div>
+                      </div>
+                    )}
                     {/* Media Surface (Video or Motion Reel) */}
                     <div
                       onClick={(e) => handleVideoStageTap(video.id, e)}
@@ -561,6 +632,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             loop
                             playsInline
                             preload="auto"
+                            onEnded={() => recordVideoCompletion(currentUser.id, video)}
                             className={`h-full w-full object-cover transform-gpu ${
                               filterClass || (hdMode ? 'contrast-[1.04] saturate-[1.06]' : '')
                             }`}
@@ -638,7 +710,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       {/* Like Button */}
                       <button
                         type="button"
-                        onClick={() => onToggleLike(video.id)}
+                        onClick={() => {
+                          onToggleLike(video.id);
+                          recordVideoAction(currentUser.id, video, 'liked', !video.likedByMe);
+                        }}
                         className="min-h-[44px] min-w-[44px] flex flex-col items-center justify-center gap-1 group"
                       >
                         <div className="h-11 w-11 rounded-full bg-black/45 backdrop-blur-sm flex items-center justify-center group-active:scale-125 transition-transform">
@@ -688,6 +763,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         type="button"
                         onClick={() => {
                           onToggleSave(video.id);
+                          recordVideoAction(currentUser.id, video, 'saved', !isSaved);
                           setShareToast(
                             isSaved ? 'Removed from Saved Videos' : 'Saved to your Profile!'
                           );
@@ -823,7 +899,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         {!isOwnVideo && (
                           <button
                             type="button"
-                            onClick={() => onToggleFollow(creator.id)}
+                            onClick={() => {
+                              onToggleFollow(creator.id);
+                              recordVideoAction(currentUser.id, video, 'followedCreator', !isFollowing);
+                            }}
                             className={`min-h-[42px] px-3.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
                               isFollowing
                                 ? 'border-white/30 bg-white/15 text-zinc-200 hover:bg-white/25'
@@ -904,6 +983,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 e.preventDefault();
                 if (!commentDraft.trim()) return;
                 onAddComment(commentVideo.id, commentDraft.trim());
+                recordVideoAction(currentUser.id, commentVideo, 'commented');
                 setCommentDraft('');
               }}
               className="pt-3 border-t border-zinc-800 flex items-center gap-2"
