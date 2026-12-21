@@ -132,9 +132,9 @@ function engagementScore(video: VideoPost) {
 function freshnessScore(createdAt: string) {
   const value = createdAt.toLowerCase();
   if (value.includes('just now') || value.includes('minute')) return 6;
-  const hours = value.match(/(\\d+)\\s*h/);
+  const hours = value.match(/(\d+)\s*h/);
   if (hours) return Math.max(0, 6 - Number(hours[1]) * 0.3);
-  const days = value.match(/(\\d+)\\s*d/);
+  const days = value.match(/(\d+)\s*d/);
   if (days) return Math.max(0, 3 - Number(days[1]) * 0.5);
   return 1;
 }
