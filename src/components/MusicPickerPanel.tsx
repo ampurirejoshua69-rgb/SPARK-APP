@@ -676,6 +676,7 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
 
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2 min-h-0">
         {pageTab === 'favourites' ? <>{TRENDING_SOUNDS.concat(uploadedTracks, externalTracks).filter((track, index, all) => favouriteIds.includes(track.id) && all.findIndex((item) => item.id === track.id) === index).map(renderTrackRow)}{favouriteIds.length === 0 && <p className="py-12 text-center text-sm text-zinc-500">Your bookmarked sounds will appear here.</p>}</> : (
+        <>
         <button
           type="button"
           onClick={() => {
@@ -792,6 +793,8 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
               externalTracks.map((track) => renderTrackRow(track))
             )}
           </>
+        )}
+        </>
         )}
       </div>
 
