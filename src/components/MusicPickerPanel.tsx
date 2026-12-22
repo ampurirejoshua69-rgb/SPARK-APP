@@ -620,7 +620,6 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
             All Songs
           </button>
         </div>
-      </div>
 
       <div className={`px-4 pt-2.5 space-y-2.5 shrink-0 ${pageTab === 'favourites' ? 'hidden' : ''}`}>
         <form
