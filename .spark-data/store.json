@@ -112,7 +112,14 @@
         "blockedUserIds": [],
         "services": [],
         "verifiedJobsCount": 0,
-        "realEarningsUgx": 0
+        "realEarningsUgx": 0,
+        "e2ePublicKey": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "MnIO2IP3TRCkKEKg1IbFtccCLturaXs9afzAqBdGud0",
+          "y": "Jek9I2TWT1RZHY9aexXVKDEPHq-DQZ3W_Trs3QiA6Zo",
+          "ext": true
+        }
       },
       {
         "id": "creator-zara",
@@ -427,7 +434,7 @@
         "createdAt": "9h ago",
         "comments": [],
         "viewsCount": 24601,
-        "watchTimeSec": 73935,
+        "watchTimeSec": 74025,
         "completionsCount": 6150,
         "likedByUserIds": [],
         "viewedByUserIds": [
@@ -459,121 +466,6 @@
         "completionsCount": 5410,
         "likedByUserIds": [],
         "isVideoFile": false
-      },
-      {
-        "id": "vid-1797066738809",
-        "creatorId": "user-demo",
-        "title": "FUTURE INTELLIGENCE",
-        "caption": "FUTURE INTELLIGENCE",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244418/spark/videos/ztwomdhcw9q0yctbt6og.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244418/spark/videos/ztwomdhcw9q0yctbt6og.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244418/spark/videos/ztwomdhcw9q0yctbt6og.mp4"
-      },
-      {
-        "id": "vid-1797005206401",
-        "creatorId": "user-demo",
-        "title": "This guy for sure 😊😊",
-        "caption": "This guy for sure 😊😊",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244421/spark/videos/g3pkmzrrls1wiozovavl.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244421/spark/videos/g3pkmzrrls1wiozovavl.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244421/spark/videos/g3pkmzrrls1wiozovavl.mp4"
-      },
-      {
-        "id": "vid-1797005097951",
-        "creatorId": "user-demo",
-        "title": "Christmas 🎄",
-        "caption": "Christmas 🎄",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244423/spark/videos/cpo8k3d46j6egbbvy5nm.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244423/spark/videos/cpo8k3d46j6egbbvy5nm.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244423/spark/videos/cpo8k3d46j6egbbvy5nm.mp4"
-      },
-      {
-        "id": "vid-1797002950672",
-        "creatorId": "user-1797002855500-f447",
-        "title": "WAS THAT TRUE",
-        "caption": "WAS THAT TRUE",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244426/spark/videos/lt6anlxmsd8x6dkchah5.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244426/spark/videos/lt6anlxmsd8x6dkchah5.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244426/spark/videos/lt6anlxmsd8x6dkchah5.mp4"
-      },
-      {
-        "id": "vid-1797001620034",
-        "creatorId": "user-demo",
-        "title": "Is it true",
-        "caption": "Is it true",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244429/spark/videos/xyzn1rvrdbyfmrq56jyp.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244429/spark/videos/xyzn1rvrdbyfmrq56jyp.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244429/spark/videos/xyzn1rvrdbyfmrq56jyp.mp4"
       },
       {
         "id": "vid-1797000651659",
@@ -622,143 +514,6 @@
         "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244434/spark/videos/vpis4mk3udribtbmszly.mp4"
       },
       {
-        "id": "vid-1796996563953",
-        "creatorId": "user-demo",
-        "title": "SPARK",
-        "caption": "SPARK",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/image/upload/v1797244436/spark/images/pswfbmkums6wqdwwao9k.jpg",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/image/upload/v1797244577/spark/images/hge4lj4tcqjbdxxdpjou.jpg",
-        "isVideoFile": false,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music"
-      },
-      {
-        "id": "vid-1796985168844",
-        "creatorId": "user-demo",
-        "title": "Improvising",
-        "caption": "Improvising",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244438/spark/videos/rbvv7lc20dr4e5t556q8.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244438/spark/videos/rbvv7lc20dr4e5t556q8.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244438/spark/videos/rbvv7lc20dr4e5t556q8.mp4"
-      },
-      {
-        "id": "vid-1797072636235",
-        "creatorId": "user-1797072597229-f35b",
-        "title": "High school",
-        "caption": "High school",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244441/spark/videos/bocct7gldiaqkmkcrn3n.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244441/spark/videos/bocct7gldiaqkmkcrn3n.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244441/spark/videos/bocct7gldiaqkmkcrn3n.mp4"
-      },
-      {
-        "id": "vid-1797071983069",
-        "creatorId": "user-1797071943543-592f",
-        "title": "Future ai",
-        "caption": "Future ai",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244444/spark/videos/sjncmozlvcwislb1j6hg.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244444/spark/videos/sjncmozlvcwislb1j6hg.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244444/spark/videos/sjncmozlvcwislb1j6hg.mp4"
-      },
-      {
-        "id": "vid-1797071403254",
-        "creatorId": "user-1797071298713-50dd",
-        "title": "Future ai",
-        "caption": "Future ai",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244446/spark/videos/siegntzcero3tmzix7gg.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244446/spark/videos/siegntzcero3tmzix7gg.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244446/spark/videos/siegntzcero3tmzix7gg.mp4"
-      },
-      {
-        "id": "vid-1797070414070",
-        "creatorId": "user-1797070238551-5836",
-        "title": "Future of ai",
-        "caption": "Future of ai",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244449/spark/videos/tce7hjakya238dxehkvx.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244449/spark/videos/tce7hjakya238dxehkvx.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244449/spark/videos/tce7hjakya238dxehkvx.mp4"
-      },
-      {
         "id": "vid-1797096314354",
         "creatorId": "user-demo",
         "title": "Different people",
@@ -781,29 +536,6 @@
         "createdAt": "Recently",
         "soundName": "No music",
         "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244451/spark/videos/awyonyfxhkfnwgbkk7dw.mp4"
-      },
-      {
-        "id": "vid-1797153506717",
-        "creatorId": "user-demo",
-        "title": "Chameleon",
-        "caption": "Chameleon",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244453/spark/videos/r7tzbhqhbqqfkfqrp5fq.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244453/spark/videos/r7tzbhqhbqqfkfqrp5fq.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "Original sound",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244453/spark/videos/r7tzbhqhbqqfkfqrp5fq.mp4"
       }
     ],
     "stories": [],
@@ -1596,6 +1328,171 @@
         "userId": "user-demo",
         "targetId": "vid-1797244597716",
         "createdAt": 1797244597716
+      },
+      {
+        "id": "evt-w-1797973619322-g43",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973619322
+      },
+      {
+        "id": "evt-w-1797973628294-spx",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973628294
+      },
+      {
+        "id": "evt-w-1797973637318-e8c",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973637318
+      },
+      {
+        "id": "evt-w-1797973647340-v6d",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973647340
+      },
+      {
+        "id": "evt-w-1797973655942-v0f",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973655942
+      },
+      {
+        "id": "evt-w-1797973665773-7jq",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973665773
+      },
+      {
+        "id": "evt-w-1797973674535-4i9",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973674535
+      },
+      {
+        "id": "evt-w-1797973683403-if1",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973683403
+      },
+      {
+        "id": "evt-w-1797973691321-rw8",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973691321
+      },
+      {
+        "id": "evt-w-1797973699613-uz4",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973699613
+      },
+      {
+        "id": "evt-1797973838121-204e",
+        "eventType": "session",
+        "userId": "user-demo",
+        "targetId": "user-demo",
+        "createdAt": 1797973838121
+      },
+      {
+        "id": "evt-w-1797973853277-rga",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973853277
+      },
+      {
+        "id": "evt-w-1797973862380-vu0",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973862380
+      },
+      {
+        "id": "evt-w-1797973870293-lfw",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973870293
+      },
+      {
+        "id": "evt-w-1797973878026-jvh",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973878026
+      },
+      {
+        "id": "evt-w-1797973889740-alu",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973889740
+      },
+      {
+        "id": "evt-w-1797973889773-7yl",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973889773
+      },
+      {
+        "id": "evt-w-1797973897468-b31",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973897468
+      },
+      {
+        "id": "evt-w-1797973905321-p0b",
+        "eventType": "watch",
+        "userId": "user-demo",
+        "targetId": "vid-4",
+        "durationSec": 5,
+        "createdAt": 1797973905321
+      },
+      {
+        "id": "evt-up-1797974081298",
+        "eventType": "upload_success",
+        "userId": "user-demo",
+        "targetId": "vid-1797974081298",
+        "createdAt": 1797974081298
+      },
+      {
+        "id": "evt-up-1797974093245",
+        "eventType": "upload_success",
+        "userId": "user-demo",
+        "targetId": "vid-1797974093245",
+        "createdAt": 1797974093245
       }
     ],
     "uploadedSounds": []

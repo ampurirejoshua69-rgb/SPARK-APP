@@ -31,8 +31,11 @@ import {
   Search,
   Users,
   VideoOff,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { CATEGORIES, LIVE_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
+import { UserAvatar } from './UserAvatar';
 import { getCloudinary480pFallbackUrl, isImageMediaUrl } from '../lib/cloudinary';
 import { getCountryFlag } from '../lib/currency';
 import {
@@ -57,6 +60,7 @@ import {
   LiveCategory,
   LiveStream,
   PrivacySetting,
+  SoundTrack,
   StoryItem,
   User,
   VideoCategory,
@@ -118,9 +122,13 @@ interface HomeFeedProps {
   onOpenMe?: () => void;
   onOpenDiscoverSearch?: (query: string) => void;
   onAnalyticsEvent?: (eventType: 'playback_success' | 'playback_fail', targetId?: string) => void;
+  videosLoading?: boolean;
+  videosError?: string | null;
+  onRetryLoadVideos?: () => void;
   dataSaver?: boolean;
   tapToPlayVideos?: boolean;
   isSplashVisible?: boolean;
+  uploadedSounds?: SoundTrack[];
 }
 
 const getBaseVideoId = (id: string) => id.replace(/-cyc\d+$/, '');
@@ -171,11 +179,17 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   onOpenMe,
   onOpenDiscoverSearch,
   onAnalyticsEvent,
+  videosLoading = false,
+  videosError = null,
+  onRetryLoadVideos,
   dataSaver = false,
   tapToPlayVideos = false,
   isSplashVisible = false,
+  uploadedSounds = [],
 }) => {
   const [feedTab, setFeedTab] = useState<FeedTab>('for-you');
+  // Never autoplay with sound; start muted and let the user unmute explicitly.
+  const [feedMuted, setFeedMuted] = useState(true);
   const [pausedIds, setPausedIds] = useState<Record<string, boolean>>({});
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
   const [unavailableIds, setUnavailableIds] = useState<Record<string, boolean>>({});
@@ -227,12 +241,97 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const fiveSecTriggeredRef = useRef<Set<string>>(new Set());
   const tenSecTriggeredRef = useRef<Set<string>>(new Set());
   const pausedIdsRef = useRef<Record<string, boolean>>({});
+  const feedMutedRef = useRef<boolean>(true);
+  const userExplicitMuteRef = useRef<boolean>(true);
+  const lastVideoTimeRef = useRef<Record<string, number>>({});
   const activeVideoIdRef = useRef<string | null>(activeVideoId);
   const retryAttemptsRef = useRef<Record<string, number>>({});
   const retryTimersRef = useRef<Record<string, number>>({});
   const autoSkipTimersRef = useRef<Record<string, number>>({});
+  const onAnalyticsEventRef = useRef(onAnalyticsEvent);
+  const uploadedSoundsRef = useRef(uploadedSounds);
+  const visibleVideosRef = useRef<VideoPost[]>([]);
   pausedIdsRef.current = pausedIds;
+  feedMutedRef.current = feedMuted;
   activeVideoIdRef.current = activeVideoId;
+  onAnalyticsEventRef.current = onAnalyticsEvent;
+  uploadedSoundsRef.current = uploadedSounds;
+
+  const resolveSoundTrack = (vid?: VideoPost): SoundTrack | null => {
+    if (!vid) return null;
+    const soundsList = uploadedSoundsRef.current;
+    const cleanName = vid.soundName?.trim();
+    const matchedById: SoundTrack | undefined = vid.soundId
+      ? soundsList.find((s) => s.id === vid.soundId) ||
+        TRENDING_SOUNDS.find((s) => s.id === vid.soundId)
+      : undefined;
+    if (vid.soundPreviewUrl) {
+      return {
+        ...(matchedById || {
+          id: vid.soundId || `ext-${vid.id}`,
+          title: cleanName || 'Music',
+          artist: '',
+          duration: '3:00',
+          durationSec: vid.soundDurationSec || 180,
+          bpm: 110,
+          notes: [],
+          isFullSong: true,
+        }),
+        id: vid.soundId || matchedById?.id || `ext-${vid.id}`,
+        title: cleanName || matchedById?.title || 'Music',
+        previewUrl: vid.soundPreviewUrl,
+        durationSec: vid.soundDurationSec || matchedById?.durationSec || 180,
+        isFullSong: true,
+      };
+    }
+    if (matchedById) return matchedById;
+    if (
+      cleanName &&
+      cleanName.toLowerCase() !== 'no music' &&
+      cleanName.toLowerCase() !== 'original sound'
+    ) {
+      const lower = cleanName.toLowerCase();
+      const byName =
+        soundsList.find((s) => s.title.toLowerCase() === lower) ||
+        TRENDING_SOUNDS.find(
+          (s) =>
+            s.title.toLowerCase() === lower ||
+            `${s.title} - ${s.artist}`.toLowerCase() === lower
+        );
+      if (byName) return byName;
+    }
+    return null;
+  };
+
+  const startOrSyncMusicForVideo = (
+    vid: VideoPost,
+    videoEl?: HTMLVideoElement | null,
+    isMutedOverride?: boolean
+  ): boolean => {
+    const track = resolveSoundTrack(vid);
+    if (!track) {
+      soundEngine.stop();
+      return false;
+    }
+    const trimSpan =
+      typeof vid.trimEndSec === 'number' && vid.trimEndSec > 0
+        ? Math.min(360, Math.max(1, vid.trimEndSec - (vid.trimStartSec || 0)))
+        : undefined;
+    const effectiveMuted = isMutedOverride ?? feedMutedRef.current;
+    soundEngine.playLoop(track, {
+      volume: (vid.soundVolume ?? 85) / 100,
+      muted: effectiveMuted,
+      startSec: vid.soundStartSec || 0,
+      maxSegmentSec: trimSpan,
+      loop: true,
+      preserveIfSame: true,
+    });
+    if (videoEl) {
+      const videoOffsetSec = Math.max(0, videoEl.currentTime - (vid.trimStartSec || 0));
+      soundEngine.syncToVideoTime(videoOffsetSec, vid.soundStartSec || 0, videoEl.paused);
+    }
+    return true;
+  };
 
   const canViewByPrivacy = (creatorId: string, privacy?: PrivacySetting) => {
     if (!privacy || privacy === 'Everyone') return true;
@@ -441,7 +540,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
             // Ignore seek before ready
           }
           const topVid = visibleVideos[0];
-          el.muted = false;
+          el.muted = feedMutedRef.current;
           el.volume = Math.max(0, Math.min(1, (topVid?.originalVolume ?? 100) / 100));
           el.play().catch(() => {});
         }
@@ -449,16 +548,35 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       return;
     }
 
-    if (!pendingDeepLink && topId && topId !== prevTopVideoIdRef.current) {
+    // Only initialize activeVideoId when nothing is active yet; never hijack playback
+    // when background Supabase fetches prepend/merge videos.
+    if (!activeVideoId && topId && !pendingDeepLink) {
       prevTopVideoIdRef.current = topId;
-      setActiveVideoId(topId);
-      feedContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
-    } else if (!activeVideoId && topId && !pendingDeepLink) {
       setActiveVideoId(topId);
     }
   }, [visibleVideos, activeVideoId, deepLinkedVideoId]);
 
-  // Observe which video card is currently in view
+  visibleVideosRef.current = visibleVideos;
+  const visibleVideoIdsKey = visibleVideos.map((v) => v.id).join('|');
+  const resolvedActiveId = activeVideoId || visibleVideos[0]?.id || null;
+  const resolvedActivePaused = resolvedActiveId ? Boolean(pausedIds[resolvedActiveId]) : false;
+  const resolvedActiveVideo = resolvedActiveId
+    ? visibleVideos.find((v) => v.id === resolvedActiveId)
+    : undefined;
+  const resolvedActiveSrc = resolvedActiveId
+    ? retrySrcMap[resolvedActiveId] || resolvedActiveVideo?.mediaUrl || ''
+    : '';
+  const modalBlocking =
+    Boolean(isSplashVisible) ||
+    Boolean(commentVideoId) ||
+    Boolean(shareSheetVideoId) ||
+    Boolean(moreMenuVideoId) ||
+    Boolean(editingVideoId) ||
+    Boolean(reportVideoId) ||
+    showGoLiveModal ||
+    activeStoryIndex !== null;
+
+  // Observe which video card is currently in view (keyed on stable video ID list)
   useEffect(() => {
     if (feedTab === 'live') return;
     const root = feedContainerRef.current;
@@ -469,20 +587,20 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         entries.forEach((entry) => {
           if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
             const id = entry.target.getAttribute('data-video-id');
-            if (id) setActiveVideoId(id);
+            if (id) setActiveVideoId((prev) => (prev === id ? prev : id));
           }
         });
       },
       { root, threshold: [0.6] }
     );
 
-    visibleVideos.forEach((v) => {
+    visibleVideosRef.current.forEach((v) => {
       const el = cardRefs.current[v.id];
       if (el) observer.observe(el);
     });
 
     return () => observer.disconnect();
-  }, [feedTab, visibleVideos]);
+  }, [feedTab, visibleVideoIdsKey]);
 
 
 
@@ -551,7 +669,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     if (rawUrl) markMediaUrlBroken(rawUrl);
     setRetryingIds((prev) => ({ ...prev, [cardId]: false }));
     setUnavailableIds((prev) => ({ ...prev, [cardId]: true }));
-    onAnalyticsEvent?.('playback_fail', getBaseVideoId(cardId));
+    onAnalyticsEventRef.current?.('playback_fail', getBaseVideoId(cardId));
 
     // Auto-skip to next video after 3 seconds like TikTok if user is still on this card
     autoSkipTimersRef.current[cardId] = window.setTimeout(() => {
@@ -566,6 +684,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     if (unavailableIds[cardId]) return;
     const rawUrl = videoObj.mediaUrl;
     if (!rawUrl || isImageMediaUrl(rawUrl)) return;
+
+    // Never tear down or reload a video that is already playing or has frames buffered.
+    const existingEl = videoRefs.current[cardId];
+    if (existingEl && (!existingEl.paused || existingEl.currentTime > 0 || existingEl.readyState >= 2)) {
+      return;
+    }
 
     const attempt = (retryAttemptsRef.current[cardId] || 0) + 1;
     // Stop permanently after 2 failed retries, show "Video unavailable", and skip after 3s
@@ -584,6 +708,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       videoObj.fallbackMediaUrl || getCloudinary480pFallbackUrl(rawUrl);
 
     retryTimersRef.current[cardId] = window.setTimeout(() => {
+      const elCheck = videoRefs.current[cardId];
+      if (elCheck && (!elCheck.paused || elCheck.currentTime > 0 || elCheck.readyState >= 2)) {
+        setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+        return;
+      }
+
       const currentSrc = retrySrcMap[cardId] || rawUrl;
       let nextSrc = rawUrl;
 
@@ -603,12 +733,14 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       }
 
       const el = videoRefs.current[cardId];
-      if (el) {
+      if (el && el.readyState < 2 && el.currentTime === 0) {
         try {
           el.load();
-          el.muted = false;
+          el.muted = feedMutedRef.current;
           el.play().catch(() => {
             el.muted = true;
+            setFeedMuted(true);
+            soundEngine.setMuted(true);
             el.play().catch(() => {});
           });
         } catch {
@@ -618,66 +750,64 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     }, 900);
   };
 
-  // Watchdog: never leave an active video hanging on a black screen if stream 404s or stalls
+  // Watchdog: only recover if an active video never loaded initial frames at all
   useEffect(() => {
-    const currentId = activeVideoId || visibleVideos[0]?.id;
+    const currentId = resolvedActiveId;
     if (!currentId || feedTab === 'live' || isSplashVisible) return;
-    if (pausedIds[currentId] || unavailableIds[currentId]) return;
+    if (resolvedActivePaused || unavailableIds[currentId]) return;
 
-    const targetVideo = visibleVideos.find((v) => v.id === currentId);
+    const targetVideo = visibleVideosRef.current.find((v) => v.id === currentId);
     if (!targetVideo || !targetVideo.isVideoFile || isImageMediaUrl(targetVideo.mediaUrl)) {
       return;
     }
 
     const watchdog = window.setTimeout(() => {
       const el = videoRefs.current[currentId];
-      if (!el || el.readyState < 2) {
+      if (!el) return;
+      if (el.readyState < 2 && el.currentTime === 0 && el.paused) {
         triggerVideoRetry(currentId, targetVideo);
       }
-    }, 4500);
+    }, 6000);
 
     return () => {
       window.clearTimeout(watchdog);
     };
-  }, [activeVideoId, pausedIds, feedTab, visibleVideos, isSplashVisible, unavailableIds]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resolvedActiveId, resolvedActivePaused, feedTab, isSplashVisible, unavailableIds]);
 
-  // Unlock unmuted audio automatically on any user gesture across the app
+  // Clean up retry/auto-skip timers on unmount
   useEffect(() => {
-    const unlockAudio = () => {
-      const currentId = activeVideoIdRef.current;
-      if (!currentId) return;
-      const activeEl = videoRefs.current[currentId];
-      if (activeEl && activeEl.muted && !pausedIdsRef.current[currentId]) {
-        activeEl.muted = false;
-        activeEl.play().catch(() => {});
-      }
-    };
-    window.addEventListener('pointerdown', unlockAudio, { capture: true, passive: true });
-    window.addEventListener('touchstart', unlockAudio, { capture: true, passive: true });
-    window.addEventListener('keydown', unlockAudio, { capture: true, passive: true });
     return () => {
-      window.removeEventListener('pointerdown', unlockAudio, { capture: true });
-      window.removeEventListener('touchstart', unlockAudio, { capture: true });
-      window.removeEventListener('keydown', unlockAudio, { capture: true });
       Object.values(retryTimersRef.current).forEach((t) => window.clearTimeout(t));
       Object.values(autoSkipTimersRef.current).forEach((t) => window.clearTimeout(t));
     };
   }, []);
 
-  // Sync play/pause, audio mix, and immediate auto-play for the active video only
+  // Sync mute state cleanly across active video and background music (never auto-unmutes)
   useEffect(() => {
-    const currentId = activeVideoId || visibleVideos[0]?.id || null;
-    const modalBlocking =
-      Boolean(isSplashVisible) ||
-      Boolean(commentVideoId) ||
-      Boolean(shareSheetVideoId) ||
-      Boolean(moreMenuVideoId) ||
-      Boolean(editingVideoId) ||
-      Boolean(reportVideoId) ||
-      showGoLiveModal ||
-      activeStoryIndex !== null;
+    soundEngine.setMuted(feedMuted);
+    const currentId = resolvedActiveId;
+    if (currentId) {
+      const el = videoRefs.current[currentId];
+      if (el) el.muted = feedMuted;
+    }
+  }, [feedMuted, resolvedActiveId]);
 
-    let activeTrackPlaying = false;
+  // Single centralized playback controller:
+  // - Ensures ONLY ONE video plays at a time.
+  // - Never calls .play() or .load() on a video that is already playing.
+  // - Never pauses the active video on unrelated re-renders.
+  useEffect(() => {
+    const currentId = resolvedActiveId;
+    const list = visibleVideosRef.current;
+    const activeCard = currentId ? list.find((v) => v.id === currentId) : undefined;
+    const activeShouldPlay =
+      Boolean(activeCard) &&
+      feedTab !== 'live' &&
+      !modalBlocking &&
+      !document.hidden &&
+      !resolvedActivePaused &&
+      outroVideoId !== currentId;
 
     Object.entries(videoRefs.current).forEach(([id, videoEl]) => {
       if (!videoEl) return;
@@ -686,57 +816,35 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         !modalBlocking &&
         !document.hidden &&
         id === currentId &&
-        !pausedIds[id] &&
+        !resolvedActivePaused &&
         outroVideoId !== id;
 
       if (!shouldPlay) {
-        videoEl.pause();
+        if (!videoEl.paused) {
+          videoEl.pause();
+        }
         return;
       }
 
-      const targetVideo = visibleVideos.find((v) => v.id === id);
-      videoEl.playbackRate = targetVideo?.playbackRate || 1;
+      const targetVideo = list.find((v) => v.id === id);
+      const desiredRate = targetVideo?.playbackRate || 1;
+      if (videoEl.playbackRate !== desiredRate) {
+        videoEl.playbackRate = desiredRate;
+      }
       const origVol = typeof targetVideo?.originalVolume === 'number' ? targetVideo.originalVolume / 100 : 1;
-      videoEl.volume = Math.max(0, Math.min(1, origVol));
-      videoEl.muted = false;
+      const clampedVol = Math.max(0, Math.min(1, origVol));
+      if (Math.abs(videoEl.volume - clampedVol) > 0.01) {
+        videoEl.volume = clampedVol;
+      }
+      videoEl.muted = feedMutedRef.current;
 
-      const resolveSoundTrack = (vid?: VideoPost) => {
-        if (!vid) return null;
-        if (vid.soundId) {
-          const builtIn = TRENDING_SOUNDS.find((s) => s.id === vid.soundId);
-          if (builtIn) return builtIn;
+      // Critical: if the active video is already playing, leave it undisturbed!
+      if (!videoEl.paused) {
+        if (targetVideo && activeVideoIdRef.current === id && !pausedIdsRef.current[id]) {
+          startOrSyncMusicForVideo(targetVideo, videoEl, feedMutedRef.current);
         }
-        if (vid.soundPreviewUrl) {
-          return {
-            id: vid.soundId || `ext-${vid.id}`,
-            title: vid.soundName || 'Music',
-            artist: '',
-            duration: '3:00',
-            durationSec: vid.soundDurationSec || 180,
-            bpm: 110,
-            notes: [],
-            previewUrl: vid.soundPreviewUrl,
-            isFullSong: true,
-          };
-        }
-        return null;
-      };
-
-      const startMusicMix = () => {
-        const track = resolveSoundTrack(targetVideo);
-        if (track) {
-          activeTrackPlaying = true;
-          const trimSpan =
-            typeof targetVideo?.trimEndSec === 'number' && targetVideo.trimEndSec > 0
-              ? Math.min(180, Math.max(1, targetVideo.trimEndSec - (targetVideo.trimStartSec || 0)))
-              : undefined;
-          soundEngine.playLoop(track, {
-            volume: (targetVideo?.soundVolume ?? 85) / 100,
-            startSec: targetVideo?.soundStartSec || 0,
-            maxSegmentSec: trimSpan,
-          });
-        }
-      };
+        return;
+      }
 
       const playPromise = videoEl.play();
       if (playPromise !== undefined) {
@@ -744,78 +852,55 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           .then(() => {
             setRetryingIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
             setUnavailableIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
-            startMusicMix();
-            onAnalyticsEvent?.('playback_success', getBaseVideoId(id));
+            if (targetVideo && activeVideoIdRef.current === id && !pausedIdsRef.current[id]) {
+              startOrSyncMusicForVideo(targetVideo, videoEl, feedMutedRef.current);
+            }
+            onAnalyticsEventRef.current?.('playback_success', getBaseVideoId(id));
           })
-          .catch(() => {
-            videoEl.muted = true;
-            videoEl
-              .play()
-              .then(() => {
-                setRetryingIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
-                setUnavailableIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
-                onAnalyticsEvent?.('playback_success', getBaseVideoId(id));
-              })
-              .catch(() => {
-                if (targetVideo?.mediaUrl) {
-                  triggerVideoRetry(id, targetVideo);
-                }
-              });
+          .catch((err) => {
+            // AbortError happens when paused/switched quickly—never treat as broken or reload!
+            if (err?.name === 'AbortError') return;
+            if (!videoEl.muted) {
+              videoEl.muted = true;
+              setFeedMuted(true);
+              soundEngine.setMuted(true);
+              videoEl
+                .play()
+                .then(() => {
+                  setRetryingIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
+                  setUnavailableIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
+                  if (targetVideo && activeVideoIdRef.current === id && !pausedIdsRef.current[id]) {
+                    startOrSyncMusicForVideo(targetVideo, videoEl, true);
+                  }
+                  onAnalyticsEventRef.current?.('playback_success', getBaseVideoId(id));
+                })
+                .catch(() => {});
+            }
           });
       }
     });
 
-    // Also handle photo-motion reels with attached music track
-    if (!activeTrackPlaying && currentId && feedTab !== 'live' && !modalBlocking && !pausedIds[currentId]) {
-      const targetVideo = visibleVideos.find((v) => v.id === currentId);
-      if (
-        targetVideo &&
-        (!targetVideo.isVideoFile || isImageMediaUrl(targetVideo.mediaUrl)) &&
-        (targetVideo.soundId || targetVideo.soundPreviewUrl)
-      ) {
-        const track =
-          (targetVideo.soundId && TRENDING_SOUNDS.find((s) => s.id === targetVideo.soundId)) ||
-          (targetVideo.soundPreviewUrl
-            ? {
-                id: targetVideo.soundId || `ext-${targetVideo.id}`,
-                title: targetVideo.soundName || 'Music',
-                artist: '',
-                duration: '3:00',
-                durationSec: targetVideo.soundDurationSec || 180,
-                bpm: 110,
-                notes: [],
-                previewUrl: targetVideo.soundPreviewUrl,
-                isFullSong: true,
-              }
-            : null);
-        if (track) {
-          activeTrackPlaying = true;
-          soundEngine.playLoop(track, {
-            volume: (targetVideo.soundVolume ?? 85) / 100,
-            startSec: targetVideo.soundStartSec || 0,
-          });
-        }
-      }
-    }
-
-    if (!activeTrackPlaying) {
+    if (!activeCard || feedTab === 'live') {
       soundEngine.stop();
+    } else if (!activeShouldPlay) {
+      const track = resolveSoundTrack(activeCard);
+      if (track && resolvedActivePaused) {
+        soundEngine.pause();
+      } else {
+        soundEngine.stop();
+      }
+    } else {
+      const activeVideoEl = videoRefs.current[activeCard.id] || null;
+      startOrSyncMusicForVideo(activeCard, activeVideoEl, feedMutedRef.current);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    activeVideoId,
-    pausedIds,
+    resolvedActiveId,
+    resolvedActivePaused,
+    resolvedActiveSrc,
     feedTab,
-    visibleVideos,
     outroVideoId,
-    commentVideoId,
-    shareSheetVideoId,
-    moreMenuVideoId,
-    editingVideoId,
-    reportVideoId,
-    showGoLiveModal,
-    activeStoryIndex,
-    isSplashVisible,
-    onAnalyticsEvent,
+    modalBlocking,
   ]);
 
   // Sync bottom white video progress bar left-to-right with active video playback
@@ -978,38 +1063,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     const baseId = getBaseVideoId(videoId);
     const tappedVideo = videos.find((v) => v.id === baseId);
 
-    const activeEl = videoRefs.current[videoId];
-    if (activeEl && activeEl.muted) {
-      activeEl.muted = false;
-      activeEl.volume = Math.max(
-        0,
-        Math.min(1, (tappedVideo?.originalVolume ?? 100) / 100)
-      );
-      activeEl.play().catch(() => {});
-      if (tappedVideo?.soundId || tappedVideo?.soundPreviewUrl) {
-        const track =
-          (tappedVideo.soundId && TRENDING_SOUNDS.find((s) => s.id === tappedVideo.soundId)) ||
-          (tappedVideo.soundPreviewUrl
-            ? {
-                id: tappedVideo.soundId || `ext-${tappedVideo.id}`,
-                title: tappedVideo.soundName || 'Music',
-                artist: '',
-                duration: '0:30',
-                bpm: 110,
-                notes: [],
-                previewUrl: tappedVideo.soundPreviewUrl,
-              }
-            : null);
-        if (track) {
-          soundEngine.playLoop(track, {
-            volume: (tappedVideo.soundVolume ?? 85) / 100,
-            startSec: tappedVideo.soundStartSec || 0,
-          });
-        }
-      }
-      return;
-    }
-
     const now = Date.now();
     const lastTap = lastTapRef.current[videoId] || 0;
     const rect = e.currentTarget.getBoundingClientRect();
@@ -1093,7 +1146,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     }
     const creator = getUserById(baseVideo.creatorId);
     const creatorHandle = creator?.handle || '@spark';
-    const creatorName = creator?.name || 'SPARK Creator';
+    const creatorName = creator?.name || 'Creator';
     void downloadBrandedSparkVideo(baseVideo, creatorHandle, undefined, creatorName).then((res) => {
       if (res.ok) showToast('Download Complete');
     });
@@ -1374,11 +1427,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       }}
                       className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                     >
-                      <img
+                      <UserAvatar
                         src={usr.avatar}
-                        alt={usr.name}
+                        name={usr.name}
+                        email={usr.email}
                         className="h-10 w-10 rounded-full object-cover border border-zinc-700 shrink-0"
-                        referrerPolicy="no-referrer"
                       />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1">
@@ -1487,11 +1540,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             }}
                             className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                           >
-                            <img
+                            <UserAvatar
                               src={usr.avatar}
-                              alt={usr.name}
+                              name={usr.name}
+                              email={usr.email}
                               className="h-10 w-10 rounded-full object-cover border border-zinc-700 shrink-0"
-                              referrerPolicy="no-referrer"
                             />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1">
@@ -1608,13 +1661,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 className="shrink-0 flex flex-col items-center gap-1"
               >
                 <div className="p-0.5 rounded-full bg-gradient-to-tr from-[#7C3AED] via-[#A78BFA] to-pink-500">
-                  <img
+                  <UserAvatar
                     src={creator.avatar}
-                    alt={creator.name}
-                    loading="lazy"
-                    decoding="async"
+                    name={creator.name}
+                    email={creator.email}
                     className="h-11 w-11 rounded-full object-cover border-2 border-black"
-                    referrerPolicy="no-referrer"
                   />
                 </div>
                 <span className="text-[10px] font-semibold text-white drop-shadow max-w-[54px] truncate">
@@ -1892,13 +1943,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       {/* Bottom Host Profile Picture + Info + Join CTA */}
                       <div className="absolute bottom-3.5 left-3.5 right-3.5 space-y-3">
                         <div className="flex items-center gap-3">
-                          <img
+                          <UserAvatar
                             src={creator.avatar}
-                            alt={creator.name}
-                            loading="lazy"
-                            decoding="async"
+                            name={creator.name}
+                            email={creator.email}
                             className="h-12 w-12 rounded-full object-cover border-2 border-[#7C3AED] shrink-0"
-                            referrerPolicy="no-referrer"
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
@@ -1933,49 +1982,92 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           ref={feedContainerRef}
           className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar"
         >
-          {visibleVideos.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center px-6 text-center">
-              <p className="text-base font-semibold text-white">
-                {followedAccounts.length > 0
-                  ? 'No videos from followed accounts yet'
-                  : 'You are not following anyone yet'}
-              </p>
-              <p className="text-xs text-zinc-400 mt-1.5 mb-4">
-                {followedAccounts.length > 0
-                  ? `You follow ${followedAccounts.length} account${followedAccounts.length === 1 ? '' : 's'}. Manage them or explore For You.`
-                  : 'Switch to For You or follow creators to see their latest videos here.'}
-              </p>
-              <div className="flex items-center gap-2.5">
-                {followedAccounts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowFollowingSheet(true)}
-                    className="min-h-[44px] px-4 rounded-xl bg-zinc-900 border border-zinc-700 text-white text-sm font-semibold"
-                  >
-                    Following ({followedAccounts.length})
-                  </button>
-                )}
+          {videosError && (
+            <div className="fixed top-[84px] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-md rounded-xl bg-red-950/90 border border-red-500/40 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-red-200 shadow-lg backdrop-blur-md">
+              <span className="truncate">{videosError}</span>
+              {onRetryLoadVideos && (
                 <button
                   type="button"
-                  onClick={() => setFeedTab('for-you')}
-                  className="min-h-[44px] px-5 rounded-xl bg-[#7C3AED] text-white text-sm font-semibold"
+                  onClick={onRetryLoadVideos}
+                  className="shrink-0 px-2.5 py-1 rounded-lg bg-red-500/25 hover:bg-red-500/40 font-bold text-white"
                 >
-                  Explore For You
+                  Retry
                 </button>
-              </div>
+              )}
             </div>
+          )}
+
+          {videosLoading && visibleVideos.length > 0 && (
+            <div className="fixed top-[84px] right-4 z-30 pointer-events-none rounded-full bg-zinc-950/85 border border-zinc-800 px-3 py-1 flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200 backdrop-blur-md">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A78BFA]" />
+              <span>Syncing videos...</span>
+            </div>
+          )}
+
+          {visibleVideos.length === 0 ? (
+            videosLoading ? (
+              <div className="h-full flex flex-col items-center justify-center gap-3 px-6 text-center">
+                <Loader2 className="h-8 w-8 animate-spin text-[#A78BFA]" />
+                <p className="text-sm font-semibold text-zinc-200">Loading videos...</p>
+              </div>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center px-6 text-center">
+                <p className="text-base font-semibold text-white">
+                  {feedTab === 'following'
+                    ? followedAccounts.length > 0
+                      ? 'No videos from followed accounts yet'
+                      : 'You are not following anyone yet'
+                    : 'No videos available yet'}
+                </p>
+                <p className="text-xs text-zinc-400 mt-1.5 mb-4">
+                  {feedTab === 'following'
+                    ? followedAccounts.length > 0
+                      ? `You follow ${followedAccounts.length} account${followedAccounts.length === 1 ? '' : 's'}. Manage them or explore For You.`
+                      : 'Switch to For You or follow creators to see their latest videos here.'
+                    : 'Tap + in the bottom navigation to upload or add a video link.'}
+                </p>
+                <div className="flex items-center gap-2.5">
+                  {feedTab === 'following' && followedAccounts.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowFollowingSheet(true)}
+                      className="min-h-[44px] px-4 rounded-xl bg-zinc-900 border border-zinc-700 text-white text-sm font-semibold"
+                    >
+                      Following ({followedAccounts.length})
+                    </button>
+                  )}
+                  {feedTab === 'following' ? (
+                    <button
+                      type="button"
+                      onClick={() => setFeedTab('for-you')}
+                      className="min-h-[44px] px-5 rounded-xl bg-[#7C3AED] text-white text-sm font-semibold"
+                    >
+                      Explore For You
+                    </button>
+                  ) : onRetryLoadVideos ? (
+                    <button
+                      type="button"
+                      onClick={onRetryLoadVideos}
+                      className="min-h-[44px] px-5 rounded-xl bg-[#7C3AED] text-white text-sm font-semibold"
+                    >
+                      Refresh Feed
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            )
           ) : (
             visibleVideos.map((video, index) => {
               const baseVideoId = getBaseVideoId(video.id);
               const baseVideoObj = { ...video, id: baseVideoId };
               const creator: User = getUserById(video.creatorId) || {
                 id: video.creatorId,
-                name: 'SPARK Creator',
-                handle: '@sparkcreator',
+                name: 'Creator',
+                handle: '@creator',
                 phone: '',
                 role: 'creator',
                 country: currentUser.country || 'Uganda',
-                avatar: '/assets/aistudio/Screenshot_20261127-224100__1___1__22686f34.png',
+                avatar: '',
                 bio: '',
                 skills: [],
                 rating: 0,
@@ -2037,8 +2129,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             }}
                             src={activeSrc}
                             poster={video.coverUrl}
-                            autoPlay={isActiveCard && !isPaused}
                             loop
+                            muted={feedMuted}
                             playsInline
                             preload={isActiveCard || isInPreloadWindow ? 'auto' : 'metadata'}
                             onLoadedData={() => {
@@ -2060,10 +2152,18 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                               setUnavailableIds((prev) =>
                                 prev[video.id] ? { ...prev, [video.id]: false } : prev
                               );
-                              if (isActiveCard && !isPaused && e.currentTarget.paused) {
-                                e.currentTarget.muted = false;
-                                e.currentTarget.play().catch(() => {
+                              if (
+                                isActiveCard &&
+                                !modalBlocking &&
+                                !pausedIdsRef.current[video.id] &&
+                                e.currentTarget.paused
+                              ) {
+                                e.currentTarget.muted = feedMutedRef.current;
+                                e.currentTarget.play().catch((err) => {
+                                  if (err?.name === 'AbortError') return;
                                   e.currentTarget.muted = true;
+                                  setFeedMuted(true);
+                                  soundEngine.setMuted(true);
                                   e.currentTarget.play().catch(() => {});
                                 });
                               }
@@ -2078,6 +2178,22 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                 prev[video.id] ? { ...prev, [video.id]: false } : prev
                               );
                             }}
+                            onPlay={(e) => {
+                              if (isActiveCard && !pausedIdsRef.current[video.id]) {
+                                startOrSyncMusicForVideo(video, e.currentTarget, e.currentTarget.muted || feedMutedRef.current);
+                              }
+                            }}
+                            onPause={() => {
+                              if (isActiveCard) {
+                                soundEngine.pause();
+                              }
+                            }}
+                            onSeeked={(e) => {
+                              if (isActiveCard) {
+                                const offsetSec = Math.max(0, e.currentTarget.currentTime - (video.trimStartSec || 0));
+                                soundEngine.syncToVideoTime(offsetSec, video.soundStartSec || 0, e.currentTarget.paused);
+                              }
+                            }}
                             onError={() => {
                               if (isActiveCard) {
                                 triggerVideoRetry(video.id, video);
@@ -2085,13 +2201,16 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             }}
                             onStalled={() => {
                               const el = videoRefs.current[video.id];
-                              if (isActiveCard && el && el.readyState < 2) {
+                              if (isActiveCard && el && el.readyState < 2 && el.currentTime === 0 && el.paused) {
                                 triggerVideoRetry(video.id, video);
                               }
                             }}
-                            onEnded={() => {
+                            onEnded={(e) => {
                               const barEl = progressBarRefs.current[video.id];
                               if (barEl) barEl.style.width = '100%';
+                              if (isActiveCard && !e.currentTarget.loop) {
+                                soundEngine.stop();
+                              }
                               if (!completedIdsRef.current.has(baseVideoId)) {
                                 completedIdsRef.current.add(baseVideoId);
                                 onTrackVideoView?.(baseVideoId, { completed: true });
@@ -2100,22 +2219,45 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             }}
                             onTimeUpdate={(e) => {
                               const el = e.currentTarget;
-                              if (
-                                typeof video.trimStartSec === 'number' &&
-                                video.trimStartSec > 0 &&
-                                el.currentTime < video.trimStartSec
-                              ) {
-                                el.currentTime = video.trimStartSec;
+                              const trimStart =
+                                typeof video.trimStartSec === 'number' && video.trimStartSec > 0
+                                  ? video.trimStartSec
+                                  : 0;
+                              if (trimStart > 0 && el.currentTime < trimStart) {
+                                el.currentTime = trimStart;
                               }
                               const effectiveEnd =
                                 typeof video.trimEndSec === 'number' && video.trimEndSec > 0
                                   ? Math.min(video.trimEndSec, el.duration || video.trimEndSec)
                                   : el.duration;
+
+                              const prevTime = lastVideoTimeRef.current[video.id] ?? 0;
+                              lastVideoTimeRef.current[video.id] = el.currentTime;
+                              if (isActiveCard && prevTime > el.currentTime + 0.5) {
+                                soundEngine.syncToVideoTime(
+                                  Math.max(0, el.currentTime - trimStart),
+                                  video.soundStartSec || 0,
+                                  el.paused
+                                );
+                              }
+
                               if (effectiveEnd > 0 && el.currentTime >= effectiveEnd - 0.5) {
                                 if (!completedIdsRef.current.has(baseVideoId)) {
                                   completedIdsRef.current.add(baseVideoId);
                                   onTrackVideoView?.(baseVideoId, { completed: true });
                                   recordWatchEvent(baseVideoObj, effectiveEnd, true);
+                                }
+                              }
+                              if (
+                                typeof video.trimEndSec === 'number' &&
+                                video.trimEndSec > 0 &&
+                                effectiveEnd > trimStart &&
+                                el.currentTime >= effectiveEnd - 0.08
+                              ) {
+                                el.currentTime = trimStart;
+                                lastVideoTimeRef.current[video.id] = trimStart;
+                                if (isActiveCard) {
+                                  soundEngine.syncToVideoTime(0, video.soundStartSec || 0, el.paused);
                                 }
                               }
                             }}
@@ -2176,6 +2318,36 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         <div className="absolute top-[98px] right-3 z-15 pointer-events-none select-none px-2 py-0.5 rounded bg-black/35 backdrop-blur-[2px] text-[10px] font-bold tracking-wide text-white/75">
                           SPARK · {creator.handle}
                         </div>
+
+                        {/* Mute / Unmute Audio Toggle (Synced across original audio & attached music) */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextMuted = !feedMuted;
+                            userExplicitMuteRef.current = nextMuted;
+                            setFeedMuted(nextMuted);
+                            soundEngine.setMuted(nextMuted);
+                            const activeEl = videoRefs.current[video.id];
+                            if (activeEl) {
+                              activeEl.muted = nextMuted;
+                              if (!nextMuted && activeEl.paused && !isPaused) {
+                                activeEl.play().catch(() => {});
+                              }
+                            }
+                            if (!nextMuted && !isPaused) {
+                              startOrSyncMusicForVideo(video, activeEl, false);
+                            }
+                          }}
+                          aria-label={feedMuted ? 'Unmute audio' : 'Mute audio'}
+                          className="absolute top-[128px] right-3 z-25 h-9 w-9 rounded-full bg-black/55 hover:bg-black/75 backdrop-blur-md border border-white/20 flex items-center justify-center text-white shadow-md transition-colors"
+                        >
+                          {feedMuted ? (
+                            <VolumeX className="h-4 w-4 text-rose-400" />
+                          ) : (
+                            <Volume2 className="h-4 w-4 text-white" />
+                          )}
+                        </button>
                       </div>
 
                       {/* Bottom Caption Readability Scrim */}
@@ -2378,13 +2550,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         aria-label={`${creator.name} audio`}
                         className="mt-0.5 h-8 w-8 rounded-lg overflow-hidden border-2 border-white/90 shadow-md shrink-0"
                       >
-                        <img
+                        <UserAvatar
                           src={creator.avatar}
-                          alt={creator.name}
-                          loading="lazy"
-                          decoding="async"
+                          name={creator.name}
+                          email={creator.email}
                           className="h-full w-full object-cover"
-                          referrerPolicy="no-referrer"
                         />
                       </button>
                     </div>
@@ -2406,13 +2576,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           onClick={() => onOpenProfile(creator.id)}
                           className="flex items-center gap-2 min-w-0 text-left"
                         >
-                          <img
+                          <UserAvatar
                             src={creator.avatar}
-                            alt={creator.name}
-                            loading="lazy"
-                            decoding="async"
+                            name={creator.name}
+                            email={creator.email}
                             className="h-9 w-9 rounded-full object-cover border border-white/85 shrink-0"
-                            referrerPolicy="no-referrer"
                           />
                           <div className="flex items-center gap-1 min-w-0">
                             <span className="font-display font-bold text-sm text-white truncate drop-shadow">
@@ -2506,15 +2674,54 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       </div>
                     </div>
 
-                    {/* Video Playback Progress Bar (Left-to-Right White) */}
-                    <div className="absolute bottom-0 left-0 right-0 z-30 h-[2.5px] bg-white/25 pointer-events-none">
-                      <div
-                        ref={(el) => {
-                          progressBarRefs.current[video.id] = el;
-                        }}
-                        className="h-full bg-white"
-                        style={{ width: '0%' }}
-                      />
+                    {/* Interactive Seekable Video Playback Progress Bar */}
+                    <div
+                      role="slider"
+                      aria-label="Seek video progress"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const videoEl = videoRefs.current[video.id];
+                        if (!videoEl) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        if (rect.width <= 0) return;
+                        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const rawDuration = Number.isFinite(videoEl.duration) ? videoEl.duration : 0;
+                        const trimStart =
+                          typeof video.trimStartSec === 'number' && video.trimStartSec > 0
+                            ? video.trimStartSec
+                            : 0;
+                        const trimEnd =
+                          typeof video.trimEndSec === 'number' && video.trimEndSec > trimStart
+                            ? Math.min(video.trimEndSec, rawDuration || video.trimEndSec)
+                            : rawDuration;
+                        const span = Math.max(0, trimEnd - trimStart);
+                        if (span <= 0) return;
+                        const nextTime = trimStart + ratio * span;
+                        videoEl.currentTime = nextTime;
+                        lastVideoTimeRef.current[video.id] = nextTime;
+                        const barEl = progressBarRefs.current[video.id];
+                        if (barEl) barEl.style.width = `${(ratio * 100).toFixed(2)}%`;
+                        if (isActiveCard) {
+                          soundEngine.syncToVideoTime(
+                            Math.max(0, nextTime - trimStart),
+                            video.soundStartSec || 0,
+                            videoEl.paused
+                          );
+                        }
+                      }}
+                      className="group absolute bottom-0 left-0 right-0 z-30 h-5 flex items-end cursor-pointer"
+                    >
+                      <div className="w-full h-[3px] group-hover:h-[5px] transition-all bg-white/25 overflow-hidden">
+                        <div
+                          ref={(el) => {
+                            progressBarRefs.current[video.id] = el;
+                          }}
+                          className="h-full bg-white"
+                          style={{ width: '0%' }}
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -2632,6 +2839,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     <video
                       src={story.mediaUrl}
                       autoPlay
+                      muted
                       loop
                       playsInline
                       preload="metadata"
@@ -2688,17 +2896,17 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     {creator && (
-                      <img
+                      <UserAvatar
                         src={creator.avatar}
-                        alt={creator.name}
+                        name={creator.name}
+                        email={creator.email}
                         className="h-9 w-9 rounded-full object-cover border border-white/40"
-                        referrerPolicy="no-referrer"
                       />
                     )}
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <p className="text-xs font-bold text-white truncate">
-                          {creator?.name || 'SPARK Creator'}
+                          {creator?.name || 'Creator'}
                         </p>
                         {creator && <VerifiedBadge followersCount={creator.followersCount} size="sm" />}
                       </div>

@@ -15,16 +15,16 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { SPARK_LOGO } from '../data/seedData';
+import { SPARK_LOGO, TRENDING_SOUNDS } from '../data/seedData';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import {
   buildVideoShareData,
   copyTextToClipboard,
   triggerNativeShare,
 } from '../lib/shareUtils';
-import { getFilterClassName, playSparkEndingSound } from '../lib/soundPlayer';
-import { fetchVideosFromSupabase } from '../lib/supabase';
-import { User, VideoPost } from '../types';
+import { getFilterClassName, soundEngine } from '../lib/soundPlayer';
+import { fetchSoundsFromSupabase, fetchVideosFromSupabase } from '../lib/supabase';
+import { SoundTrack, User, VideoPost } from '../types';
 import { OverlayStaticRenderer } from './OverlayStudioLayer';
 import { getCropFrameClass } from './PostEditScreen';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -47,15 +47,112 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
   const [creator, setCreator] = useState<User | null>(() =>
     localMatch ? initialUsers.find((u) => u.id === localMatch.creatorId) || null : null
   );
+  const [uploadedSounds, setUploadedSounds] = useState<SoundTrack[]>([]);
   const [loading, setLoading] = useState(!localMatch);
   const [paused, setPaused] = useState(false);
-  const [muted, setMuted] = useState(true);
+  const [muted, setMuted] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const userExplicitMuteRef = useRef(false);
+  const mutedRef = useRef(false);
+  mutedRef.current = muted;
+  const { isInstalled, isIOS, install, isInstallable } = usePWAInstall();
 
+  const resolveLandingTrack = (vid?: VideoPost | null): SoundTrack | null => {
+    if (!vid) return null;
+    const cleanName = vid.soundName?.trim();
+    const matchedById: SoundTrack | undefined = vid.soundId
+      ? uploadedSounds.find((s) => s.id === vid.soundId) ||
+        TRENDING_SOUNDS.find((s) => s.id === vid.soundId)
+      : undefined;
+    if (vid.soundPreviewUrl) {
+      return {
+        ...(matchedById || {
+          id: vid.soundId || `ext-${vid.id}`,
+          title: cleanName || 'Music',
+          artist: '',
+          duration: '3:00',
+          durationSec: vid.soundDurationSec || 180,
+          bpm: 110,
+          notes: [],
+          isFullSong: true,
+        }),
+        id: vid.soundId || matchedById?.id || `ext-${vid.id}`,
+        title: cleanName || matchedById?.title || 'Music',
+        previewUrl: vid.soundPreviewUrl,
+        durationSec: vid.soundDurationSec || matchedById?.durationSec || 180,
+        isFullSong: true,
+      };
+    }
+    if (matchedById) return matchedById;
+    if (
+      cleanName &&
+      cleanName.toLowerCase() !== 'no music' &&
+      cleanName.toLowerCase() !== 'original sound'
+    ) {
+      const lower = cleanName.toLowerCase();
+      return (
+        uploadedSounds.find((s) => s.title.toLowerCase() === lower) ||
+        TRENDING_SOUNDS.find(
+          (s) =>
+            s.title.toLowerCase() === lower ||
+            `${s.title} - ${s.artist}`.toLowerCase() === lower
+        ) ||
+        null
+      );
+    }
+    return null;
+  };
+
+  const syncLandingMusic = (vid: VideoPost, el?: HTMLVideoElement | null, isMutedOverride?: boolean) => {
+    const track = resolveLandingTrack(vid);
+    if (!track) {
+      soundEngine.stop();
+      return;
+    }
+    const trimSpan =
+      typeof vid.trimEndSec === 'number' && vid.trimEndSec > 0
+        ? Math.min(360, Math.max(1, vid.trimEndSec - (vid.trimStartSec || 0)))
+        : undefined;
+    soundEngine.playLoop(track, {
+      volume: (vid.soundVolume ?? 85) / 100,
+      muted: isMutedOverride ?? mutedRef.current,
+      startSec: vid.soundStartSec || 0,
+      maxSegmentSec: trimSpan,
+      loop: true,
+      preserveIfSame: true,
+    });
+    if (el) {
+      const offsetSec = Math.max(0, el.currentTime - (vid.trimStartSec || 0));
+      soundEngine.syncToVideoTime(offsetSec, vid.soundStartSec || 0, el.paused);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      fetch('/api/sounds').then((r) => (r.ok ? r.json() : [])).catch(() => []),
+      fetchSoundsFromSupabase(50).catch(() => []),
+    ]).then(([apiList, supaList]) => {
+      if (!active) return;
+      const merged: SoundTrack[] = [];
+      const seen = new Set<string>();
+      for (const s of [...(Array.isArray(supaList) ? supaList : []), ...(Array.isArray(apiList) ? apiList : [])]) {
+        if (s && s.id && !seen.has(s.id)) {
+          seen.add(s.id);
+          merged.push(s);
+        }
+      }
+      setUploadedSounds(merged);
+    });
+    return () => {
+      active = false;
+      soundEngine.stop();
+    };
+  }, []);
 
   useEffect(() => {
     const match = initialVideos.find((v) => v.id === videoId);
@@ -98,19 +195,79 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
     };
   }, [videoId, initialVideos, initialUsers]);
 
+  // Sync mute state cleanly to <video> and soundEngine
+  useEffect(() => {
+    soundEngine.setMuted(muted);
+    if (videoRef.current) {
+      videoRef.current.muted = muted;
+    }
+  }, [muted]);
+
+  // Start music for active video or photo post
+  useEffect(() => {
+    if (!video) {
+      soundEngine.stop();
+      return;
+    }
+    if (paused) {
+      soundEngine.pause();
+      return;
+    }
+    if (video.isVideoFile) {
+      const el = videoRef.current;
+      if (el) {
+        el.playbackRate = video.playbackRate || 1;
+        el.volume = Math.max(0, Math.min(1, (video.originalVolume ?? 100) / 100));
+        el.muted = mutedRef.current;
+        if (el.paused) {
+          el.play()
+            .then(() => {
+              syncLandingMusic(video, el, el.muted);
+            })
+            .catch(() => {
+              el.muted = true;
+              setMuted(true);
+              soundEngine.setMuted(true);
+              el.play().catch(() => {});
+            });
+        } else {
+          syncLandingMusic(video, el, el.muted);
+        }
+      }
+    } else {
+      syncLandingMusic(video, null, mutedRef.current);
+    }
+  }, [video, paused, uploadedSounds]);
+
   const handleTogglePlay = () => {
+    if (!video) return;
     const el = videoRef.current;
     if (!el) {
       setPaused((p) => !p);
       return;
     }
-    if (el.paused) {
+    if (el.muted && !userExplicitMuteRef.current && !el.paused) {
       el.muted = false;
       setMuted(false);
+      soundEngine.setMuted(false);
+      syncLandingMusic(video, el, false);
+      return;
+    }
+    if (el.paused || el.ended) {
+      if (el.ended) {
+        el.currentTime = typeof video.trimStartSec === 'number' && video.trimStartSec > 0 ? video.trimStartSec : 0;
+      }
+      if (!userExplicitMuteRef.current) {
+        el.muted = false;
+        setMuted(false);
+        soundEngine.setMuted(false);
+      }
       el.play().catch(() => {});
       setPaused(false);
+      syncLandingMusic(video, el, userExplicitMuteRef.current);
     } else {
       el.pause();
+      soundEngine.pause();
       setPaused(true);
     }
   };
@@ -142,9 +299,10 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
     window.setTimeout(() => setCopied(false), 2000);
   };
 
-  const creatorName = creator?.name || 'SPARK Creator';
+  const creatorName = creator?.name || 'Creator';
   const creatorHandle = creator?.handle || '@spark';
   const creatorAvatar = creator?.avatar || SPARK_LOGO;
+  const hasAttachedMusic = Boolean(resolveLandingTrack(video));
 
   return (
     <div className="min-h-dvh w-full bg-black text-white flex flex-col items-center justify-between overflow-hidden">
@@ -241,27 +399,55 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
                   autoPlay
                   playsInline
                   muted={muted}
-                  onEnded={() => {}}
+                  onLoadedMetadata={(e) => {
+                    e.currentTarget.playbackRate = video.playbackRate || 1;
+                    e.currentTarget.volume = Math.max(0, Math.min(1, (video.originalVolume ?? 100) / 100));
+                  }}
+                  onPlay={(e) => {
+                    if (!paused) {
+                      syncLandingMusic(video, e.currentTarget, e.currentTarget.muted || mutedRef.current);
+                    }
+                  }}
+                  onPause={() => {
+                    soundEngine.pause();
+                  }}
+                  onSeeked={(e) => {
+                    const trimStart = typeof video.trimStartSec === 'number' && video.trimStartSec > 0 ? video.trimStartSec : 0;
+                    const offsetSec = Math.max(0, e.currentTarget.currentTime - trimStart);
+                    soundEngine.syncToVideoTime(offsetSec, video.soundStartSec || 0, e.currentTarget.paused);
+                  }}
+                  onEnded={() => {
+                    if (progressBarRef.current) progressBarRef.current.style.width = '100%';
+                    setPaused(true);
+                    soundEngine.stop();
+                  }}
                   onTimeUpdate={(e) => {
                     const el = e.currentTarget;
-                    if (
-                      typeof video.trimStartSec === 'number' &&
-                      video.trimStartSec > 0 &&
-                      el.currentTime < video.trimStartSec
-                    ) {
-                      el.currentTime = video.trimStartSec;
+                    const trimStart =
+                      typeof video.trimStartSec === 'number' && video.trimStartSec > 0
+                        ? video.trimStartSec
+                        : 0;
+                    if (trimStart > 0 && el.currentTime < trimStart) {
+                      el.currentTime = trimStart;
                     }
                     const effectiveEnd =
-                      typeof video.trimEndSec === 'number' && video.trimEndSec > 0
+                      typeof video.trimEndSec === 'number' && video.trimEndSec > trimStart
                         ? Math.min(video.trimEndSec, el.duration || video.trimEndSec)
                         : el.duration;
+                    const span = Math.max(0, (effectiveEnd || 0) - trimStart);
+                    if (progressBarRef.current && span > 0) {
+                      const pct = Math.max(0, Math.min(100, ((el.currentTime - trimStart) / span) * 100));
+                      progressBarRef.current.style.width = `${pct.toFixed(2)}%`;
+                    }
                     if (
                       typeof video.trimEndSec === 'number' &&
                       video.trimEndSec > 0 &&
-                      effectiveEnd > 0 &&
+                      effectiveEnd > trimStart &&
                       el.currentTime >= effectiveEnd - 0.08
                     ) {
-                      // no-op
+                      el.pause();
+                      soundEngine.stop();
+                      setPaused(true);
                     }
                   }}
                   className={`h-full w-full object-cover ${getFilterClassName(video.filterId)}`}
@@ -298,8 +484,6 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
               <OverlayStaticRenderer overlays={video.overlays} />
             </div>
 
-
-
             {paused && (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                 <div className="h-16 w-16 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center text-white border border-white/20">
@@ -309,17 +493,22 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
             )}
 
             {/* Sound Toggle */}
-            {video.isVideoFile && (
+            {(video.isVideoFile || hasAttachedMusic) && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   const el = videoRef.current;
                   const next = !muted;
+                  userExplicitMuteRef.current = next;
                   setMuted(next);
+                  soundEngine.setMuted(next);
                   if (el) {
                     el.muted = next;
-                    if (!next) el.play().catch(() => {});
+                    if (!next && el.paused && !paused) el.play().catch(() => {});
+                  }
+                  if (!next && !paused) {
+                    syncLandingMusic(video, el, false);
                   }
                 }}
                 aria-label={muted ? 'Unmute video' : 'Mute video'}
@@ -409,6 +598,50 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
                 <span className="truncate">{video.soundName || 'Original Sound'}</span>
               </div>
             </div>
+
+            {/* Interactive Seekable Progress Bar */}
+            {video.isVideoFile && (
+              <div
+                role="slider"
+                aria-label="Seek video progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const el = videoRef.current;
+                  if (!el) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  if (rect.width <= 0) return;
+                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                  const trimStart = typeof video.trimStartSec === 'number' && video.trimStartSec > 0 ? video.trimStartSec : 0;
+                  const trimEnd =
+                    typeof video.trimEndSec === 'number' && video.trimEndSec > trimStart
+                      ? Math.min(video.trimEndSec, el.duration || video.trimEndSec)
+                      : el.duration;
+                  const span = Math.max(0, (trimEnd || 0) - trimStart);
+                  if (span <= 0) return;
+                  const nextTime = trimStart + ratio * span;
+                  el.currentTime = nextTime;
+                  if (progressBarRef.current) {
+                    progressBarRef.current.style.width = `${(ratio * 100).toFixed(2)}%`;
+                  }
+                  soundEngine.syncToVideoTime(
+                    Math.max(0, nextTime - trimStart),
+                    video.soundStartSec || 0,
+                    el.paused
+                  );
+                }}
+                className="group absolute bottom-0 left-0 right-0 z-30 h-5 flex items-end cursor-pointer"
+              >
+                <div className="w-full h-[3px] group-hover:h-[5px] transition-all bg-white/25 overflow-hidden">
+                  <div
+                    ref={progressBarRef}
+                    className="h-full bg-white"
+                    style={{ width: '0%' }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
       </main>

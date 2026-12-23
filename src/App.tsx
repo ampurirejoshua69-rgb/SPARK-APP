@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Camera,
@@ -9,6 +9,7 @@ import {
   Film,
   Home,
   Image as ImageIcon,
+  Link2,
   Loader2,
   MessageCircle,
   Plus,
@@ -43,10 +44,40 @@ import {
   sparkRealtime,
 } from './lib/realtime';
 import {
-  fetchVideosFromSupabase,
+  blockUserInSupabase,
+  decryptBusinessMessageEnvelope,
+  decryptInboxNotificationPreview,
+  deleteBusinessMessageForEveryoneInSupabase,
+  editEncryptedBusinessMessageInSupabase,
+  encryptBusinessMessagePayload,
+  ensureDeviceE2EKeys,
+  fetchBlockedUserIdsFromSupabase,
+  fetchNotificationPreferencesFromSupabase,
+  fetchUserVideosFromSupabase,
+  fetchVideosFromSupabaseWithStatus,
+  formatChatClockTime,
+  getSupabaseAuthSession,
+  isSupabaseConfigured,
+  isValidRemoteVideoUrl,
   loadAppState,
+  loadEncryptedBusinessInboxFromSupabase,
+  makeBusinessThreadId,
+  mapSupabaseAuthUserToSparkUser,
+  markSupabaseInboxNotificationRead,
+  onSupabaseAuthChange,
+  removeMessageReactionInSupabase,
+  reportBusinessMessageInSupabase,
   saveAppState,
+  saveNotificationPreferencesToSupabase,
+  saveSupabaseUserProfile,
   saveVideoToSupabase,
+  sendEncryptedBusinessMessageToSupabase,
+  signOutSupabaseAuth,
+  subscribeToSupabaseBusinessRealtime,
+  unblockUserInSupabase,
+  updateSupabaseBusinessMessageStatus,
+  uploadSignupProfilePicture,
+  upsertMessageReactionInSupabase,
 } from './lib/supabase';
 import {
   AppState,
@@ -69,6 +100,7 @@ import {
   LiveCategory,
   LiveStream,
   MediaOverlayItem,
+  MessageReaction,
   NavTab,
   NotificationItem,
   NotificationPreferences,
@@ -84,7 +116,15 @@ import {
   VideoPost,
 } from './types';
 import { SplashScreen } from './components/SplashScreen';
-import { AuthScreen } from './components/AuthScreen';
+import {
+  AuthScreen,
+  readAndClearPendingGoogleSignupDraft,
+} from './components/AuthScreen';
+import {
+  resolveSupabaseAvatarUrl,
+  resolveSupabaseDisplayName,
+  UserAvatar,
+} from './components/UserAvatar';
 import { HomeFeed } from './components/HomeFeed';
 import { DiscoverView } from './components/DiscoverView';
 import { CreateView } from './components/CreateView';
@@ -127,7 +167,7 @@ function readSavedAccountHint(): SavedAccountHint | null {
 }
 
 function writeSavedAccountHint(user: User | null): void {
-  if (!user || user.id === 'user-demo') return;
+  if (!user) return;
   try {
     const hint: SavedAccountHint = {
       name: user.name,
@@ -171,7 +211,10 @@ export default function App() {
     const local = loadAppState();
     return {
       ...local,
-      currentUserId: getAuthToken() ? local.currentUserId : null,
+      currentUserId:
+        getAuthToken() && local.currentUserId !== 'user-demo'
+          ? local.currentUserId
+          : null,
       adminEmail: getAdminToken() ? local.adminEmail : null,
     };
   });
@@ -198,6 +241,14 @@ export default function App() {
   const [postInitialStep, setPostInitialStep] = useState<'edit' | 'post'>('edit');
   const [showPlusChooser, setShowPlusChooser] = useState(false);
   const [plusUploadError, setPlusUploadError] = useState<string | null>(null);
+  const [showAddUrlForm, setShowAddUrlForm] = useState(false);
+  const [pasteTitle, setPasteTitle] = useState('');
+  const [pasteVideoUrl, setPasteVideoUrl] = useState('');
+  const [pasteThumbUrl, setPasteThumbUrl] = useState('');
+  const [pasteSaving, setPasteSaving] = useState(false);
+  const [pasteError, setPasteError] = useState<string | null>(null);
+  const [videosLoading, setVideosLoading] = useState(false);
+  const [videosError, setVideosError] = useState<string | null>(null);
   const [postBannerToast, setPostBannerToast] = useState<string | null>(null);
   const [backgroundUpload, setBackgroundUpload] = useState<BackgroundUploadJob | null>(null);
   const [pinnedPostedVideoSignal, setPinnedPostedVideoSignal] = useState<{
@@ -229,8 +280,14 @@ export default function App() {
   const uploadCompleteTimerRef = useRef<number | null>(null);
   const typingClearTimerRef = useRef<number | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
+  const activeTabRef = useRef<NavTab>('home');
+  const currentUserIdRef = useRef<string | null>(null);
+  const usersRef = useRef<User[]>([]);
   const sessionLoggedRef = useRef(false);
   activeThreadIdRef.current = activeThreadId;
+  activeTabRef.current = activeTab;
+  currentUserIdRef.current = state.currentUserId;
+  usersRef.current = state.users;
 
   useEffect(() => {
     return () => {
@@ -318,28 +375,104 @@ export default function App() {
     }
   };
 
-  // Bootstrap multi-user server state & merge Supabase `videos` in parallel on mount
+  const loadRemoteVideosFromSupabase = useCallback(async (userId?: string | null) => {
+    if (!isSupabaseConfigured) return;
+    setVideosLoading(true);
+    setVideosError(null);
+    try {
+      const [feedRes, userRes] = await Promise.all([
+        fetchVideosFromSupabaseWithStatus(60),
+        userId ? fetchUserVideosFromSupabase(userId, 100) : Promise.resolve({ videos: [], error: null }),
+      ]);
+      const combinedError = userRes.error || feedRes.error || null;
+      if (combinedError) {
+        setVideosError(combinedError);
+      }
+      const mergedRemote: VideoPost[] = [];
+      const seenRemoteIds = new Set<string>();
+      for (const rv of [...userRes.videos, ...feedRes.videos]) {
+        if (!rv?.id || seenRemoteIds.has(rv.id)) continue;
+        seenRemoteIds.add(rv.id);
+        mergedRemote.push(rv);
+      }
+      if (mergedRemote.length > 0) {
+        setState((prev) => {
+          const remoteById = new Map(mergedRemote.map((rv) => [rv.id, rv]));
+          const updatedExisting = prev.videos.map((ev) => {
+            const rv = remoteById.get(ev.id);
+            if (!rv) return ev;
+            remoteById.delete(ev.id);
+            return {
+              ...ev,
+              title: rv.title || ev.title,
+              mediaUrl: rv.mediaUrl || ev.mediaUrl,
+              coverUrl: rv.coverUrl || ev.coverUrl,
+              creatorId: rv.creatorId || ev.creatorId,
+              createdAt: rv.createdAt || ev.createdAt,
+              likesCount: Math.max(ev.likesCount || 0, rv.likesCount || 0),
+              viewsCount: Math.max(ev.viewsCount || 0, rv.viewsCount || 0),
+            };
+          });
+          const freshRemote = Array.from(remoteById.values());
+          return {
+            ...prev,
+            videos: [...freshRemote, ...updatedExisting],
+          };
+        });
+      }
+    } catch (err) {
+      setVideosError(err instanceof Error ? err.message : 'Failed to load videos from Supabase.');
+    } finally {
+      setVideosLoading(false);
+    }
+  }, []);
+
+  // Re-fetch the signed-in user's videos from Supabase after login / session restore
+  useEffect(() => {
+    if (!state.currentUserId || state.currentUserId === 'user-demo') return;
+    void loadRemoteVideosFromSupabase(state.currentUserId);
+  }, [state.currentUserId, loadRemoteVideosFromSupabase]);
+
+  // Bootstrap multi-user server state, Supabase Auth session & Supabase `videos` on mount
   useEffect(() => {
     const existingToken = getAuthToken();
     if (existingToken) {
       setAuthToken(existingToken);
     }
     let cancelled = false;
-    void hydrateFromServer();
-    void fetchVideosFromSupabase(60).then((remoteVideos) => {
-      if (cancelled || remoteVideos.length === 0) return;
-      setState((prev) => {
-        const existingIds = new Set(prev.videos.map((v) => v.id));
-        const fresh = remoteVideos.filter((rv) => !existingIds.has(rv.id));
-        if (fresh.length === 0) return prev;
-        return {
+    void hydrateFromServer().then(async () => {
+      if (cancelled || !isSupabaseConfigured) return;
+      const session = await getSupabaseAuthSession();
+      if (cancelled) return;
+      if (session) {
+        await applySupabaseSession(session, undefined, false);
+      } else {
+        // Require a real Supabase Auth session to enter the app
+        setAuthToken(null);
+        setState((prev) => ({
           ...prev,
-          videos: [...fresh, ...prev.videos],
-        };
-      });
+          currentUserId: null,
+        }));
+      }
     });
+    const unsubscribeSupabaseAuth = onSupabaseAuthChange((event, session) => {
+      if (cancelled) return;
+      if (event === 'SIGNED_IN' && session) {
+        void applySupabaseSession(session, undefined, true);
+      } else if (event === 'TOKEN_REFRESHED' && session) {
+        void applySupabaseSession(session, undefined, false);
+      } else if (event === 'SIGNED_OUT') {
+        setAuthToken(null);
+        setState((prev) => ({
+          ...prev,
+          currentUserId: null,
+        }));
+      }
+    });
+    void loadRemoteVideosFromSupabase(null);
     return () => {
       cancelled = true;
+      unsubscribeSupabaseAuth();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -551,42 +684,105 @@ export default function App() {
 
       if (event === 'chat:message') {
         const threadId = String(payload.threadId || '');
-        const message = payload.message as ChatMessage | undefined;
-        if (!threadId || !message?.id) return;
-        const lastMessage = String(payload.lastMessage || message.text || '');
-        const lastMessageTime = String(payload.lastMessageTime || message.timestamp || '');
+        const rawMessage = payload.message as ChatMessage | undefined;
+        if (!threadId || !rawMessage?.id) return;
+        const lastMessageTime = String(payload.lastMessageTime || rawMessage.timestamp || '');
         const unreadIncrement = Number(payload.unreadIncrement || 0);
         const participantId = String(payload.participantId || '');
 
-        setState((prev) => {
-          const exists = prev.chats.some((c) => c.id === threadId);
-          const isOpenThread = activeThreadIdRef.current === threadId;
-          if (!exists && participantId) {
-            const created: ChatThread = {
-              id: threadId,
-              participantId,
-              lastMessage,
-              lastMessageTime,
-              unreadCount: isOpenThread ? 0 : unreadIncrement,
-              messages: [message],
+        void (async () => {
+          let resolvedMsg = rawMessage;
+          const uid = currentUserIdRef.current;
+          if (rawMessage.isEncrypted && rawMessage.encryptedEnvelope && uid) {
+            const dec = await decryptBusinessMessageEnvelope({
+              myUserId: uid,
+              senderId: rawMessage.senderId,
+              recipientId: rawMessage.recipientId || (rawMessage.senderId === uid ? participantId : uid),
+              envelope: rawMessage.encryptedEnvelope,
+              usersHint: usersRef.current,
+            });
+            resolvedMsg = {
+              ...rawMessage,
+              text: dec.text,
+              attachments: dec.attachments,
+              bookingQuote: dec.bookingQuote || rawMessage.bookingQuote,
+              isHireStarter: dec.isHireStarter ?? rawMessage.isHireStarter,
             };
-            return { ...prev, chats: [created, ...prev.chats] };
           }
-          return {
-            ...prev,
-            chats: prev.chats.map((c) => {
-              if (c.id !== threadId) return c;
-              const hasMsg = c.messages.some((m) => m.id === message.id);
-              return {
-                ...c,
-                lastMessage,
+          const isOpenThread =
+            activeTabRef.current === 'chat' && activeThreadIdRef.current === threadId;
+          const finalMsg: ChatMessage =
+            isOpenThread && uid && resolvedMsg.senderId !== uid
+              ? { ...resolvedMsg, status: 'read' }
+              : resolvedMsg;
+
+          if (isOpenThread && uid && resolvedMsg.senderId !== uid) {
+            void api.post(`/api/chats/${threadId}/read`).catch(() => {});
+          }
+
+          const previewLabel =
+            finalMsg.text ||
+            (finalMsg.attachments?.length ? 'Photo attachment' : String(payload.lastMessage || ''));
+
+          setState((prev) => {
+            const exists = prev.chats.some((c) => c.id === threadId);
+            if (!exists && participantId) {
+              const created: ChatThread = {
+                id: threadId,
+                participantId,
+                lastMessage: previewLabel,
                 lastMessageTime,
-                unreadCount: isOpenThread ? 0 : c.unreadCount + (hasMsg ? 0 : unreadIncrement),
-                messages: hasMsg ? c.messages : [...c.messages, message],
+                unreadCount: isOpenThread ? 0 : unreadIncrement,
+                isBusinessChat: true,
+                messages: [finalMsg],
               };
-            }),
-          };
-        });
+              return { ...prev, chats: [created, ...prev.chats] };
+            }
+            return {
+              ...prev,
+              chats: prev.chats.map((c) => {
+                if (c.id !== threadId) return c;
+                const existingIdx = c.messages.findIndex((m) => m.id === finalMsg.id);
+                const nextMessages =
+                  existingIdx >= 0
+                    ? c.messages.map((m) => (m.id === finalMsg.id ? { ...m, ...finalMsg } : m))
+                    : [...c.messages, finalMsg];
+                return {
+                  ...c,
+                  lastMessage: previewLabel || c.lastMessage,
+                  lastMessageTime,
+                  unreadCount: isOpenThread
+                    ? 0
+                    : c.unreadCount + (existingIdx >= 0 ? 0 : unreadIncrement),
+                  messages: nextMessages,
+                };
+              }),
+            };
+          });
+        })();
+        return;
+      }
+
+      if (event === 'chat:status') {
+        const threadId = String(payload.threadId || '');
+        const messageIds = Array.isArray(payload.messageIds)
+          ? (payload.messageIds as string[])
+          : [];
+        const status = payload.status === 'read' ? 'read' : 'delivered';
+        if (!threadId || messageIds.length === 0) return;
+        setState((prev) => ({
+          ...prev,
+          chats: prev.chats.map((c) =>
+            c.id === threadId
+              ? {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    messageIds.includes(m.id) ? { ...m, status } : m
+                  ),
+                }
+              : c
+          ),
+        }));
         return;
       }
 
@@ -716,6 +912,422 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Device E2E keys + Supabase Business Chat & Real-Time Inbox Notifications
+  useEffect(() => {
+    const uid = state.currentUserId;
+    if (!uid) return;
+    let active = true;
+
+    void ensureDeviceE2EKeys(uid, getAuthToken());
+
+    void Promise.all([
+      fetchBlockedUserIdsFromSupabase(uid),
+      fetchNotificationPreferencesFromSupabase(uid),
+    ]).then(([remoteBlockedIds, remotePrefs]) => {
+      if (!active) return;
+      if (remoteBlockedIds.length === 0 && !remotePrefs) return;
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => {
+          if (u.id !== uid) return u;
+          const mergedBlocked = Array.from(
+            new Set([...(u.blockedUserIds || []), ...remoteBlockedIds])
+          );
+          return {
+            ...u,
+            blockedUserIds: mergedBlocked,
+            notificationPrefs: remotePrefs || u.notificationPrefs,
+          };
+        }),
+      }));
+    });
+
+    void loadEncryptedBusinessInboxFromSupabase(uid, usersRef.current).then(
+      ({ threads, notifications }) => {
+        if (!active || (threads.length === 0 && notifications.length === 0)) return;
+        setState((prev) => {
+          const mergedChats = [...prev.chats];
+          for (const remoteThread of threads) {
+            const idx = mergedChats.findIndex(
+              (c) =>
+                c.id === remoteThread.id ||
+                c.participantId === remoteThread.participantId
+            );
+            if (idx < 0) {
+              mergedChats.unshift(remoteThread);
+            } else {
+              const localThread = mergedChats[idx];
+              const existingIds = new Set(localThread.messages.map((m) => m.id));
+              const combinedMsgs = [...localThread.messages];
+              for (const rm of remoteThread.messages) {
+                if (!existingIds.has(rm.id)) {
+                  combinedMsgs.push(rm);
+                } else {
+                  const pos = combinedMsgs.findIndex((m) => m.id === rm.id);
+                  if (pos >= 0) combinedMsgs[pos] = { ...combinedMsgs[pos], ...rm };
+                }
+              }
+              mergedChats[idx] = {
+                ...localThread,
+                isBusinessChat: localThread.isBusinessChat ?? remoteThread.isBusinessChat,
+                lastMessage: remoteThread.lastMessage || localThread.lastMessage,
+                lastMessageTime: remoteThread.lastMessageTime || localThread.lastMessageTime,
+                unreadCount: Math.max(localThread.unreadCount, remoteThread.unreadCount),
+                messages: combinedMsgs,
+              };
+            }
+          }
+
+          const existingNotifIds = new Set(prev.notifications.map((n) => n.id));
+          const newNotifs = notifications.filter((n) => !existingNotifIds.has(n.id));
+          return {
+            ...prev,
+            chats: mergedChats,
+            notifications:
+              newNotifs.length > 0 ? [...newNotifs, ...prev.notifications] : prev.notifications,
+          };
+        });
+      }
+    );
+
+    const unsubscribeSupa = subscribeToSupabaseBusinessRealtime(uid, {
+      onEncryptedMessage: (row) => {
+        if (!active) return;
+        const me = usersRef.current.find((u) => u.id === uid);
+        if (row.sender_id !== uid && me?.blockedUserIds?.includes(row.sender_id)) {
+          return;
+        }
+        void (async () => {
+          const isDeleted = Boolean(row.deleted_for_everyone);
+          const envelope = {
+            ciphertext: row.ciphertext || '',
+            iv: row.iv || '',
+            senderPublicKey: row.sender_public_key || ({} as JsonWebKey),
+            recipientPublicKey: row.recipient_public_key || null,
+            keyMode: row.key_mode || ('ecdh' as const),
+            encryptedAttachments: isDeleted
+              ? []
+              : Array.isArray(row.encrypted_attachments)
+              ? row.encrypted_attachments
+              : [],
+          };
+          const dec = isDeleted
+            ? {
+                text: 'This message was deleted',
+                isHireStarter: false,
+                bookingQuote: undefined,
+                attachments: undefined,
+                decrypted: true,
+              }
+            : await decryptBusinessMessageEnvelope({
+                myUserId: uid,
+                senderId: row.sender_id,
+                recipientId: row.recipient_id,
+                envelope,
+                usersHint: usersRef.current,
+              });
+          if (!active) return;
+
+          const peerId = row.sender_id === uid ? row.recipient_id : row.sender_id;
+          const canonicalThreadId =
+            row.thread_id || makeBusinessThreadId(row.sender_id, row.recipient_id);
+          const timeStr = formatChatClockTime(row.created_at);
+          const preview = isDeleted
+            ? 'This message was deleted'
+            : dec.text || (dec.attachments?.length ? 'Photo attachment' : 'Encrypted message');
+
+          const isViewingThread =
+            activeTabRef.current === 'chat' &&
+            (activeThreadIdRef.current === canonicalThreadId ||
+              activeThreadIdRef.current === makeBusinessThreadId(uid, peerId));
+
+          const nextStatus: 'sent' | 'delivered' | 'read' =
+            row.recipient_id === uid
+              ? isViewingThread
+                ? 'read'
+                : 'delivered'
+              : row.status;
+
+          if (row.recipient_id === uid) {
+            void updateSupabaseBusinessMessageStatus({
+              messageIds: [row.id],
+              threadId: canonicalThreadId,
+              senderId: row.sender_id,
+              recipientId: uid,
+              status: isViewingThread ? 'read' : 'delivered',
+            });
+          }
+
+          const newMsg: ChatMessage = {
+            id: row.id,
+            senderId: row.sender_id,
+            recipientId: row.recipient_id,
+            text: dec.text,
+            attachments: dec.attachments,
+            bookingQuote: dec.bookingQuote,
+            timestamp: timeStr,
+            isHireStarter: dec.isHireStarter,
+            isEncrypted: true,
+            encryptedEnvelope: envelope,
+            isEdited: Boolean(row.is_edited),
+            editedAt: row.edited_at || undefined,
+            deletedForEveryone: isDeleted,
+            deletedAt: row.deleted_at || undefined,
+            deletedBy: row.deleted_by || undefined,
+            reactions: [],
+            status: nextStatus,
+          };
+
+          setState((prev) => {
+            const idx = prev.chats.findIndex(
+              (c) => c.id === canonicalThreadId || c.participantId === peerId
+            );
+            if (idx < 0) {
+              const created: ChatThread = {
+                id: canonicalThreadId,
+                participantId: peerId,
+                participantIds: [uid, peerId],
+                lastMessage: preview,
+                lastMessageTime: timeStr,
+                unreadCount: row.recipient_id === uid && !isViewingThread ? 1 : 0,
+                isBusinessChat: true,
+                messages: [newMsg],
+              };
+              return { ...prev, chats: [created, ...prev.chats] };
+            }
+            const existing = prev.chats[idx];
+            const alreadyHas = existing.messages.some((m) => m.id === newMsg.id);
+            const updatedThread: ChatThread = {
+              ...existing,
+              lastMessage: preview,
+              lastMessageTime: timeStr,
+              isBusinessChat: true,
+              unreadCount:
+                isViewingThread || row.sender_id === uid
+                  ? existing.unreadCount
+                  : existing.unreadCount + (alreadyHas ? 0 : 1),
+              messages: alreadyHas
+                ? existing.messages.map((m) => (m.id === newMsg.id ? { ...m, ...newMsg } : m))
+                : [...existing.messages, newMsg],
+            };
+            const others = prev.chats.filter((_, i) => i !== idx);
+            return { ...prev, chats: [updatedThread, ...others] };
+          });
+        })();
+      },
+      onMessageUpdated: (row) => {
+        if (!active) return;
+        void (async () => {
+          const isDeleted = Boolean(row.deleted_for_everyone);
+          if (isDeleted) {
+            setState((prev) => ({
+              ...prev,
+              chats: prev.chats.map((c) => {
+                if (c.id !== row.thread_id && !c.messages.some((m) => m.id === row.id)) {
+                  return c;
+                }
+                const updatedMessages = c.messages.map((m) =>
+                  m.id === row.id
+                    ? {
+                        ...m,
+                        text: 'This message was deleted',
+                        attachments: undefined,
+                        bookingQuote: undefined,
+                        deletedForEveryone: true,
+                        deletedAt: row.deleted_at || new Date().toISOString(),
+                        deletedBy: row.deleted_by || row.sender_id,
+                        encryptedEnvelope: m.encryptedEnvelope
+                          ? { ...m.encryptedEnvelope, ciphertext: '', iv: '' }
+                          : undefined,
+                      }
+                    : m
+                );
+                const lastMsg = updatedMessages[updatedMessages.length - 1];
+                return {
+                  ...c,
+                  lastMessage:
+                    lastMsg?.id === row.id ? 'This message was deleted' : c.lastMessage,
+                  messages: updatedMessages,
+                };
+              }),
+            }));
+            return;
+          }
+
+          if (row.is_edited && row.ciphertext && row.iv) {
+            const envelope = {
+              ciphertext: row.ciphertext,
+              iv: row.iv,
+              senderPublicKey: row.sender_public_key || ({} as JsonWebKey),
+              recipientPublicKey: row.recipient_public_key || null,
+              keyMode: row.key_mode || ('ecdh' as const),
+              encryptedAttachments: Array.isArray(row.encrypted_attachments)
+                ? row.encrypted_attachments
+                : [],
+            };
+            const dec = await decryptBusinessMessageEnvelope({
+              myUserId: uid,
+              senderId: row.sender_id,
+              recipientId: row.recipient_id,
+              envelope,
+              usersHint: usersRef.current,
+            });
+            if (!active || !dec.decrypted) return;
+
+            setState((prev) => ({
+              ...prev,
+              chats: prev.chats.map((c) => {
+                if (c.id !== row.thread_id && !c.messages.some((m) => m.id === row.id)) {
+                  return c;
+                }
+                const updatedMessages = c.messages.map((m) =>
+                  m.id === row.id
+                    ? {
+                        ...m,
+                        text: dec.text,
+                        isEdited: true,
+                        editedAt: row.edited_at || new Date().toISOString(),
+                        encryptedEnvelope: m.encryptedEnvelope
+                          ? { ...m.encryptedEnvelope, ciphertext: row.ciphertext, iv: row.iv }
+                          : envelope,
+                      }
+                    : m
+                );
+                const lastMsg = updatedMessages[updatedMessages.length - 1];
+                return {
+                  ...c,
+                  lastMessage: lastMsg?.id === row.id ? dec.text || c.lastMessage : c.lastMessage,
+                  messages: updatedMessages,
+                };
+              }),
+            }));
+          }
+        })();
+      },
+      onReactionUpsert: (row) => {
+        if (!active) return;
+        const incoming: MessageReaction = {
+          id: row.id,
+          messageId: row.message_id,
+          threadId: row.thread_id,
+          userId: row.user_id,
+          emoji: row.emoji,
+          createdAt: row.created_at,
+        };
+        setState((prev) => ({
+          ...prev,
+          chats: prev.chats.map((c) => {
+            if (c.id !== row.thread_id && !c.messages.some((m) => m.id === row.message_id)) {
+              return c;
+            }
+            return {
+              ...c,
+              messages: c.messages.map((m) => {
+                if (m.id !== row.message_id) return m;
+                const filtered = (m.reactions || []).filter(
+                  (r) => r.userId !== incoming.userId
+                );
+                return { ...m, reactions: [...filtered, incoming] };
+              }),
+            };
+          }),
+        }));
+      },
+      onReactionDelete: (oldRow) => {
+        if (!active) return;
+        setState((prev) => ({
+          ...prev,
+          chats: prev.chats.map((c) => ({
+            ...c,
+            messages: c.messages.map((m) => {
+              if (!m.reactions || m.reactions.length === 0) return m;
+              const nextReactions = m.reactions.filter((r) => {
+                if (oldRow.id && r.id === oldRow.id) return false;
+                if (
+                  oldRow.message_id &&
+                  oldRow.user_id &&
+                  r.messageId === oldRow.message_id &&
+                  r.userId === oldRow.user_id
+                ) {
+                  return false;
+                }
+                return true;
+              });
+              return nextReactions.length === m.reactions.length
+                ? m
+                : { ...m, reactions: nextReactions };
+            }),
+          })),
+        }));
+      },
+      onMessageStatus: ({ threadId, messageIds, status }) => {
+        if (!active || messageIds.length === 0) return;
+        setState((prev) => ({
+          ...prev,
+          chats: prev.chats.map((c) => {
+            if (c.id !== threadId && !c.messages.some((m) => messageIds.includes(m.id))) {
+              return c;
+            }
+            return {
+              ...c,
+              messages: c.messages.map((m) =>
+                messageIds.includes(m.id) ? { ...m, status } : m
+              ),
+            };
+          }),
+        }));
+      },
+      onInboxNotification: (row) => {
+        if (!active || row.recipient_id !== uid) return;
+        const me = usersRef.current.find((u) => u.id === uid);
+        if (me?.blockedUserIds?.includes(row.sender_id)) return;
+        void (async () => {
+          const body = await decryptInboxNotificationPreview({ myUserId: uid, row });
+          if (!active) return;
+          const notif: NotificationItem = {
+            id: row.id,
+            type: 'message',
+            title: row.title || 'New Business Message',
+            body,
+            time: 'Just now',
+            read: Boolean(row.read),
+            recipientUserId: row.recipient_id,
+            targetUserId: row.sender_id,
+            targetThreadId: row.thread_id,
+            senderName: row.sender_name,
+            senderAvatar: row.sender_avatar || undefined,
+          };
+          fireBrowserNotification(notif.title, notif.body);
+          setState((prev) =>
+            prev.notifications.some((n) => n.id === notif.id)
+              ? prev
+              : { ...prev, notifications: [notif, ...prev.notifications] }
+          );
+        })();
+      },
+      onTyping: ({ threadId, isTyping }) => {
+        if (!active) return;
+        if (typingClearTimerRef.current !== null) {
+          window.clearTimeout(typingClearTimerRef.current);
+          typingClearTimerRef.current = null;
+        }
+        if (isTyping && threadId) {
+          setTypingThreadId(threadId);
+          typingClearTimerRef.current = window.setTimeout(() => {
+            setTypingThreadId((curr) => (curr === threadId ? null : curr));
+          }, 2600);
+        } else {
+          setTypingThreadId((curr) => (curr === threadId ? null : curr));
+        }
+      },
+    });
+
+    return () => {
+      active = false;
+      unsubscribeSupa();
+    };
+  }, [state.currentUserId]);
+
   // Automatically expire 24-hour SPARK Stories every minute
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -733,9 +1345,11 @@ export default function App() {
   const tapToPlayVideos = false;
 
   const currentUser =
-    state.users.find((u) => u.id === state.currentUserId) || null;
+    state.currentUserId && state.currentUserId !== 'user-demo'
+      ? state.users.find((u) => u.id === state.currentUserId) || null
+      : null;
 
-  const handleAnalyticsEvent = (
+  const handleAnalyticsEvent = useCallback((
     eventType:
       | 'session'
       | 'watch'
@@ -752,7 +1366,7 @@ export default function App() {
     api
       .post('/api/analytics/event', { eventType, targetId, durationSec })
       .catch(() => {});
-  };
+  }, []);
 
   useEffect(() => {
     if (!currentUser || sessionLoggedRef.current) return;
@@ -768,71 +1382,126 @@ export default function App() {
     return () => window.removeEventListener('error', onErr);
   }, []);
 
-  const unreadChatsCount = state.chats.reduce((sum, c) => sum + c.unreadCount, 0);
+  const unreadMessageNotifsCount = state.notifications.filter(
+    (n) => !n.read && n.type === 'message'
+  ).length;
+  const unreadChatsCount = Math.max(
+    state.chats.reduce((sum, c) => sum + c.unreadCount, 0),
+    unreadMessageNotifsCount
+  );
   const unreadNotificationsCount = state.notifications.filter((n) => !n.read).length;
 
-  // Auth Handlers (Server-Backed Scrypt + Bearer Tokens)
-  const handleLogin = async (
-    phone: string,
-    password: string,
-    country?: CountryCode
+  const applySupabaseSession = async (
+    session: { access_token: string; user: Parameters<typeof mapSupabaseAuthUserToSparkUser>[0] },
+    metadata?: {
+      country?: CountryCode;
+      role?: UserRole;
+      name?: string;
+      phone?: string;
+      avatarUrl?: string;
+    },
+    redirectHome = false
   ): Promise<string | null> => {
+    const supaName = resolveSupabaseDisplayName(session.user);
+    const supaAvatar = resolveSupabaseAvatarUrl(session.user);
+    let resolvedMeta = metadata;
+    const pendingGoogleDraft = readAndClearPendingGoogleSignupDraft();
+    if (pendingGoogleDraft && !resolvedMeta?.name) {
+      let uploadedDraftAvatar: string | undefined;
+      if (pendingGoogleDraft.avatarDataUrl) {
+        const up = await uploadSignupProfilePicture(
+          pendingGoogleDraft.avatarDataUrl,
+          session.user.id
+        );
+        if (up) uploadedDraftAvatar = up;
+      }
+      await saveSupabaseUserProfile({
+        name: pendingGoogleDraft.name || supaName,
+        country: pendingGoogleDraft.country || 'Uganda',
+        phone: pendingGoogleDraft.phone || '',
+        role: pendingGoogleDraft.role,
+        avatarUrl: uploadedDraftAvatar || supaAvatar || undefined,
+      });
+      resolvedMeta = {
+        name: pendingGoogleDraft.name || undefined,
+        country: pendingGoogleDraft.country,
+        phone: pendingGoogleDraft.phone,
+        role: pendingGoogleDraft.role,
+        avatarUrl: uploadedDraftAvatar || supaAvatar || undefined,
+      };
+    }
+
     try {
-      const res = await api.login({ phone, password, country });
+      const res = await api.supabaseSession(session.access_token, resolvedMeta);
       setAuthToken(res.token);
-      writeSavedAccountHint(res.user);
+      writeSavedAccountHint({
+        ...res.user,
+        phone: res.user.email || res.user.phone,
+      });
       setState((prev) => ({
         ...res.state,
         dataSaver: prev.dataSaver ?? true,
         tapToPlayVideos: prev.tapToPlayVideos ?? false,
       }));
+      if (redirectHome) {
+        setActiveTab('home');
+        setActiveThreadId(null);
+        setForceAuthForDeepLink(false);
+      }
       return null;
     } catch (err) {
-      return err instanceof Error ? err.message : 'Unable to log in right now.';
-    }
-  };
-
-  const handleSignup = async (payload: {
-    name: string;
-    phone: string;
-    password: string;
-    role: UserRole;
-    country: CountryCode;
-  }): Promise<string | null> => {
-    try {
-      const res = await api.signup(payload);
-      setAuthToken(res.token);
-      writeSavedAccountHint(res.user);
-      setState((prev) => ({
-        ...res.state,
-        dataSaver: prev.dataSaver ?? true,
-        tapToPlayVideos: prev.tapToPlayVideos ?? false,
-      }));
+      const status = (err as { status?: number })?.status;
+      if (status === 401 || status === 403) {
+        void signOutSupabaseAuth();
+        return err instanceof Error ? err.message : 'Unable to verify Supabase session.';
+      }
+      // Static deployment fallback when Express /api/auth/supabase-session is absent
+      const mapped = mapSupabaseAuthUserToSparkUser(session.user, resolvedMeta?.country);
+      if (resolvedMeta?.name?.trim()) mapped.name = resolvedMeta.name.trim();
+      if (resolvedMeta?.phone?.trim()) mapped.phone = resolvedMeta.phone.trim();
+      if (resolvedMeta?.role) mapped.role = resolvedMeta.role;
+      if (resolvedMeta?.avatarUrl) mapped.avatar = resolvedMeta.avatarUrl;
+      writeSavedAccountHint({
+        ...mapped,
+        phone: mapped.email || mapped.phone,
+      });
+      setState((prev) => {
+        const existing = prev.users.find(
+          (u) =>
+            u.id === mapped.id ||
+            (mapped.email && u.email?.toLowerCase() === mapped.email.toLowerCase())
+        );
+        const resolvedUser = existing
+          ? {
+              ...existing,
+              name: resolvedMeta?.name?.trim() || mapped.name || existing.name,
+              phone: resolvedMeta?.phone?.trim() || existing.phone,
+              email: mapped.email || existing.email,
+              country: resolvedMeta?.country || existing.country,
+              avatar: resolvedMeta?.avatarUrl || supaAvatar || existing.avatar || '',
+              online: true,
+              lastSeen: 'Online',
+            }
+          : mapped;
+        return {
+          ...prev,
+          currentUserId: resolvedUser.id,
+          users: existing
+            ? prev.users.map((u) => (u.id === existing.id ? resolvedUser : u))
+            : [resolvedUser, ...prev.users],
+        };
+      });
+      if (redirectHome) {
+        setActiveTab('home');
+        setActiveThreadId(null);
+        setForceAuthForDeepLink(false);
+      }
       return null;
-    } catch (err) {
-      return err instanceof Error ? err.message : 'Unable to create account right now.';
-    }
-  };
-
-  const handleDemoLogin = async (_role?: UserRole, country?: CountryCode) => {
-    try {
-      const res = await api.demoLogin(country);
-      setAuthToken(res.token);
-      setState((prev) => ({
-        ...res.state,
-        dataSaver: prev.dataSaver ?? true,
-        tapToPlayVideos: prev.tapToPlayVideos ?? false,
-      }));
-    } catch {
-      // Fallback if offline
-      setState((prev) => ({
-        ...prev,
-        currentUserId: 'user-demo',
-      }));
     }
   };
 
   const handleLogout = () => {
+    void signOutSupabaseAuth();
     void api.logout().catch(() => {});
     setAuthToken(null);
     setAdminToken(null);
@@ -1184,7 +1853,7 @@ export default function App() {
 
     const creator = state.users.find((u) => u.id === video.creatorId);
     const creatorHandle = creator?.handle || '@spark';
-    const creatorName = creator?.name || 'SPARK Creator';
+    const creatorName = creator?.name || 'Creator';
     const taskId = `dl-${video.id}-${Date.now()}`;
     const videoTitle = video.title || video.caption || 'SPARK Video';
 
@@ -1396,6 +2065,9 @@ export default function App() {
           : u
       ),
     }));
+    if (updates.notificationPrefs) {
+      void saveNotificationPreferencesToSupabase(currentUser.id, updates.notificationPrefs);
+    }
     api.patch('/api/profile', updates).catch(() => {});
   };
 
@@ -1569,8 +2241,41 @@ export default function App() {
     api.post(`/api/users/${creatorId}/follow`).catch(() => {});
   };
 
-  const handleToggleBlockUser = (targetId: string) => {
+  const handleToggleBlockUser = async (targetId: string, reason?: string) => {
     if (!currentUser || targetId === currentUser.id) return;
+    const currentlyBlocked = (currentUser.blockedUserIds || []).includes(targetId);
+    const nextBlocked = currentlyBlocked
+      ? (currentUser.blockedUserIds || []).filter((id) => id !== targetId)
+      : [...(currentUser.blockedUserIds || []), targetId];
+
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id
+          ? {
+              ...u,
+              blockedUserIds: nextBlocked,
+              followingIds: currentlyBlocked
+                ? u.followingIds
+                : u.followingIds.filter((id) => id !== targetId),
+            }
+          : u
+      ),
+    }));
+    if (profileModalUserId === targetId && !currentlyBlocked) {
+      setProfileModalUserId(null);
+    }
+
+    if (currentlyBlocked) {
+      await unblockUserInSupabase({ blockerId: currentUser.id, blockedId: targetId });
+    } else {
+      await blockUserInSupabase({
+        blockerId: currentUser.id,
+        blockedId: targetId,
+        reason,
+      });
+    }
+
     api
       .post<{ blockedUserIds: string[] }>(`/api/users/${targetId}/block`)
       .then((res) => {
@@ -1587,18 +2292,49 @@ export default function App() {
                 }
               : u
           ),
-          chats: prev.chats.filter(
-            (c) => !res.blockedUserIds.includes(c.participantId)
-          ),
         }));
-        if (profileModalUserId === targetId && res.blockedUserIds.includes(targetId)) {
-          setProfileModalUserId(null);
-        }
       })
       .catch(() => {});
   };
 
-  // Real-Time Multi-User Chat & Booking Quotes
+  const markThreadMessagesAsRead = (thread: ChatThread) => {
+    if (!currentUser) return;
+    const unreadIncomingIds = thread.messages
+      .filter((m) => m.senderId !== currentUser.id && m.status !== 'read')
+      .map((m) => m.id);
+    if (unreadIncomingIds.length > 0) {
+      void updateSupabaseBusinessMessageStatus({
+        messageIds: unreadIncomingIds,
+        threadId: thread.id,
+        senderId: thread.participantId,
+        recipientId: currentUser.id,
+        status: 'read',
+      });
+      void api.post(`/api/chats/${thread.id}/read`).catch(() => {});
+    }
+    setState((prev) => ({
+      ...prev,
+      chats: prev.chats.map((c) =>
+        c.id === thread.id
+          ? {
+              ...c,
+              unreadCount: 0,
+              messages: c.messages.map((m) =>
+                m.senderId !== currentUser.id ? { ...m, status: 'read' } : m
+              ),
+            }
+          : c
+      ),
+      notifications: prev.notifications.map((n) =>
+        n.type === 'message' &&
+        (n.targetThreadId === thread.id || n.targetUserId === thread.participantId)
+          ? { ...n, read: true }
+          : n
+      ),
+    }));
+  };
+
+  // Real-Time Multi-User Business Chat & Booking Quotes (E2E Encrypted)
   const openChatWithUser = async (
     creatorId: string,
     autoHireMessage: boolean
@@ -1610,10 +2346,19 @@ export default function App() {
       return;
     }
 
+    const existing = state.chats.find(
+      (c) =>
+        c.participantId === creatorId ||
+        c.id === makeBusinessThreadId(currentUser.id, creatorId)
+    );
+    const fallbackThreadId =
+      existing?.id || makeBusinessThreadId(currentUser.id, creatorId);
+
     try {
       const res = await api.post<{ thread: ChatThread }>('/api/chats/open', {
         participantId: creatorId,
         autoHireMessage,
+        isBusinessChat: true,
       });
       setState((prev) => {
         const exists = prev.chats.some((c) => c.id === res.thread.id);
@@ -1621,22 +2366,50 @@ export default function App() {
           ...prev,
           chats: exists
             ? prev.chats.map((c) =>
-                c.id === res.thread.id ? { ...res.thread, unreadCount: 0 } : c
+                c.id === res.thread.id
+                  ? { ...res.thread, isBusinessChat: true, unreadCount: 0 }
+                  : c
               )
-            : [{ ...res.thread, unreadCount: 0 }, ...prev.chats],
+            : [{ ...res.thread, isBusinessChat: true, unreadCount: 0 }, ...prev.chats],
         };
       });
+      markThreadMessagesAsRead(res.thread);
       setProfileModalUserId(null);
       setActiveTab('chat');
       setActiveThreadId(res.thread.id);
     } catch {
-      // Ignore transient open failure
+      // Static Vercel / Supabase-only fallback: open deterministic E2E thread directly
+      const threadToOpen: ChatThread = existing || {
+        id: fallbackThreadId,
+        participantId: creatorId,
+        participantIds: [currentUser.id, creatorId],
+        lastMessage: 'End-to-end encrypted chat',
+        lastMessageTime: formatChatClockTime(),
+        unreadCount: 0,
+        isBusinessChat: true,
+        messages: [],
+      };
+      if (!existing) {
+        setState((prev) => ({
+          ...prev,
+          chats: [threadToOpen, ...prev.chats],
+        }));
+      }
+      markThreadMessagesAsRead(threadToOpen);
+      setProfileModalUserId(null);
+      setActiveTab('chat');
+      setActiveThreadId(threadToOpen.id);
     }
   };
 
   const handleSelectThread = (threadId: string | null) => {
     setActiveThreadId(threadId);
     if (!threadId) return;
+    const found = state.chats.find((c) => c.id === threadId);
+    if (found) {
+      markThreadMessagesAsRead(found);
+      return;
+    }
     setState((prev) => ({
       ...prev,
       chats: prev.chats.map((c) =>
@@ -1654,6 +2427,18 @@ export default function App() {
     const hasAttachments = !!(attachments && attachments.length > 0);
     if (!text.trim() && !hasAttachments) return;
 
+    const targetThread = state.chats.find((c) => c.id === threadId);
+    const peerId = targetThread?.participantId || '';
+    const peerUser = state.users.find((u) => u.id === peerId);
+    if (
+      peerId &&
+      ((currentUser.blockedUserIds || []).includes(peerId) ||
+        Boolean(peerUser?.blockedUserIds?.includes(currentUser.id)))
+    ) {
+      return;
+    }
+    const cleanText = text.trim();
+
     const preparedAttachments = attachments
       ? await Promise.all(
           attachments.map(async (att) => ({
@@ -1663,31 +2448,337 @@ export default function App() {
         )
       : undefined;
 
+    const messageId = `bmsg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const nowTime = formatChatClockTime();
+    const previewLabel = cleanText || (hasAttachments ? 'Photo attachment' : 'Message');
+
+    // Device-side E2E encryption before anything leaves this device
+    const encrypted = peerId
+      ? await encryptBusinessMessagePayload({
+          myUserId: currentUser.id,
+          peerUserId: peerId,
+          text: cleanText,
+          attachments: preparedAttachments,
+          usersHint: state.users,
+          authToken: getAuthToken(),
+        })
+      : null;
+
+    const localOptimisticMsg: ChatMessage = {
+      id: messageId,
+      senderId: currentUser.id,
+      recipientId: peerId,
+      text: cleanText,
+      attachments: preparedAttachments,
+      timestamp: nowTime,
+      isEncrypted: Boolean(encrypted),
+      encryptedEnvelope: encrypted?.envelope,
+      status: 'sent',
+    };
+
+    // Immediate local UI update
+    setState((prev) => ({
+      ...prev,
+      chats: prev.chats.map((c) => {
+        if (c.id !== threadId) return c;
+        const exists = c.messages.some((m) => m.id === messageId);
+        return {
+          ...c,
+          lastMessage: previewLabel,
+          lastMessageTime: nowTime,
+          messages: exists ? c.messages : [...c.messages, localOptimisticMsg],
+        };
+      }),
+    }));
+
+    // 1) Persist ONLY ciphertext + encrypted attachments to Supabase & emit Realtime notification
+    if (encrypted && peerId) {
+      await sendEncryptedBusinessMessageToSupabase({
+        messageId,
+        threadId,
+        senderId: currentUser.id,
+        senderName: currentUser.name,
+        senderAvatar: currentUser.avatar,
+        recipientId: peerId,
+        envelope: encrypted.envelope,
+        previewCiphertext: encrypted.previewCiphertext,
+        previewIv: encrypted.previewIv,
+        hasAttachment: hasAttachments,
+        isBusinessStarter: Boolean(targetThread && targetThread.messages.length === 0),
+      });
+    }
+
+    // 2) Also sync ciphertext-only envelope via Express server when running full-stack
     try {
       const res = await api.post<{ message: ChatMessage }>(
         `/api/chats/${threadId}/message`,
-        {
-          text: text.trim(),
-          attachments: preparedAttachments,
-        }
+        encrypted
+          ? {
+              messageId,
+              isEncrypted: true,
+              encryptedEnvelope: encrypted.envelope,
+              hasAttachment: hasAttachments,
+            }
+          : {
+              messageId,
+              text: cleanText,
+              attachments: preparedAttachments,
+            }
       );
       setState((prev) => ({
         ...prev,
         chats: prev.chats.map((c) => {
           if (c.id !== threadId) return c;
-          const exists = c.messages.some((m) => m.id === res.message.id);
           return {
             ...c,
-            lastMessage: res.message.text || 'Media attachment',
-            lastMessageTime: res.message.timestamp,
-            messages: exists ? c.messages : [...c.messages, res.message],
+            lastMessage: previewLabel,
+            lastMessageTime: res.message.timestamp || nowTime,
+            messages: c.messages.map((m) =>
+              m.id === messageId
+                ? {
+                    ...m,
+                    status: m.status === 'read' ? 'read' : res.message.status || 'delivered',
+                  }
+                : m
+            ),
           };
         }),
       }));
       sparkRealtime.send('chat:typing', { threadId, isTyping: false });
     } catch {
-      // Ignore send failure
+      // Static Vercel deployment runs cleanly via Supabase Realtime above
     }
+  };
+
+  const handleEditMessage = async (
+    threadId: string,
+    message: ChatMessage,
+    newText: string
+  ): Promise<boolean> => {
+    if (!currentUser || message.senderId !== currentUser.id || message.deletedForEveryone) {
+      return false;
+    }
+    const cleanText = newText.trim();
+    if (!cleanText) return false;
+    const targetThread = state.chats.find((c) => c.id === threadId);
+    const peerId = message.recipientId || targetThread?.participantId || '';
+    if (!peerId) return false;
+
+    const res = await editEncryptedBusinessMessageInSupabase({
+      messageId: message.id,
+      threadId,
+      myUserId: currentUser.id,
+      peerUserId: peerId,
+      newText: cleanText,
+      previousEnvelope: message.encryptedEnvelope,
+      isHireStarter: message.isHireStarter,
+      bookingQuote: message.bookingQuote,
+      usersHint: state.users,
+    });
+    if (!res.ok) return false;
+
+    setState((prev) => ({
+      ...prev,
+      chats: prev.chats.map((c) => {
+        if (c.id !== threadId) return c;
+        const updatedMsgs = c.messages.map((m) =>
+          m.id === message.id
+            ? {
+                ...m,
+                text: cleanText,
+                isEdited: true,
+                editedAt: res.editedAt,
+                encryptedEnvelope: res.newEnvelope || m.encryptedEnvelope,
+              }
+            : m
+        );
+        const lastMsg = updatedMsgs[updatedMsgs.length - 1];
+        return {
+          ...c,
+          lastMessage: lastMsg?.id === message.id ? cleanText : c.lastMessage,
+          messages: updatedMsgs,
+        };
+      }),
+    }));
+    return true;
+  };
+
+  const handleDeleteMessage = async (
+    threadId: string,
+    message: ChatMessage
+  ): Promise<boolean> => {
+    if (!currentUser || message.senderId !== currentUser.id || message.deletedForEveryone) {
+      return false;
+    }
+    const targetThread = state.chats.find((c) => c.id === threadId);
+    const peerId = message.recipientId || targetThread?.participantId || '';
+    if (!peerId) return false;
+
+    const res = await deleteBusinessMessageForEveryoneInSupabase({
+      messageId: message.id,
+      threadId,
+      myUserId: currentUser.id,
+      peerUserId: peerId,
+    });
+    if (!res.ok) return false;
+
+    setState((prev) => ({
+      ...prev,
+      chats: prev.chats.map((c) => {
+        if (c.id !== threadId) return c;
+        const updatedMsgs = c.messages.map((m) =>
+          m.id === message.id
+            ? {
+                ...m,
+                text: 'This message was deleted',
+                attachments: undefined,
+                bookingQuote: undefined,
+                deletedForEveryone: true,
+                deletedAt: res.deletedAt,
+                deletedBy: currentUser.id,
+                encryptedEnvelope: m.encryptedEnvelope
+                  ? { ...m.encryptedEnvelope, ciphertext: '', iv: '' }
+                  : undefined,
+              }
+            : m
+        );
+        const lastMsg = updatedMsgs[updatedMsgs.length - 1];
+        return {
+          ...c,
+          lastMessage:
+            lastMsg?.id === message.id ? 'This message was deleted' : c.lastMessage,
+          messages: updatedMsgs,
+        };
+      }),
+    }));
+    return true;
+  };
+
+  const handleToggleReaction = async (
+    threadId: string,
+    message: ChatMessage,
+    emoji: string
+  ): Promise<void> => {
+    if (!currentUser || message.deletedForEveryone) return;
+    const myExisting = (message.reactions || []).find(
+      (r) => r.userId === currentUser.id
+    );
+    const isRemoving = myExisting?.emoji === emoji;
+
+    if (isRemoving) {
+      setState((prev) => ({
+        ...prev,
+        chats: prev.chats.map((c) =>
+          c.id !== threadId
+            ? c
+            : {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id !== message.id
+                    ? m
+                    : {
+                        ...m,
+                        reactions: (m.reactions || []).filter(
+                          (r) => r.userId !== currentUser.id
+                        ),
+                      }
+                ),
+              }
+        ),
+      }));
+      await removeMessageReactionInSupabase({
+        messageId: message.id,
+        userId: currentUser.id,
+      });
+      return;
+    }
+
+    const optimisticReaction: MessageReaction = {
+      id: `mreact-${Date.now()}`,
+      messageId: message.id,
+      threadId,
+      userId: currentUser.id,
+      emoji,
+      createdAt: new Date().toISOString(),
+    };
+    setState((prev) => ({
+      ...prev,
+      chats: prev.chats.map((c) =>
+        c.id !== threadId
+          ? c
+          : {
+              ...c,
+              messages: c.messages.map((m) =>
+                m.id !== message.id
+                  ? m
+                  : {
+                      ...m,
+                      reactions: [
+                        ...(m.reactions || []).filter((r) => r.userId !== currentUser.id),
+                        optimisticReaction,
+                      ],
+                    }
+              ),
+            }
+      ),
+    }));
+
+    const { reaction } = await upsertMessageReactionInSupabase({
+      messageId: message.id,
+      threadId,
+      userId: currentUser.id,
+      emoji,
+    });
+    if (reaction) {
+      setState((prev) => ({
+        ...prev,
+        chats: prev.chats.map((c) =>
+          c.id !== threadId
+            ? c
+            : {
+                ...c,
+                messages: c.messages.map((m) =>
+                  m.id !== message.id
+                    ? m
+                    : {
+                        ...m,
+                        reactions: [
+                          ...(m.reactions || []).filter((r) => r.userId !== currentUser.id),
+                          reaction,
+                        ],
+                      }
+                ),
+              }
+        ),
+      }));
+    }
+  };
+
+  const handleReportMessage = async (
+    threadId: string,
+    message: ChatMessage,
+    reason: string,
+    details?: string
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const res = await reportBusinessMessageInSupabase({
+      messageId: message.id,
+      threadId,
+      reporterId: currentUser.id,
+      reportedUserId: message.senderId,
+      reason,
+      details,
+    });
+    return res.ok;
+  };
+
+  const handleUpdateNotificationPrefs = async (
+    prefs: NotificationPreferences
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    handleUpdateProfile({ notificationPrefs: prefs });
+    const res = await saveNotificationPreferencesToSupabase(currentUser.id, prefs);
+    return res.ok;
   };
 
   const handleSendBookingQuote = async (
@@ -1767,9 +2858,9 @@ export default function App() {
     const probe = document.createElement('video');
     probe.preload = 'metadata';
     probe.onloadedmetadata = () => {
-      if (Number.isFinite(probe.duration) && probe.duration > 180) {
+      if (Number.isFinite(probe.duration) && probe.duration > 360) {
         URL.revokeObjectURL(url);
-        setPlusUploadError('Video is longer than 3 minutes. Please choose a video up to 3:00.');
+        setPlusUploadError('Video is longer than 6 minutes. Please choose a video up to 6:00.');
         return;
       }
       openPreviewAndPost();
@@ -1884,6 +2975,7 @@ export default function App() {
       let postMediaUrl = payload.mediaUrl;
       let postSourceFile = resumeCheckpoint?.resumeFile || payload.sourceFile;
       let isCompressedReady = Boolean(resumeCheckpoint?.compressedReady);
+      let trimmedInClientFile = false;
 
       // Step 1: Compress video to 480p BEFORE chunked upload (skip if resuming already-compressed file)
       if (payload.isVideoFile && !isCompressedReady) {
@@ -1899,6 +2991,7 @@ export default function App() {
         }).catch(() => null);
 
         if (compressed480) {
+          trimmedInClientFile = compressed480.file !== postSourceFile && compressed480.objectUrl !== payload.mediaUrl;
           postMediaUrl = compressed480.objectUrl;
           postSourceFile = compressed480.file;
           isCompressedReady = true;
@@ -1931,8 +3024,8 @@ export default function App() {
         viewsCount: 0,
         watchTimeSec: 0,
         completionsCount: 0,
-        trimStartSec: payload.trimStartSec,
-        trimEndSec: payload.trimEndSec,
+        trimStartSec: trimmedInClientFile ? undefined : payload.trimStartSec,
+        trimEndSec: trimmedInClientFile ? undefined : payload.trimEndSec,
         likedByMe: false,
         sharesCount: 0,
         comments: [],
@@ -2047,8 +3140,13 @@ export default function App() {
         return;
       }
 
+      if (isSupabaseConfigured && !remoteRes.savedRemote) {
+        failJob(remoteRes.error || 'Could not save this video to Supabase. Please try again.');
+        return;
+      }
+
       if (needsServerUpload && !serverUploadSucceeded && !remoteRes.savedRemote) {
-        failJob('Tap to Resume');
+        failJob(remoteRes.error || 'Tap to Resume');
         return;
       }
 
@@ -2064,14 +3162,25 @@ export default function App() {
 
       let finalVideo: VideoPost = {
         ...baseVideo,
+        ...(remoteRes.savedVideo ? { creatorId: remoteRes.savedVideo.creatorId } : {}),
         mediaUrl: sharedMediaUrl,
         coverUrl: remoteRes.coverUrl || normalizedCoverUrl,
       };
 
       updateJob({ progress: 99 });
-      const serverRes = await api.post<{ video: VideoPost }>('/api/videos', finalVideo);
-      if (uploadRunIdRef.current !== jobId) return;
-      finalVideo = serverRes.video;
+      try {
+        const serverRes = await api.post<{ video: VideoPost }>('/api/videos', finalVideo);
+        if (uploadRunIdRef.current !== jobId) return;
+        if (serverRes?.video) {
+          finalVideo = {
+            ...finalVideo,
+            ...serverRes.video,
+            creatorId: finalVideo.creatorId,
+          };
+        }
+      } catch {
+        // Already saved permanently in Supabase; keep Supabase record as source of truth
+      }
 
       clearPendingUpload();
       setPendingUploadDraft(null);
@@ -2113,6 +3222,80 @@ export default function App() {
     }
   };
 
+  const handleSavePastedVideo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) {
+      setPasteError('Please log in first to save a video.');
+      return;
+    }
+    const cleanTitle = pasteTitle.trim();
+    const cleanVideoUrl = pasteVideoUrl.trim();
+    const cleanThumbUrl = pasteThumbUrl.trim();
+    if (!cleanTitle) {
+      setPasteError('Please enter a video title.');
+      return;
+    }
+    if (!isValidRemoteVideoUrl(cleanVideoUrl)) {
+      setPasteError('Please enter a valid video URL starting with https:// or http://.');
+      return;
+    }
+    if (cleanThumbUrl && !isValidRemoteVideoUrl(cleanThumbUrl)) {
+      setPasteError('Thumbnail URL must start with https:// or http://.');
+      return;
+    }
+
+    setPasteSaving(true);
+    setPasteError(null);
+    try {
+      const newVideo: VideoPost = {
+        id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        creatorId: currentUser.id,
+        title: cleanTitle,
+        caption: cleanTitle,
+        hashtags: ['#spark'],
+        category: 'Dance',
+        mediaUrl: cleanVideoUrl,
+        coverUrl: cleanThumbUrl || undefined,
+        soundName: 'Original Sound',
+        isVideoFile: true,
+        likesCount: 0,
+        likedByMe: false,
+        sharesCount: 0,
+        comments: [],
+        createdAt: new Date().toISOString(),
+      };
+
+      const res = await saveVideoToSupabase(newVideo);
+      if (!res.savedRemote || !res.savedVideo) {
+        setPasteError(res.error || 'Could not save video to Supabase. Please try again.');
+        return;
+      }
+
+      const persistedVideo: VideoPost = res.savedVideo;
+      setState((prev) => ({
+        ...prev,
+        videos: [persistedVideo, ...prev.videos.filter((v) => v.id !== persistedVideo.id)],
+      }));
+
+      // Best-effort sync to backend API only after permanent Supabase save succeeds
+      api.post('/api/videos', persistedVideo).catch(() => {});
+
+      setPasteTitle('');
+      setPasteVideoUrl('');
+      setPasteThumbUrl('');
+      setShowAddUrlForm(false);
+      setShowPlusChooser(false);
+      setPostBannerToast('Video saved to your account!');
+      window.setTimeout(() => setPostBannerToast(null), 3000);
+      setActiveTab('home');
+      setPinnedPostedVideoSignal({ videoId: persistedVideo.id, nonce: Date.now() });
+    } catch (err) {
+      setPasteError(err instanceof Error ? err.message : 'Failed to save video to Supabase.');
+    } finally {
+      setPasteSaving(false);
+    }
+  };
+
   // Create & Post Video (TikTok-style immediate return to feed + background upload)
   const handlePostVideo = async (
     payload: PostVideoPayload
@@ -2138,6 +3321,8 @@ export default function App() {
       isVideoFile: payload.isVideoFile,
       soundId: payload.soundId,
       soundName: payload.soundName || 'Original sound',
+      soundPreviewUrl: payload.soundPreviewUrl,
+      soundDurationSec: payload.soundDurationSec,
       soundVolume: payload.soundVolume ?? 85,
       originalVolume: payload.originalVolume ?? 100,
       soundStartSec: payload.soundStartSec ?? 0,
@@ -2517,6 +3702,9 @@ export default function App() {
   };
 
   const handleClickNotification = (item: NotificationItem) => {
+    if (currentUser) {
+      void markSupabaseInboxNotificationRead(item.id, currentUser.id);
+    }
     setState((prev) => ({
       ...prev,
       notifications: prev.notifications.map((n) =>
@@ -2529,8 +3717,19 @@ export default function App() {
       if (live) setActiveLiveId(live.id);
     } else if (item.type === 'enquiry' || item.targetEnquiryId) {
       setActiveTab('chat');
-    } else if (item.type === 'message' && item.targetUserId) {
-      openChatWithUser(item.targetUserId, false);
+    } else if (item.type === 'message') {
+      const existingByThread = item.targetThreadId
+        ? state.chats.find((c) => c.id === item.targetThreadId)
+        : undefined;
+      if (existingByThread) {
+        markThreadMessagesAsRead(existingByThread);
+        setActiveTab('chat');
+        setActiveThreadId(existingByThread.id);
+      } else if (item.targetUserId && item.targetUserId !== currentUser?.id) {
+        void openChatWithUser(item.targetUserId, false);
+      } else {
+        setActiveTab('chat');
+      }
     } else if (item.targetUserId) {
       setProfileModalUserId(item.targetUserId);
     }
@@ -2551,14 +3750,7 @@ export default function App() {
         />
       );
     }
-    return (
-      <AuthScreen
-        onLogin={handleLogin}
-        onSignup={handleSignup}
-        onDemoLogin={handleDemoLogin}
-        savedAccountHint={readSavedAccountHint()}
-      />
-    );
+    return <AuthScreen savedAccountHint={readSavedAccountHint()} />;
   }
 
   const modalCreator = profileModalUserId
@@ -2735,11 +3927,11 @@ export default function App() {
           onClick={() => setActiveTab('profile')}
           className="p-3 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex items-center gap-3 text-left hover:border-[#7C3AED] transition-colors"
         >
-          <img
+          <UserAvatar
             src={currentUser.avatar}
-            alt={currentUser.name}
+            name={currentUser.name}
+            email={currentUser.email}
             className="h-10 w-10 rounded-full object-cover"
-            referrerPolicy="no-referrer"
           />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
@@ -2798,6 +3990,7 @@ export default function App() {
             currentUser={currentUser}
             users={publicUsers}
             videos={publicVideos}
+            uploadedSounds={state.uploadedSounds || []}
             stories={state.stories.filter((s) => !blockedSet.has(s.creatorId))}
             liveStreams={publicLiveStreams}
             unreadNotificationsCount={unreadNotificationsCount}
@@ -2848,7 +4041,10 @@ export default function App() {
               setDiscoverInitialQuery(q);
               setActiveTab('discover');
             }}
-            onAnalyticsEvent={(evt, id) => handleAnalyticsEvent(evt, id)}
+            onAnalyticsEvent={handleAnalyticsEvent}
+            videosLoading={videosLoading}
+            videosError={videosError}
+            onRetryLoadVideos={() => void loadRemoteVideosFromSupabase(currentUser.id)}
             dataSaver={dataSaver}
             tapToPlayVideos={tapToPlayVideos}
             isSplashVisible={showSplash}
@@ -2907,6 +4103,7 @@ export default function App() {
           <ChatView
             currentUser={currentUser}
             users={publicUsers}
+            allUsers={state.users}
             chats={state.chats}
             enquiries={state.enquiries || []}
             notifications={state.notifications}
@@ -2914,6 +4111,12 @@ export default function App() {
             typingThreadId={typingThreadId}
             onSelectThread={handleSelectThread}
             onSendMessage={handleSendMessage}
+            onEditMessage={handleEditMessage}
+            onDeleteMessage={handleDeleteMessage}
+            onToggleReaction={handleToggleReaction}
+            onToggleBlockUser={handleToggleBlockUser}
+            onReportMessage={handleReportMessage}
+            onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
             onSendBookingQuote={handleSendBookingQuote}
             onUpdateQuoteStatus={handleUpdateBookingQuoteStatus}
             onReplyEnquiry={handleReplyEnquiry}
@@ -2958,7 +4161,19 @@ export default function App() {
             onDeleteAccount={handleDeleteAccount}
             onCashOut={handleCashOut}
             onLogout={handleLogout}
-            onWatchVideos={() => setActiveTab('home')}
+            onWatchVideos={(videoId) => {
+              if (videoId) setDeepLinkedVideoId(videoId);
+              setActiveTab('home');
+            }}
+            videosLoading={videosLoading}
+            videosError={videosError}
+            onRetryLoadVideos={() => void loadRemoteVideosFromSupabase(currentUser.id)}
+            onOpenAddVideoUrl={() => {
+              setPlusUploadError(null);
+              setPasteError(null);
+              setShowAddUrlForm(true);
+              setShowPlusChooser(true);
+            }}
             dataSaver={dataSaver}
             tapToPlayVideos={tapToPlayVideos}
             onToggleDataSaver={() =>
@@ -3008,6 +4223,8 @@ export default function App() {
           type="button"
           onClick={() => {
             setPlusUploadError(null);
+            setPasteError(null);
+            setShowAddUrlForm(false);
             setShowPlusChooser(true);
           }}
           aria-label="Upload or Record Video"
@@ -3049,13 +4266,13 @@ export default function App() {
             activeTab === 'profile' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
           }`}
         >
-          <img
+          <UserAvatar
             src={currentUser.avatar}
-            alt={currentUser.name}
+            name={currentUser.name}
+            email={currentUser.email}
             className={`h-6 w-6 rounded-full object-cover ${
               activeTab === 'profile' ? 'ring-2 ring-white' : 'opacity-85'
             }`}
-            referrerPolicy="no-referrer"
           />
           <span className="text-[10px] font-bold">Me</span>
         </button>
@@ -3084,6 +4301,11 @@ export default function App() {
           onJoinLive={(liveId) => {
             setProfileModalUserId(null);
             setActiveLiveId(liveId);
+          }}
+          onSelectVideo={(videoId) => {
+            setProfileModalUserId(null);
+            if (videoId) setDeepLinkedVideoId(videoId);
+            setActiveTab('home');
           }}
           onAddReview={handleAddCreatorReview}
           onReportCreator={(creatorId, reason) =>
@@ -3337,6 +4559,78 @@ export default function App() {
                   <p className="text-[11px] text-zinc-400">15s, 60s, or 3m · Filters, Effects &amp; Music</p>
                 </div>
               </button>
+
+              <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasteError(null);
+                    setShowAddUrlForm((prev) => !prev);
+                  }}
+                  className="w-full min-h-[52px] px-4 hover:bg-zinc-800/80 text-white flex items-center gap-3.5 text-left transition-colors"
+                >
+                  <div className="h-9 w-9 rounded-xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center shrink-0">
+                    <Link2 className="h-4 w-4 text-cyan-300" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold">Add Video Link (URL)</p>
+                    <p className="text-[11px] text-zinc-400">
+                      Paste a direct video link &amp; save it to your account
+                    </p>
+                  </div>
+                </button>
+
+                {showAddUrlForm && (
+                  <form
+                    onSubmit={handleSavePastedVideo}
+                    className="px-4 pb-4 pt-2 space-y-2.5 border-t border-zinc-800/80"
+                  >
+                    {pasteError && (
+                      <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-xs font-semibold text-red-300">
+                        {pasteError}
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      value={pasteTitle}
+                      onChange={(e) => setPasteTitle(e.target.value)}
+                      placeholder="Video title"
+                      disabled={pasteSaving}
+                      className="w-full h-10 px-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                    />
+                    <input
+                      type="url"
+                      value={pasteVideoUrl}
+                      onChange={(e) => setPasteVideoUrl(e.target.value)}
+                      placeholder="Video URL (https://...)"
+                      disabled={pasteSaving}
+                      className="w-full h-10 px-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                    />
+                    <input
+                      type="url"
+                      value={pasteThumbUrl}
+                      onChange={(e) => setPasteThumbUrl(e.target.value)}
+                      placeholder="Thumbnail URL (optional)"
+                      disabled={pasteSaving}
+                      className="w-full h-10 px-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={pasteSaving}
+                      className="w-full h-10 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
+                    >
+                      {pasteSaving ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Saving to Supabase...
+                        </>
+                      ) : (
+                        'Save Video'
+                      )}
+                    </button>
+                  </form>
+                )}
+              </div>
 
               <button
                 type="button"

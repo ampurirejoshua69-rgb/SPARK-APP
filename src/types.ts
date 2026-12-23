@@ -2,16 +2,7 @@ import type { VideoHdrInfo } from './lib/hdrColor';
 
 export type UserRole = 'creator' | 'hirer';
 
-export type CountryCode =
-  | 'Uganda'
-  | 'Kenya'
-  | 'Tanzania'
-  | 'Rwanda'
-  | 'Nigeria'
-  | 'Ghana'
-  | 'South Africa'
-  | 'UK'
-  | 'USA';
+export type CountryCode = string;
 
 export type VideoCategory =
   | 'Entertainment'
@@ -49,6 +40,7 @@ export interface NotificationPreferences {
   comments: boolean;
   followers: boolean;
   enquiries: boolean;
+  messages?: boolean;
   gifts: boolean;
   live: boolean;
   payments: boolean;
@@ -67,6 +59,7 @@ export interface User {
   name: string;
   handle: string;
   phone: string;
+  email?: string;
   password?: string;
   role: UserRole;
   country: CountryCode;
@@ -97,6 +90,7 @@ export interface User {
   privacySettings?: PrivacySettings;
   preferredInterests?: string[];
   appearanceTheme?: 'dark' | 'amoled' | 'purple';
+  e2ePublicKey?: JsonWebKey;
 }
 
 export interface CommentItem {
@@ -317,6 +311,23 @@ export interface ChatAttachment {
   name: string;
 }
 
+export interface EncryptedChatAttachment {
+  id: string;
+  type: 'image' | 'video';
+  name: string;
+  ciphertext: string;
+  iv: string;
+}
+
+export interface EncryptedChatEnvelope {
+  ciphertext: string;
+  iv: string;
+  senderPublicKey: JsonWebKey;
+  recipientPublicKey?: JsonWebKey | null;
+  keyMode: 'ecdh' | 'sender-only';
+  encryptedAttachments?: EncryptedChatAttachment[];
+}
+
 export type BookingQuoteStatus = 'Pending' | 'Accepted' | 'Declined' | 'Completed';
 
 export interface BookingQuote {
@@ -331,14 +342,32 @@ export interface BookingQuote {
   status: BookingQuoteStatus;
 }
 
+export interface MessageReaction {
+  id: string;
+  messageId: string;
+  threadId: string;
+  userId: string;
+  emoji: string;
+  createdAt: string;
+}
+
 export interface ChatMessage {
   id: string;
   senderId: string;
+  recipientId?: string;
   text: string;
   attachments?: ChatAttachment[];
   bookingQuote?: BookingQuote;
   timestamp: string;
   isHireStarter?: boolean;
+  isEncrypted?: boolean;
+  encryptedEnvelope?: EncryptedChatEnvelope;
+  isEdited?: boolean;
+  editedAt?: string;
+  deletedForEveryone?: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  reactions?: MessageReaction[];
   status: 'sent' | 'delivered' | 'read';
 }
 
@@ -349,6 +378,7 @@ export interface ChatThread {
   lastMessage: string;
   lastMessageTime: string;
   unreadCount: number;
+  isBusinessChat?: boolean;
   messages: ChatMessage[];
 }
 
@@ -438,9 +468,12 @@ export interface NotificationItem {
   read: boolean;
   recipientUserId?: string;
   targetUserId?: string;
+  targetThreadId?: string;
   targetLiveId?: string;
   targetVideoId?: string;
   targetEnquiryId?: string;
+  senderName?: string;
+  senderAvatar?: string;
 }
 
 export interface CoinPackage {

@@ -25,7 +25,7 @@ function formatCreatorHandle(creatorHandle: string): string {
 function formatCreatorDisplayName(creatorName: string | undefined, formattedHandle: string): string {
   const cleaned = (creatorName || '').trim();
   if (cleaned) return cleaned;
-  return formattedHandle.replace(/^@+/, '') || 'SPARK Creator';
+  return formattedHandle.replace(/^@+/, '') || 'Creator';
 }
 
 function truncateText(value: string, maxLen: number): string {

@@ -3,6 +3,7 @@ import { Briefcase, Calendar, CheckCircle2, FileText, Image as ImageIcon, Paperc
 import { getCountryFlag } from '../lib/currency';
 import { EnquiryAttachment, User } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
+import { UserAvatar } from './UserAvatar';
 
 interface EnquiryModalProps {
   creator: User;
@@ -112,11 +113,11 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
       <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-zinc-950 border-t sm:border border-zinc-800 max-h-[90dvh] flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b border-zinc-900 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <img
+            <UserAvatar
               src={creator.avatar}
-              alt={creator.name}
+              name={creator.name}
+              email={creator.email}
               className="h-10 w-10 rounded-full object-cover border border-[#8000FF]"
-              referrerPolicy="no-referrer"
             />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">

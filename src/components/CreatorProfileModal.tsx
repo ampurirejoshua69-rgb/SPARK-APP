@@ -23,6 +23,7 @@ import { getCountryFlag } from '../lib/currency';
 import { getFilterClassName } from '../lib/soundPlayer';
 import { BusinessEnquiry, ChatThread, CreatorReview, LiveStream, User, VideoPost } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
+import { UserAvatar } from './UserAvatar';
 
 interface CreatorProfileModalProps {
   creator: User;
@@ -42,6 +43,7 @@ interface CreatorProfileModalProps {
   onJoinLive: (liveId: string) => void;
   onAddReview: (creatorId: string, rating: number, comment: string) => void;
   onReportCreator?: (creatorId: string, reason: string) => void;
+  onSelectVideo?: (videoId: string) => void;
   dataSaver?: boolean;
 }
 
@@ -63,6 +65,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
   onJoinLive,
   onAddReview,
   onReportCreator,
+  onSelectVideo,
   dataSaver = true,
 }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'business'>(initialTab);
@@ -279,11 +282,11 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
             <div className="space-y-5">
               {/* Owner Compact Header + Location + Verified Jobs */}
               <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 p-4 flex items-center gap-3.5">
-                <img
+                <UserAvatar
                   src={creator.avatar}
-                  alt={creator.name}
+                  name={creator.name}
+                  email={creator.email}
                   className="h-14 w-14 rounded-full object-cover border-2 border-[#8000FF] shrink-0"
-                  referrerPolicy="no-referrer"
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -428,11 +431,11 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => onHireMe(creator.id)}
+                      onClick={() => onOpenChat(creator.id)}
                       className="min-h-[46px] rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors shadow-lg shadow-[#8000FF]/25"
                     >
                       <MessageCircle className="h-4 w-4" />
-                      Message for BUSINESS
+                      Chat
                     </button>
                   </div>
                 </div>
@@ -443,11 +446,11 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
               {/* Header Info */}
               <div className="flex flex-col items-center text-center">
                 <div className="relative">
-                  <img
+                  <UserAvatar
                     src={creator.avatar}
-                    alt={creator.name}
+                    name={creator.name}
+                    email={creator.email}
                     className="h-24 w-24 rounded-full object-cover border-2 border-[#8000FF]"
-                    referrerPolicy="no-referrer"
                   />
                   {creator.online && (
                     <span className="absolute bottom-1 right-1 h-4 w-4 rounded-full bg-emerald-500 border-2 border-zinc-950" />
@@ -679,9 +682,12 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
               ) : (
                 <div className="grid grid-cols-3 gap-2">
                   {creatorVideos.map((vid) => (
-                    <div
+                    <button
                       key={vid.id}
-                      className="relative aspect-[9/16] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-800/80"
+                      type="button"
+                      onClick={() => onSelectVideo?.(vid.id)}
+                      aria-label={`Watch ${vid.title}`}
+                      className="relative aspect-[9/16] rounded-xl overflow-hidden bg-zinc-900 border border-zinc-800/80 text-left group cursor-pointer"
                     >
                       {vid.coverUrl ? (
                         <img
@@ -689,7 +695,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                           alt={vid.title}
                           loading="lazy"
                           decoding="async"
-                          className={`h-full w-full object-cover ${getFilterClassName(vid.filterId)}`}
+                          className={`h-full w-full object-cover group-hover:scale-105 transition-transform duration-300 ${getFilterClassName(vid.filterId)}`}
                           referrerPolicy="no-referrer"
                         />
                       ) : vid.isVideoFile ? (
@@ -712,7 +718,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                           alt={vid.title}
                           loading="lazy"
                           decoding="async"
-                          className={`h-full w-full object-cover ${getFilterClassName(vid.filterId)}`}
+                          className={`h-full w-full object-cover group-hover:scale-105 transition-transform duration-300 ${getFilterClassName(vid.filterId)}`}
                           referrerPolicy="no-referrer"
                         />
                       )}
@@ -729,7 +735,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                         </span>
                         <Play className="h-3 w-3" />
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               )}

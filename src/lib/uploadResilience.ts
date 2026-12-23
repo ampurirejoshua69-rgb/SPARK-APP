@@ -12,6 +12,8 @@ export interface PendingUploadDraft {
   isVideoFile: boolean;
   soundId?: string;
   soundName: string;
+  soundPreviewUrl?: string;
+  soundDurationSec?: number;
   soundVolume?: number;
   originalVolume?: number;
   soundStartSec?: number;

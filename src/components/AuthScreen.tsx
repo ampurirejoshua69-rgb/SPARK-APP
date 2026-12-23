@@ -1,76 +1,391 @@
-import React, { useState } from 'react';
-import { Eye, EyeOff, Globe, Lock, Phone, Sparkles, User as UserIcon, Briefcase } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Briefcase,
+  Camera,
+  CheckCircle2,
+  ChevronDown,
+  ImagePlus,
+  Mail,
+  Phone,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
 import { SPARK_LOGO } from '../data/seedData';
-import { COUNTRIES, COUNTRY_CONFIGS } from '../lib/currency';
+import {
+  applyDialCodeToPhone,
+  COUNTRY_CONFIGS,
+  findWorldCountry,
+  getCountryFlag,
+  getDialCodeForCountry,
+  WORLD_COUNTRIES,
+} from '../lib/currency';
+import {
+  isSupabaseConfigured,
+  sendSupabaseEmailOtp,
+  signInWithSupabaseGoogle,
+} from '../lib/supabase';
 import { CountryCode, UserRole } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
+export interface AuthActionResult {
+  error?: string | null;
+  info?: string | null;
+}
+
+export interface PendingGoogleSignupDraft {
+  name: string;
+  country: CountryCode;
+  phone: string;
+  role: UserRole;
+  avatarDataUrl?: string;
+}
+
+const PENDING_GOOGLE_SIGNUP_KEY = 'spark_pending_google_signup_v1';
+const MAGIC_LINK_SENT_MESSAGE = 'Check your email and tap the login link';
+
+export function savePendingGoogleSignupDraft(draft: PendingGoogleSignupDraft): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(PENDING_GOOGLE_SIGNUP_KEY, JSON.stringify(draft));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function readAndClearPendingGoogleSignupDraft(): PendingGoogleSignupDraft | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_GOOGLE_SIGNUP_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(PENDING_GOOGLE_SIGNUP_KEY);
+    return JSON.parse(raw) as PendingGoogleSignupDraft;
+  } catch {
+    return null;
+  }
+}
+
 interface AuthScreenProps {
-  onLogin: (
-    phone: string,
-    password: string,
-    country?: CountryCode
-  ) => Promise<string | null> | string | null;
-  onSignup: (payload: {
-    name: string;
-    phone: string;
-    password: string;
-    role: UserRole;
-    country: CountryCode;
-  }) => Promise<string | null> | string | null;
-  onDemoLogin: (role?: UserRole, country?: CountryCode) => Promise<void> | void;
   savedAccountHint?: { name: string; handle: string; phone: string } | null;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({
-  onLogin,
-  onSignup,
-  onDemoLogin,
-  savedAccountHint,
-}) => {
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [role, setRole] = useState<UserRole>('creator');
-  const [country, setCountry] = useState<CountryCode>('Uganda');
-  const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+function GoogleLogoIcon() {
+  return (
+    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#EA4335"
+        d="M12 10.2v3.9h5.4c-.2 1.3-1.6 3.9-5.4 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.2 0-.6-.1-1.1-.2-1.6H12z"
+      />
+      <path
+        fill="#34A853"
+        d="M3.6 7.4l3.2 2.3C7.7 7.6 9.7 6 12 6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5c-3.7 0-6.9 2.1-8.4 4.9z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M12 21.5c2.5 0 4.7-.8 6.3-2.3l-2.9-2.4c-.8.5-1.9.9-3.4.9-3.7 0-5.1-2.5-5.4-3.8l-3.2 2.4c1.6 3.1 4.8 5.2 8.6 5.2z"
+      />
+      <path
+        fill="#4285F4"
+        d="M21.1 12.3c0-.6-.1-1.1-.2-1.6H12v3.9h5.4c-.3 1.2-1 2.2-2 2.8l2.9 2.4c1.7-1.6 2.8-4 2.8-7.5z"
+      />
+    </svg>
+  );
+}
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting) return;
-    setError(null);
-    if (mode === 'login') {
-      if (!phone.trim() || !password.trim()) {
-        setError('Enter your phone number (or @username) and password.');
-        return;
+export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [signupStep, setSignupStep] = useState<1 | 2>(1);
+
+  // Step 1 state
+  const [name, setName] = useState('');
+  const [country, setCountry] = useState<CountryCode>('Uganda');
+  const [countryDropdownOpen, setCountryDropdownOpen] = useState(false);
+  const [countryFilterActive, setCountryFilterActive] = useState(false);
+  const [telephone, setTelephone] = useState('+256 ');
+  const [role, setRole] = useState<UserRole>('creator');
+
+  // Step 2 state (Optional profile picture + Email magic link + Google OAuth)
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [email, setEmail] = useState('');
+  const [signupLinkSentTo, setSignupLinkSentTo] = useState<string | null>(null);
+
+  // Log In tab state (Google OAuth + Email magic link only)
+  const [loginEmail, setLoginEmail] = useState(
+    savedAccountHint?.phone && savedAccountHint.phone.includes('@')
+      ? savedAccountHint.phone
+      : ''
+  );
+  const [loginLinkSentTo, setLoginLinkSentTo] = useState<string | null>(null);
+
+  // Shared UI status
+  const [error, setError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [sendingLink, setSendingLink] = useState(false);
+  const [resendCooldown, setResendCooldown] = useState(0);
+  const [googleLoading, setGoogleLoading] = useState(false);
+
+  const countryBoxRef = useRef<HTMLDivElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraFileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+
+  const filteredCountries = useMemo(() => {
+    const q = country.trim().toLowerCase();
+    if (!q || !countryFilterActive) return WORLD_COUNTRIES;
+    return WORLD_COUNTRIES.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.dialCode.toLowerCase().includes(q) ||
+        c.iso2.toLowerCase() === q
+    );
+  }, [country, countryFilterActive]);
+
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        countryBoxRef.current &&
+        !countryBoxRef.current.contains(e.target as Node)
+      ) {
+        setCountryDropdownOpen(false);
       }
-      setSubmitting(true);
-      try {
-        const err = await onLogin(phone, password, country);
-        if (err) setError(err);
-      } finally {
-        setSubmitting(false);
-      }
-    } else {
-      if (!name.trim() || !phone.trim() || !password.trim()) {
-        setError('Please fill in your name, phone number, and password.');
-        return;
-      }
-      setSubmitting(true);
-      try {
-        const err = await onSignup({ name, phone, password, role, country });
-        if (err) setError(err);
-      } finally {
-        setSubmitting(false);
-      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const t = window.setTimeout(() => setResendCooldown((s) => Math.max(0, s - 1)), 1000);
+    return () => window.clearTimeout(t);
+  }, [resendCooldown]);
+
+  const stopCameraStream = () => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current = null;
     }
   };
 
-  const isAccountMissingError =
-    mode === 'login' && error && error.toLowerCase().includes('not found');
+  useEffect(() => {
+    return () => {
+      stopCameraStream();
+    };
+  }, []);
+
+  const handleSelectCountry = (selectedName: string, dialCode?: string) => {
+    setCountry(selectedName);
+    setCountryDropdownOpen(false);
+    setCountryFilterActive(false);
+    const code = dialCode || getDialCodeForCountry(selectedName);
+    if (code) {
+      setTelephone((prev) => applyDialCodeToPhone(prev, code));
+    }
+    setError(null);
+  };
+
+  const handleCountryInputChange = (val: string) => {
+    setCountry(val);
+    setCountryDropdownOpen(true);
+    setCountryFilterActive(true);
+    const exactMatch = findWorldCountry(val);
+    if (exactMatch) {
+      setTelephone((prev) => applyDialCodeToPhone(prev, exactMatch.dialCode));
+    }
+  };
+
+  const handleStep1Next = (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfoMessage(null);
+
+    if (name.trim().length < 2) {
+      setError('Please enter your name (at least 2 characters).');
+      return;
+    }
+    if (country.trim().length < 2) {
+      setError('Please select or enter your country.');
+      return;
+    }
+    const dialCodeDigits = getDialCodeForCountry(country).replace(/[^\d]/g, '');
+    const phoneDigits = telephone.replace(/[^\d]/g, '');
+    if (
+      phoneDigits.length < 7 ||
+      (dialCodeDigits && phoneDigits.length <= dialCodeDigits.length + 3)
+    ) {
+      setError('Please enter a valid telephone number.');
+      return;
+    }
+
+    setSignupStep(2);
+  };
+
+  const applyAvatarSelection = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setAvatarPreviewUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const openSelfieCamera = async () => {
+    setError(null);
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      cameraFileInputRef.current?.click();
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
+        audio: false,
+      });
+      cameraStreamRef.current = stream;
+      setCameraOpen(true);
+      window.setTimeout(() => {
+        if (cameraVideoRef.current) {
+          cameraVideoRef.current.srcObject = stream;
+          void cameraVideoRef.current.play().catch(() => {});
+        }
+      }, 60);
+    } catch {
+      cameraFileInputRef.current?.click();
+    }
+  };
+
+  const captureSelfiePhoto = () => {
+    const videoEl = cameraVideoRef.current;
+    if (!videoEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+    const size = Math.min(videoEl.videoWidth, videoEl.videoHeight);
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const sx = (videoEl.videoWidth - size) / 2;
+    const sy = (videoEl.videoHeight - size) / 2;
+    ctx.drawImage(videoEl, sx, sy, size, size, 0, 0, 512, 512);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+    setAvatarPreviewUrl(dataUrl);
+    stopCameraStream();
+    setCameraOpen(false);
+  };
+
+  const persistSignupDraftIfPresent = () => {
+    if (mode !== 'signup') return;
+    savePendingGoogleSignupDraft({
+      name: name.trim(),
+      country: country.trim() || 'Uganda',
+      phone: telephone.trim(),
+      role,
+      avatarDataUrl:
+        avatarPreviewUrl && avatarPreviewUrl.length < 300_000
+          ? avatarPreviewUrl
+          : undefined,
+    });
+  };
+
+  const handleContinueWithGoogle = async () => {
+    setError(null);
+    setInfoMessage(null);
+    setGoogleLoading(true);
+    try {
+      persistSignupDraftIfPresent();
+      const res = await signInWithSupabaseGoogle();
+      if (!res.ok) {
+        setError(res.error || 'Could not start Google Sign-In.');
+        setGoogleLoading(false);
+      }
+    } catch {
+      setError('Unable to open Google Sign-In right now.');
+      setGoogleLoading(false);
+    }
+  };
+
+  const handleSendSignupMagicLink = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (sendingLink) return;
+    setError(null);
+    setInfoMessage(null);
+
+    const cleanEmail = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+    if (!isSupabaseConfigured) {
+      setError('Supabase Auth is not configured.');
+      return;
+    }
+
+    setSendingLink(true);
+    try {
+      persistSignupDraftIfPresent();
+      const res = await sendSupabaseEmailOtp({
+        email: cleanEmail,
+        name: name.trim(),
+        phone: telephone.trim(),
+        country: country.trim(),
+        role,
+        shouldCreateUser: true,
+      });
+      if (!res.ok) {
+        setError(res.error || 'Could not send login link.');
+        return;
+      }
+      setSignupLinkSentTo(cleanEmail);
+      setResendCooldown(30);
+      setInfoMessage(MAGIC_LINK_SENT_MESSAGE);
+    } finally {
+      setSendingLink(false);
+    }
+  };
+
+  const handleSendLoginMagicLink = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (sendingLink) return;
+    setError(null);
+    setInfoMessage(null);
+
+    const cleanEmail = loginEmail.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Please enter a valid email address.');
+      return;
+    }
+    if (!isSupabaseConfigured) {
+      setError('Supabase Auth is not configured.');
+      return;
+    }
+
+    setSendingLink(true);
+    try {
+      const res = await sendSupabaseEmailOtp({
+        email: cleanEmail,
+        shouldCreateUser: true,
+      });
+      if (!res.ok) {
+        setError(res.error || 'Could not send login link.');
+        return;
+      }
+      setLoginLinkSentTo(cleanEmail);
+      setResendCooldown(30);
+      setInfoMessage(MAGIC_LINK_SENT_MESSAGE);
+    } finally {
+      setSendingLink(false);
+    }
+  };
+
+  const countryConfig = COUNTRY_CONFIGS[country];
 
   return (
     <div className="min-h-dvh w-full bg-black text-white flex flex-col lg:grid lg:grid-cols-2">
@@ -110,14 +425,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         </div>
 
-        <p className="text-xs text-zinc-500">
-          SPARK Creator Network · Kampala &amp; East Africa
-        </p>
+        <p className="text-xs text-zinc-500">SPARK · Kampala &amp; East Africa</p>
       </div>
 
       {/* Form Panel */}
       <div className="flex-1 flex flex-col justify-center px-5 py-8 sm:px-10 max-w-md w-full mx-auto">
-        <div className="flex items-center gap-3 mb-7 lg:hidden">
+        <div className="flex items-center gap-3 mb-6 lg:hidden">
           <img
             src={SPARK_LOGO}
             alt="SPARK"
@@ -137,6 +450,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             onClick={() => {
               setMode('login');
               setError(null);
+              setInfoMessage(null);
             }}
             className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors ${
               mode === 'login'
@@ -151,6 +465,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             onClick={() => {
               setMode('signup');
               setError(null);
+              setInfoMessage(null);
             }}
             className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors ${
               mode === 'signup'
@@ -162,203 +477,493 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </button>
         </div>
 
-        {mode === 'login' && savedAccountHint && savedAccountHint.phone && (
-          <button
-            type="button"
-            onClick={() => {
-              setPhone(savedAccountHint.phone);
-              setError(null);
-            }}
-            className="mb-4 w-full px-3.5 py-2.5 rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 text-left flex items-center justify-between gap-2 hover:bg-[#7C3AED]/25 transition-colors"
-          >
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-white truncate">
-                {savedAccountHint.name} ({savedAccountHint.handle})
-              </p>
-              <p className="text-[11px] text-[#C4B5FD] truncate">
-                Tap to fill {savedAccountHint.phone}
-              </p>
-            </div>
-            <span className="text-[11px] font-bold text-[#A78BFA] shrink-0">Use</span>
-          </button>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {mode === 'signup' && (
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                Full Name
-              </label>
-              <div className="relative">
-                <UserIcon className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Joshua Ampurire"
-                  className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-                />
+        {mode === 'signup' ? (
+          signupStep === 1 ? (
+            /* ================= STEP 1: NAME + COUNTRY + TELEPHONE + ROLE ================= */
+            <form onSubmit={handleStep1Next} className="space-y-4">
+              <div className="flex items-center justify-between text-xs text-zinc-400">
+                <span className="font-semibold text-[#C4B5FD]">Step 1 of 2</span>
+                <span>Create your SPARK account</span>
               </div>
-            </div>
-          )}
 
-          <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-              {mode === 'login' ? 'Phone Number or @username' : 'Phone Number'}
-            </label>
-            <div className="relative">
-              <Phone className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type={mode === 'login' ? 'text' : 'tel'}
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder={
-                  mode === 'login'
-                    ? '+256 770 123 456 or @joshuaampurire'
-                    : '+256 770 123 456'
-                }
-                autoComplete={mode === 'login' ? 'username' : 'tel'}
-                className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-              />
-            </div>
-          </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Name
+                </label>
+                <div className="relative">
+                  <UserIcon className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Your full name"
+                    autoComplete="name"
+                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+              </div>
 
-          <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-              Password
-            </label>
-            <div className="relative">
-              <Lock className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Enter password"
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-12 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-              />
+              <div ref={countryBoxRef} className="relative">
+                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Country
+                </label>
+                <div className="relative">
+                  <span className="text-base absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">
+                    {getCountryFlag(country)}
+                  </span>
+                  <input
+                    type="text"
+                    value={country}
+                    onFocus={() => {
+                      setCountryFilterActive(false);
+                      setCountryDropdownOpen(true);
+                    }}
+                    onClick={() => {
+                      setCountryFilterActive(false);
+                      setCountryDropdownOpen(true);
+                    }}
+                    onChange={(e) => handleCountryInputChange(e.target.value)}
+                    placeholder="Search or type any country..."
+                    aria-label="Country"
+                    autoComplete="country-name"
+                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-10 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCountryFilterActive(false);
+                      setCountryDropdownOpen((prev) => !prev);
+                    }}
+                    aria-label="Toggle country list"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 h-9 w-9 flex items-center justify-center text-zinc-400 hover:text-white"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {countryDropdownOpen && (
+                  <div className="absolute z-30 mt-1.5 w-full max-h-60 overflow-y-auto rounded-xl bg-zinc-950 border border-zinc-800 shadow-2xl divide-y divide-zinc-900">
+                    {filteredCountries.length === 0 ? (
+                      <div className="px-3.5 py-3 text-xs text-zinc-400">
+                        Using custom country: <span className="text-white font-semibold">{country}</span>
+                      </div>
+                    ) : (
+                      filteredCountries.map((c) => (
+                        <button
+                          key={c.iso2}
+                          type="button"
+                          onClick={() => handleSelectCountry(c.name, c.dialCode)}
+                          className={`w-full px-3.5 py-2.5 text-left text-sm flex items-center justify-between gap-2 hover:bg-zinc-900 transition-colors ${
+                            country.toLowerCase() === c.name.toLowerCase()
+                              ? 'bg-[#7C3AED]/15 text-white'
+                              : 'text-zinc-200'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className="text-base shrink-0">{c.flag}</span>
+                            <span className="truncate">{c.name}</span>
+                          </span>
+                          <span className="font-mono text-xs text-[#A78BFA] shrink-0">
+                            {c.dialCode.replace(/-/g, '')}
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+                {countryConfig && (
+                  <p className="text-[11px] text-zinc-400 mt-1.5">
+                    {countryConfig.currency} · {countryConfig.paymentMethods.join(' · ')}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Telephone
+                </label>
+                <div className="relative">
+                  <Phone className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="tel"
+                    value={telephone}
+                    onChange={(e) => setTelephone(e.target.value)}
+                    placeholder={`${getDialCodeForCountry(country).replace(/-/g, '') || '+256'} 770 123 456`}
+                    autoComplete="tel"
+                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-2">
+                  Choose Account Type
+                </label>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setRole('creator')}
+                    className={`min-h-[58px] p-3 rounded-xl border text-left transition-all ${
+                      role === 'creator'
+                        ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700'
+                    }`}
+                  >
+                    <Sparkles className="h-4 w-4 text-[#A78BFA] mb-1" />
+                    <p className="text-xs font-semibold text-white">Creator</p>
+                    <p className="text-[11px] text-zinc-400">Post, Go Live &amp; Earn</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRole('hirer')}
+                    className={`min-h-[58px] p-3 rounded-xl border text-left transition-all ${
+                      role === 'hirer'
+                        ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700'
+                    }`}
+                  >
+                    <Briefcase className="h-4 w-4 text-[#A78BFA] mb-1" />
+                    <p className="text-xs font-semibold text-white">BUSINESS</p>
+                    <p className="text-[11px] text-zinc-400">Book &amp; Message Free</p>
+                  </button>
+                </div>
+              </div>
+
+              {error && (
+                <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                  {error}
+                </div>
+              )}
+
               <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-zinc-400 hover:text-white"
+                type="submit"
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
               >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                NEXT
+                <ArrowRight className="h-4 w-4" />
               </button>
-            </div>
-          </div>
 
-          <div>
-            <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-              Select Your Country (Currency &amp; Payments)
-            </label>
-            <div className="relative">
-              <Globe className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <select
-                value={country}
-                onChange={(e) => setCountry(e.target.value as CountryCode)}
-                className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white focus:outline-none focus:border-[#7C3AED]"
-              >
-                {COUNTRIES.map((c) => (
-                  <option key={c} value={c} className="bg-zinc-900 text-white">
-                    {c} ({COUNTRY_CONFIGS[c].currency})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <p className="text-[11px] text-zinc-400 mt-1.5">
-              {COUNTRY_CONFIGS[country].currency} · {COUNTRY_CONFIGS[country].paymentMethods.join(' · ')}
-            </p>
-          </div>
-
-          {mode === 'signup' && (
-            <div>
-              <label className="block text-xs font-medium text-zinc-400 mb-2">
-                Choose Account Type
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setRole('creator')}
-                  className={`min-h-[60px] p-3 rounded-xl border text-left transition-all ${
-                    role === 'creator'
-                      ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700'
-                  }`}
-                >
-                  <Sparkles className="h-4 w-4 text-[#A78BFA] mb-1" />
-                  <p className="text-xs font-semibold text-white">I am a Creator</p>
-                  <p className="text-[11px] text-zinc-400">Post, Go Live &amp; BUSINESS</p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRole('hirer')}
-                  className={`min-h-[60px] p-3 rounded-xl border text-left transition-all ${
-                    role === 'hirer'
-                      ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-white'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700'
-                  }`}
-                >
-                  <Briefcase className="h-4 w-4 text-[#A78BFA] mb-1" />
-                  <p className="text-xs font-semibold text-white">BUSINESS</p>
-                  <p className="text-[11px] text-zinc-400">Chat &amp; Book Talent Free</p>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {error && (
-            <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300 space-y-2">
-              <p>{error}</p>
-              {isAccountMissingError && (
+              <p className="text-center text-xs text-zinc-400 flex items-center justify-center gap-1.5 pt-1">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#A78BFA] shrink-0" />
+                SPARK will never share your information publicly.
+              </p>
+            </form>
+          ) : (
+            /* ================= STEP 2: PROFILE PICTURE + MAGIC LINK + GOOGLE OAUTH ================= */
+            <form onSubmit={handleSendSignupMagicLink} className="space-y-4">
+              <div className="flex items-center justify-between text-xs text-zinc-400">
                 <button
                   type="button"
                   onClick={() => {
-                    setMode('signup');
+                    setSignupStep(1);
                     setError(null);
-                    if (phone.trim().startsWith('@')) {
-                      setName(phone.trim().replace(/^@+/, ''));
-                      setPhone('');
-                    }
+                    setInfoMessage(null);
                   }}
-                  className="inline-flex items-center font-bold text-[#C4B5FD] underline underline-offset-2 hover:text-white"
+                  className="inline-flex items-center gap-1 text-zinc-300 hover:text-white font-medium"
                 >
-                  Create your SPARK account now (Sign Up)
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  Back
                 </button>
+                <span className="font-semibold text-[#C4B5FD]">Step 2 of 2</span>
+              </div>
+
+              {/* Optional Profile Picture (Selfie Camera or Gallery) */}
+              <div className="rounded-2xl bg-zinc-950 border border-zinc-800/90 p-3.5">
+                <div className="flex items-center justify-between mb-2.5">
+                  <span className="text-xs font-medium text-zinc-300">
+                    Profile Picture <span className="text-zinc-500">(Optional)</span>
+                  </span>
+                  {avatarPreviewUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setAvatarPreviewUrl(null)}
+                      className="text-[11px] text-zinc-400 hover:text-white"
+                    >
+                      Skip / Remove
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3.5">
+                  <div className="h-16 w-16 rounded-full bg-zinc-900 border border-zinc-700 overflow-hidden flex items-center justify-center shrink-0">
+                    {avatarPreviewUrl ? (
+                      <img
+                        src={avatarPreviewUrl}
+                        alt="Profile preview"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <UserIcon className="h-7 w-7 text-zinc-500" />
+                    )}
+                  </div>
+
+                  <div className="flex-1 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void openSelfieCamera()}
+                      className="min-h-[42px] px-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-[#A78BFA]" />
+                      Selfie
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => galleryInputRef.current?.click()}
+                      className="min-h-[42px] px-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
+                    >
+                      <ImagePlus className="h-3.5 w-3.5 text-[#A78BFA]" />
+                      Gallery
+                    </button>
+                  </div>
+                </div>
+
+                <input
+                  ref={cameraFileInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="user"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) applyAvatarSelection(file);
+                  }}
+                />
+                <input
+                  ref={galleryInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) applyAvatarSelection(file);
+                  }}
+                />
+              </div>
+
+              {/* Real Google OAuth via Supabase */}
+              <button
+                type="button"
+                disabled={googleLoading || !isSupabaseConfigured}
+                onClick={() => void handleContinueWithGoogle()}
+                className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 disabled:opacity-60 text-zinc-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2.5"
+              >
+                <GoogleLogoIcon />
+                {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
+              </button>
+
+              <div className="flex items-center gap-3 text-[11px] text-zinc-500">
+                <div className="h-px flex-1 bg-zinc-800" />
+                <span>or continue with email link</span>
+                <div className="h-px flex-1 bg-zinc-800" />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Email
+                </label>
+                <div className="relative">
+                  <Mail className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (signupLinkSentTo && e.target.value.trim() !== signupLinkSentTo) {
+                        setSignupLinkSentTo(null);
+                      }
+                    }}
+                    placeholder="you@example.com"
+                    autoComplete="email"
+                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+              </div>
+
+              {signupLinkSentTo && (
+                <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2">
+                  <div className="flex items-center gap-2 text-emerald-300 text-xs font-semibold">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>{MAGIC_LINK_SENT_MESSAGE}</span>
+                  </div>
+                  <p className="text-[11px] text-emerald-200/80">
+                    Sent to <span className="font-semibold">{signupLinkSentTo}</span>.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={sendingLink || resendCooldown > 0}
+                    onClick={() => void handleSendSignupMagicLink()}
+                    className="inline-flex items-center gap-1 text-[11px] text-[#C4B5FD] hover:text-white disabled:text-zinc-500 font-medium"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    {resendCooldown > 0 ? `Resend link (${resendCooldown}s)` : 'Resend link'}
+                  </button>
+                </div>
               )}
+
+              {error && (
+                <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={sendingLink || !isSupabaseConfigured}
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-sm transition-all"
+              >
+                {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}
+              </button>
+
+              <p className="text-center text-xs text-zinc-400 flex items-center justify-center gap-1.5 pt-1">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#A78BFA] shrink-0" />
+                SPARK will never share your information publicly.
+              </p>
+            </form>
+          )
+        ) : (
+          /* ================= LOG IN FLOW (GOOGLE + EMAIL MAGIC LINK ONLY) ================= */
+          <div className="space-y-4">
+            <button
+              type="button"
+              disabled={googleLoading || !isSupabaseConfigured}
+              onClick={() => void handleContinueWithGoogle()}
+              className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 disabled:opacity-60 text-zinc-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2.5"
+            >
+              <GoogleLogoIcon />
+              {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
+            </button>
+
+            <div className="flex items-center gap-3 text-[11px] text-zinc-500">
+              <div className="h-px flex-1 bg-zinc-800" />
+              <span>or</span>
+              <div className="h-px flex-1 bg-zinc-800" />
             </div>
-          )}
 
-          <button
-            type="submit"
-            disabled={submitting}
-            className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-sm transition-all"
-          >
-            {submitting
-              ? mode === 'login'
-                ? 'Logging In...'
-                : 'Creating Account...'
-              : mode === 'login'
-              ? 'Log In to SPARK'
-              : 'Create SPARK Account'}
-          </button>
-        </form>
+            <form onSubmit={handleSendLoginMagicLink} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
+                  Email Address
+                </label>
+                <div className="relative">
+                  <Mail className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    value={loginEmail}
+                    onChange={(e) => {
+                      setLoginEmail(e.target.value);
+                      if (loginLinkSentTo && e.target.value.trim() !== loginLinkSentTo) {
+                        setLoginLinkSentTo(null);
+                      }
+                    }}
+                    placeholder="you@example.com"
+                    autoComplete="email"
+                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+              </div>
 
-        {/* Demo Login */}
-        <div className="mt-6 pt-5 border-t border-zinc-900 space-y-2.5">
-          <button
-            type="button"
-            onClick={() => onDemoLogin('creator', country)}
-            className="w-full min-h-[48px] rounded-xl bg-zinc-900 border border-zinc-700 text-white hover:bg-zinc-800 font-semibold text-sm transition-colors flex items-center justify-center gap-2"
-          >
-            Try Demo Account (Joshua Demo · {country})
-          </button>
+              {loginLinkSentTo && (
+                <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2">
+                  <div className="flex items-center gap-2 text-emerald-300 text-xs font-semibold">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>{MAGIC_LINK_SENT_MESSAGE}</span>
+                  </div>
+                  <p className="text-[11px] text-emerald-200/80">
+                    Sent to <span className="font-semibold">{loginLinkSentTo}</span>.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={sendingLink || resendCooldown > 0}
+                    onClick={() => void handleSendLoginMagicLink()}
+                    className="inline-flex items-center gap-1 text-[11px] text-[#C4B5FD] hover:text-white disabled:text-zinc-500 font-medium"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    {resendCooldown > 0 ? `Resend link (${resendCooldown}s)` : 'Resend link'}
+                  </button>
+                </div>
+              )}
+
+              {infoMessage && !loginLinkSentTo && (
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 text-xs text-emerald-300">
+                  {infoMessage}
+                </div>
+              )}
+
+              {error && (
+                <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={sendingLink || !isSupabaseConfigured}
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-sm transition-all"
+              >
+                {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}
+              </button>
+
+              <p className="text-center text-xs text-zinc-400 flex items-center justify-center gap-1.5 pt-1">
+                <ShieldCheck className="h-3.5 w-3.5 text-[#A78BFA] shrink-0" />
+                SPARK will never share your information publicly.
+              </p>
+            </form>
+          </div>
+        )}
+
+        <div className="mt-6 pt-5 border-t border-zinc-900">
           <PWAInstallButton />
-          <p className="text-center text-xs text-zinc-500">
-            Demo Login signs into @joshua.spark for quick testing. Use Sign Up above for your personal account.
-          </p>
         </div>
       </div>
+
+      {/* Selfie Camera Capture Modal */}
+      {cameraOpen && (
+        <div className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-white">Take Profile Selfie</h2>
+              <button
+                type="button"
+                onClick={() => {
+                  stopCameraStream();
+                  setCameraOpen(false);
+                }}
+                aria-label="Close camera"
+                className="h-8 w-8 rounded-full bg-zinc-900 flex items-center justify-center text-zinc-400 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="aspect-square w-full rounded-2xl overflow-hidden bg-black border border-zinc-800">
+              <video
+                ref={cameraVideoRef}
+                playsInline
+                muted
+                className="h-full w-full object-cover scale-x-[-1]"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  stopCameraStream();
+                  setCameraOpen(false);
+                }}
+                className="flex-1 min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-semibold text-zinc-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={captureSelfiePhoto}
+                className="flex-1 min-h-[44px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-xs font-semibold text-white"
+              >
+                Use Photo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

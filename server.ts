@@ -47,6 +47,7 @@ import type {
   ChatThread,
   CountryCode,
   CreatorReview,
+  EncryptedChatEnvelope,
   EnquiryAttachment,
   GiftId,
   LiveCategory,
@@ -231,7 +232,7 @@ function createInitialDb(): StoredDatabase {
 
   cloned.chats = cloned.chats.map((c) => ({
     ...c,
-    participantIds: c.participantIds || ['user-demo', c.participantId],
+    participantIds: c.participantIds || [c.participantId],
   }));
 
   cloned.videos = cloned.videos.map((v) => ({
@@ -239,7 +240,7 @@ function createInitialDb(): StoredDatabase {
     viewsCount: v.viewsCount ?? Math.max(120, v.likesCount * 4),
     watchTimeSec: v.watchTimeSec ?? Math.max(240, v.likesCount * 12),
     completionsCount: v.completionsCount ?? Math.max(40, v.likesCount),
-    likedByUserIds: v.likedByMe ? ['user-demo'] : [],
+    likedByUserIds: [],
     viewedByUserIds: v.viewedByUserIds || [],
   }));
 
@@ -277,28 +278,38 @@ function loadStore(): StoredDatabase {
       (s) => s.expiresAt > now
     );
     parsed.userPasswordHashes = parsed.userPasswordHashes || {};
-    parsed.state.users = parsed.state.users.map((u) => {
-      if (u.password && !parsed.userPasswordHashes[u.id]) {
-        parsed.userPasswordHashes[u.id] = hashPassword(u.password);
-      }
-      const clean = {
-        ...u,
-        blockedUserIds: u.blockedUserIds || [],
-        services: Array.isArray(u.services) ? u.services : [],
-        verifiedJobsCount: u.verifiedJobsCount ?? 0,
-        realEarningsUgx: u.realEarningsUgx ?? 0,
-      };
-      delete clean.password;
-      return clean;
-    });
-    parsed.state.videos = (parsed.state.videos || []).map((v) => ({
-      ...v,
-      isVideoFile: isImageUrlPath(v.mediaUrl) ? false : v.isVideoFile,
-    }));
-    parsed.state.chats = (parsed.state.chats || []).map((c) => ({
-      ...c,
-      participantIds: c.participantIds || ['user-demo', c.participantId],
-    }));
+    parsed.state.users = parsed.state.users
+      .filter((u) => u && u.id !== 'user-demo')
+      .map((u) => {
+        if (u.password && !parsed.userPasswordHashes[u.id]) {
+          parsed.userPasswordHashes[u.id] = hashPassword(u.password);
+        }
+        const clean = {
+          ...u,
+          blockedUserIds: u.blockedUserIds || [],
+          services: Array.isArray(u.services) ? u.services : [],
+          verifiedJobsCount: u.verifiedJobsCount ?? 0,
+          realEarningsUgx: u.realEarningsUgx ?? 0,
+        };
+        delete clean.password;
+        return clean;
+      });
+    delete parsed.userPasswordHashes['user-demo'];
+    parsed.state.videos = (parsed.state.videos || [])
+      .filter((v) => v && v.creatorId !== 'user-demo' && v.id !== 'vid-demo-1')
+      .map((v) => ({
+        ...v,
+        isVideoFile: isImageUrlPath(v.mediaUrl) ? false : v.isVideoFile,
+      }));
+    parsed.state.chats = (parsed.state.chats || [])
+      .filter((c) => {
+        const parts = c.participantIds || [];
+        return !parts.includes('user-demo');
+      })
+      .map((c) => ({
+        ...c,
+        participantIds: c.participantIds || [c.participantId],
+      }));
     parsed.state.enquiries = Array.isArray(parsed.state.enquiries) ? parsed.state.enquiries : [];
     parsed.state.paymentReceipts = Array.isArray(parsed.state.paymentReceipts) ? parsed.state.paymentReceipts : [];
     parsed.state.analyticsEvents = Array.isArray(parsed.state.analyticsEvents) ? parsed.state.analyticsEvents : [];
@@ -335,7 +346,12 @@ function buildClientStateForUser(
   adminEmail: string | null = null
 ): AppState {
   const now = Date.now();
-  const users = db.state.users.map(sanitizeUser);
+  const users = db.state.users.map((u) => {
+    const clean = sanitizeUser(u);
+    if (isAdminSession || (userId && u.id === userId)) return clean;
+    delete clean.email;
+    return clean;
+  });
   const viewer = userId ? users.find((u) => u.id === userId) || null : null;
   const blockedSet = new Set(viewer?.blockedUserIds || []);
 
@@ -345,9 +361,7 @@ function buildClientStateForUser(
       const likedIds = v.likedByUserIds || [];
       return {
         ...v,
-        likedByMe: userId
-          ? likedIds.includes(userId) || (userId === 'user-demo' && v.likedByMe)
-          : false,
+        likedByMe: userId ? likedIds.includes(userId) : false,
       };
     });
 
@@ -358,14 +372,14 @@ function buildClientStateForUser(
   const chats: ChatThread[] = userId
     ? db.state.chats
         .filter((c) => {
-          const participants = c.participantIds || ['user-demo', c.participantId];
+          const participants = c.participantIds || [c.participantId];
           if (!participants.includes(userId)) return false;
           const otherId =
             participants.find((pid) => pid !== userId) || c.participantId;
           return !blockedSet.has(otherId);
         })
         .map((c) => {
-          const participants = c.participantIds || ['user-demo', c.participantId];
+          const participants = c.participantIds || [c.participantId];
           const otherId =
             participants.find((pid) => pid !== userId) || c.participantId;
           return {
@@ -709,10 +723,7 @@ async function startServer() {
           const isTyping = Boolean(payload.isTyping);
           const thread = db.state.chats.find((c) => c.id === threadId);
           if (!thread) return;
-          const participants = thread.participantIds || [
-            'user-demo',
-            thread.participantId,
-          ];
+          const participants = thread.participantIds || [thread.participantId];
           if (!participants.includes(client.userId)) return;
           const others = participants.filter((p) => p !== client.userId);
           sendToUsers(others, 'chat:typing', {
@@ -863,15 +874,30 @@ async function startServer() {
       process.env.SUPABASE_ANON_KEY;
     if (supaUrl && supaKey) {
       try {
-        const apiUrl = `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?id=eq.${encodeURIComponent(
-          cleanId
-        )}&select=id,user_id,video_url,caption,hashtags,music,cover_url,likes,views&limit=1`;
-        const r = await fetch(apiUrl, {
-          headers: {
-            apikey: supaKey,
-            Authorization: `Bearer ${supaKey}`,
-          },
-        });
+        let r = await fetch(
+          `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?id=eq.${encodeURIComponent(
+            cleanId
+          )}&select=id,user_id,video_url,caption,hashtags,music,sound_id,sound_preview_url,sound_duration_sec,sound_volume,original_volume,sound_start_sec,cover_url,likes,views&limit=1`,
+          {
+            headers: {
+              apikey: supaKey,
+              Authorization: `Bearer ${supaKey}`,
+            },
+          }
+        );
+        if (!r.ok) {
+          r = await fetch(
+            `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?id=eq.${encodeURIComponent(
+              cleanId
+            )}&select=id,user_id,video_url,caption,hashtags,music,cover_url,likes,views&limit=1`,
+            {
+              headers: {
+                apikey: supaKey,
+                Authorization: `Bearer ${supaKey}`,
+              },
+            }
+          );
+        }
         if (r.ok) {
           const rows = (await r.json()) as Array<{
             id: string;
@@ -880,6 +906,12 @@ async function startServer() {
             caption?: string;
             hashtags?: string[] | string | null;
             music?: string | null;
+            sound_id?: string | null;
+            sound_preview_url?: string | null;
+            sound_duration_sec?: number | null;
+            sound_volume?: number | null;
+            original_volume?: number | null;
+            sound_start_sec?: number | null;
             cover_url?: string | null;
             likes?: number | null;
             views?: number | null;
@@ -891,6 +923,13 @@ async function startServer() {
               : typeof row.hashtags === 'string' && row.hashtags.trim()
               ? row.hashtags.split(/\s+/).filter(Boolean)
               : ['#spark'];
+            const musicLabel = (row.music || 'No music').trim();
+            const matchedUploaded = (db.state.uploadedSounds || []).find(
+              (s) =>
+                (row.sound_id && s.id === row.sound_id) ||
+                musicLabel.toLowerCase() === `${s.title} - ${s.artist}`.toLowerCase() ||
+                musicLabel.toLowerCase() === s.title.toLowerCase()
+            );
             const supaVideo: VideoPost = {
               id: row.id,
               creatorId: row.user_id,
@@ -907,7 +946,19 @@ async function startServer() {
               sharesCount: 0,
               comments: [],
               createdAt: 'Recently',
-              soundName: row.music || 'No music',
+              soundId: row.sound_id || matchedUploaded?.id || undefined,
+              soundName: musicLabel || 'No music',
+              soundPreviewUrl:
+                (row.sound_preview_url && isSafeMediaUrl(row.sound_preview_url)
+                  ? row.sound_preview_url
+                  : matchedUploaded?.previewUrl) || undefined,
+              soundDurationSec:
+                (typeof row.sound_duration_sec === 'number' && row.sound_duration_sec > 0
+                  ? row.sound_duration_sec
+                  : matchedUploaded?.durationSec) || undefined,
+              soundVolume: typeof row.sound_volume === 'number' ? row.sound_volume : 85,
+              originalVolume: typeof row.original_volume === 'number' ? row.original_volume : 100,
+              soundStartSec: typeof row.sound_start_sec === 'number' ? row.sound_start_sec : 0,
             };
             const rawCreator = db.state.users.find((u) => u.id === row.user_id);
             return {
@@ -1203,7 +1254,7 @@ async function startServer() {
             '+faststart',
             outputPath,
           ],
-          { timeout: 300_000 }
+          { timeout: 600_000 }
         );
       }
 
@@ -1856,23 +1907,23 @@ async function startServer() {
     fs.createReadStream(filePath).pipe(res);
   });
 
-  // Search global music catalog via iTunes Search API + Deezer Search API
+  // Search full-length global music catalog via Audius + user-uploaded full songs (no 30s previews)
   app.get('/api/music/search', async (req, res) => {
     const rawQuery = String(req.query.q || '').trim().slice(0, 120);
     const rawCategory = String(req.query.category || '').trim().slice(0, 60);
 
     const categoryDefaultQuery: Record<string, string> = {
-      'Trending sounds': 'Afrobeats hits',
+      'Trending sounds': 'Afrobeats',
       Afrobeats: 'Afrobeats',
       Amapiano: 'Amapiano',
       Gospel: 'Gospel worship',
       'Hip Hop': 'Hip Hop',
-      'Comedy sounds': 'Comedy song',
-      'Uganda sounds': 'Uganda Afrobeats',
+      'Comedy sounds': 'Comedy',
+      'Uganda sounds': 'Uganda',
     };
 
     const searchTerm =
-      rawQuery || categoryDefaultQuery[rawCategory] || 'Afrobeats hits';
+      rawQuery || categoryDefaultQuery[rawCategory] || 'Afrobeats';
 
     interface ExternalTrackItem {
       id: string;
@@ -1886,7 +1937,7 @@ async function startServer() {
       useCount?: string;
       previewUrl?: string;
       coverUrl?: string;
-      source: 'audius' | 'itunes' | 'deezer' | 'uploaded' | 'cloudinary';
+      source: 'audius' | 'uploaded' | 'cloudinary';
       isFullSong: boolean;
     }
 
@@ -1898,22 +1949,63 @@ async function startServer() {
       return `${mins}:${String(rem).padStart(2, '0')}`;
     };
 
-    const formatPlayCount = (rank?: number, fallbackLabel = 'Full song') => {
+    const formatPlayCount = (rank?: number, fallbackLabel = 'Full Song') => {
       if (!rank || rank <= 0) return fallbackLabel;
       if (rank >= 1_000_000) return `${(rank / 1_000_000).toFixed(1)}M plays`;
       if (rank >= 1_000) return `${Math.round(rank / 1_000)}K plays`;
       return `${rank} plays`;
     };
 
+    const mapAudiusRows = (
+      rows: Array<{
+        id?: string;
+        title?: string;
+        duration?: number;
+        play_count?: number;
+        genre?: string;
+        artwork?: { '150x150'?: string; '480x480'?: string };
+        user?: { name?: string; handle?: string };
+      }>
+    ): ExternalTrackItem[] => {
+      const items: ExternalTrackItem[] = [];
+      for (const row of rows.slice(0, 35)) {
+        if (!row.id || !row.title) continue;
+        const streamUrl = `https://api.audius.co/v1/tracks/${encodeURIComponent(
+          row.id
+        )}/stream?app_name=SPARK`;
+        const cover = row.artwork?.['480x480'] || row.artwork?.['150x150'];
+        const durSec =
+          typeof row.duration === 'number' && Number.isFinite(row.duration) && row.duration > 0
+            ? Math.round(row.duration)
+            : 180;
+        items.push({
+          id: `ext-audius-${row.id}`,
+          title: row.title.trim(),
+          artist: (row.user?.name || row.user?.handle || 'SPARK Artist').trim(),
+          duration: formatDurationSec(durSec),
+          durationSec: durSec,
+          bpm: 110,
+          notes: [],
+          category: row.genre || (rawCategory && rawCategory !== 'Trending sounds' ? rawCategory : 'Music'),
+          useCount: formatPlayCount(row.play_count, 'Full Song'),
+          previewUrl: streamUrl,
+          coverUrl: cover && isSafeMediaUrl(cover) ? cover : undefined,
+          source: 'audius',
+          isFullSong: true,
+        });
+      }
+      return items;
+    };
+
     const fetchAudius = async (): Promise<{ ok: boolean; tracks: ExternalTrackItem[] }> => {
       try {
-        const hasSpecificQuery = Boolean(req.query.q && String(req.query.q).trim());
-        const endpoint = hasSpecificQuery
+        const hasSpecificQuery = Boolean(rawQuery) || (rawCategory && rawCategory !== 'Trending sounds');
+        const primaryEndpoint = hasSpecificQuery
           ? `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(
               searchTerm
             )}&app_name=SPARK`
           : `https://api.audius.co/v1/tracks/trending?app_name=SPARK&time=week`;
-        const r = await fetch(endpoint, { signal: AbortSignal.timeout(6500) });
+        const r = await fetch(primaryEndpoint, { signal: AbortSignal.timeout(7000) });
         if (!r.ok) return { ok: false, tracks: [] };
         const json = (await r.json()) as {
           data?: Array<{
@@ -1926,32 +2018,17 @@ async function startServer() {
             user?: { name?: string; handle?: string };
           }>;
         };
-        const items: ExternalTrackItem[] = [];
-        for (const row of (json.data || []).slice(0, 25)) {
-          if (!row.id || !row.title) continue;
-          const streamUrl = `https://api.audius.co/v1/tracks/${encodeURIComponent(
-            row.id
-          )}/stream?app_name=SPARK`;
-          const cover = row.artwork?.['480x480'] || row.artwork?.['150x150'];
-          const durSec =
-            typeof row.duration === 'number' && Number.isFinite(row.duration) && row.duration > 0
-              ? Math.round(row.duration)
-              : 180;
-          items.push({
-            id: `ext-audius-${row.id}`,
-            title: row.title.trim(),
-            artist: (row.user?.name || row.user?.handle || 'SPARK Artist').trim(),
-            duration: formatDurationSec(durSec),
-            durationSec: durSec,
-            bpm: 110,
-            notes: [],
-            category: row.genre || (rawCategory && rawCategory !== 'Trending sounds' ? rawCategory : 'Music'),
-            useCount: formatPlayCount(row.play_count, 'Full Song'),
-            previewUrl: streamUrl,
-            coverUrl: cover && isSafeMediaUrl(cover) ? cover : undefined,
-            source: 'audius',
-            isFullSong: true,
-          });
+        let items = mapAudiusRows(json.data || []);
+        // Fallback to Audius trending if category query returned empty
+        if (items.length === 0 && !rawQuery) {
+          const fallbackRes = await fetch(
+            'https://api.audius.co/v1/tracks/trending?app_name=SPARK&time=week',
+            { signal: AbortSignal.timeout(6000) }
+          );
+          if (fallbackRes.ok) {
+            const fbJson = (await fallbackRes.json()) as { data?: typeof json.data };
+            items = mapAudiusRows(fbJson.data || []);
+          }
         }
         return { ok: true, tracks: items };
       } catch {
@@ -1959,114 +2036,7 @@ async function startServer() {
       }
     };
 
-    const fetchItunes = async (): Promise<{ ok: boolean; tracks: ExternalTrackItem[] }> => {
-      try {
-        const url = `https://itunes.apple.com/search?term=${encodeURIComponent(
-          searchTerm
-        )}&media=music&entity=song&limit=15`;
-        const r = await fetch(url, { signal: AbortSignal.timeout(6500) });
-        if (!r.ok) return { ok: false, tracks: [] };
-        const json = (await r.json()) as {
-          results?: Array<{
-            trackId?: number;
-            trackName?: string;
-            artistName?: string;
-            previewUrl?: string;
-            trackTimeMillis?: number;
-            artworkUrl100?: string;
-            artworkUrl60?: string;
-            primaryGenreName?: string;
-          }>;
-        };
-        const items: ExternalTrackItem[] = [];
-        for (const row of json.results || []) {
-          if (!row.trackId || !row.trackName || !row.artistName || !row.previewUrl) continue;
-          if (!isSafeMediaUrl(row.previewUrl)) continue;
-          const cover = row.artworkUrl100 || row.artworkUrl60;
-          const durSec = 30;
-          items.push({
-            id: `ext-itunes-${row.trackId}`,
-            title: row.trackName.trim(),
-            artist: row.artistName.trim(),
-            duration: '0:30',
-            durationSec: durSec,
-            bpm: 110,
-            notes: [],
-            category: row.primaryGenreName || rawCategory || 'Music',
-            useCount: 'Clip',
-            previewUrl: row.previewUrl,
-            coverUrl: cover && isSafeMediaUrl(cover) ? cover : undefined,
-            source: 'itunes',
-            isFullSong: false,
-          });
-        }
-        return { ok: true, tracks: items };
-      } catch {
-        return { ok: false, tracks: [] };
-      }
-    };
-
-    const fetchDeezer = async (): Promise<{ ok: boolean; tracks: ExternalTrackItem[] }> => {
-      try {
-        const url = `https://api.deezer.com/search?q=${encodeURIComponent(
-          searchTerm
-        )}&limit=15`;
-        const r = await fetch(url, { signal: AbortSignal.timeout(6500) });
-        if (!r.ok) return { ok: false, tracks: [] };
-        const json = (await r.json()) as {
-          data?: Array<{
-            id?: number;
-            title?: string;
-            title_short?: string;
-            preview?: string;
-            rank?: number;
-            artist?: { name?: string };
-            album?: { cover_medium?: string; cover_small?: string };
-          }>;
-        };
-        const items: ExternalTrackItem[] = [];
-        for (const row of json.data || []) {
-          const title = (row.title_short || row.title || '').trim();
-          const artist = (row.artist?.name || '').trim();
-          if (!row.id || !title || !artist || !row.preview) continue;
-          if (!isSafeMediaUrl(row.preview)) continue;
-          const cover = row.album?.cover_medium || row.album?.cover_small;
-          items.push({
-            id: `ext-deezer-${row.id}`,
-            title,
-            artist,
-            duration: '0:30',
-            durationSec: 30,
-            bpm: 110,
-            notes: [],
-            category: rawCategory && rawCategory !== 'Trending sounds' ? rawCategory : 'Music',
-            useCount: formatPlayCount(row.rank, 'Preview 30s'),
-            previewUrl: row.preview,
-            coverUrl: cover && isSafeMediaUrl(cover) ? cover : undefined,
-            source: 'deezer',
-            isFullSong: false,
-          });
-        }
-        return { ok: true, tracks: items };
-      } catch {
-        return { ok: false, tracks: [] };
-      }
-    };
-
-    const [audiusRes, itunesRes, deezerRes] = await Promise.all([
-      fetchAudius(),
-      fetchItunes(),
-      fetchDeezer(),
-    ]);
-    if (!audiusRes.ok && !itunesRes.ok && !deezerRes.ok) {
-      res.status(503).json({
-        ok: false,
-        offline: true,
-        error: 'Check internet to search all songs',
-        tracks: [],
-      });
-      return;
-    }
+    const audiusRes = await fetchAudius();
 
     const mergedMap = new Map<string, ExternalTrackItem>();
     const normalizeKey = (title: string, artist: string) =>
@@ -2075,7 +2045,7 @@ async function startServer() {
         .split(/[,&]|feat\.|ft\./i)[0]
         .trim()}`;
 
-    // Prioritize user-uploaded full songs & Audius full tracks first
+    // Prioritize user-uploaded full songs & Audius full tracks
     for (const s of db.state.uploadedSounds || []) {
       const qLower = rawQuery.toLowerCase();
       if (
@@ -2109,25 +2079,15 @@ async function startServer() {
         mergedMap.set(key, item);
       }
     }
-    for (const item of itunesRes.tracks) {
-      const key = normalizeKey(item.title, item.artist);
-      if (!mergedMap.has(key)) {
-        mergedMap.set(key, item);
-      }
-    }
-    for (const item of deezerRes.tracks) {
-      const key = normalizeKey(item.title, item.artist);
-      const existing = mergedMap.get(key);
-      if (existing) {
-        if (existing.source !== 'audius' && existing.source !== 'uploaded' && existing.source !== 'cloudinary' && item.useCount && item.useCount !== 'Preview 30s') {
-          existing.useCount = item.useCount;
-        }
-        if (!existing.coverUrl && item.coverUrl) {
-          existing.coverUrl = item.coverUrl;
-        }
-      } else {
-        mergedMap.set(key, item);
-      }
+
+    if (!audiusRes.ok && mergedMap.size === 0) {
+      res.status(503).json({
+        ok: false,
+        offline: true,
+        error: 'Check internet to search all songs',
+        tracks: [],
+      });
+      return;
     }
 
     res.json({
@@ -2227,7 +2187,7 @@ async function startServer() {
       cleanName
         .toLowerCase()
         .replace(/[^a-z0-9]/g, '')
-        .slice(0, 24) || 'sparkuser';
+        .slice(0, 24) || 'user';
     const handleExists = db.state.users.some(
       (u) => u.handle.toLowerCase() === `@${slug}`
     );
@@ -2244,10 +2204,7 @@ async function startServer() {
       phone: cleanPhone,
       role: userRole,
       country: userCountry,
-      avatar:
-        userRole === 'creator'
-          ? '/src/assets/images/creator_dance_stage_1796742345627.jpg'
-          : '/src/assets/images/creator_fashion_kampala_1796742346048.jpg',
+      avatar: '',
       bio:
         userRole === 'creator'
           ? 'New creator on SPARK. Available for bookings and collaborations!'
@@ -2344,35 +2301,216 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/demo', (req, res) => {
-    const { country } = req.body as { country?: CountryCode };
-    const demoUser = db.state.users.find((u) => u.id === 'user-demo');
-    if (!demoUser) {
-      res.status(404).json({ error: 'Demo user unavailable' });
+  app.post('/api/auth/supabase-session', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const headerToken = authHeader?.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    const body = (req.body || {}) as {
+      accessToken?: string;
+      country?: CountryCode;
+      role?: UserRole;
+      name?: string;
+      phone?: string;
+      avatarUrl?: string;
+    };
+    const accessToken = String(body.accessToken || headerToken || '').trim();
+    if (!accessToken) {
+      res.status(400).json({ error: 'Missing Supabase access token.' });
       return;
     }
-    if (demoUser.isBanned) {
-      res.status(403).json({ error: 'Demo account suspended.' });
-      return;
-    }
-    if (country) {
-      demoUser.country = country;
-    }
-    demoUser.online = true;
-    demoUser.lastSeen = 'Online';
-    saveStore(db);
 
-    const token = signToken({
-      sub: demoUser.id,
-      kind: 'user',
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 14,
-    });
-    setSessionCookie(req, res, token);
-    res.json({
-      token,
-      user: sanitizeUser(demoUser),
-      state: buildClientStateForUser(db, demoUser.id),
-    });
+    const supaUrl = (
+      process.env.VITE_SUPABASE_URL ||
+      process.env.SUPABASE_URL ||
+      ''
+    ).trim();
+    const supaKey = (
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+
+    if (!supaUrl || !supaKey || !/^https?:\/\//i.test(supaUrl)) {
+      res.status(503).json({ error: 'Supabase Auth is not configured on the server.' });
+      return;
+    }
+
+    try {
+      const verifyRes = await fetch(`${supaUrl.replace(/\/+$/, '')}/auth/v1/user`, {
+        method: 'GET',
+        headers: {
+          apikey: supaKey,
+          Authorization: `Bearer ${accessToken}`,
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+
+      if (!verifyRes.ok) {
+        res.status(401).json({ error: 'Invalid or expired Supabase session.' });
+        return;
+      }
+
+      const supaUser = (await verifyRes.json()) as {
+        id?: string;
+        email?: string;
+        phone?: string;
+        user_metadata?: Record<string, unknown>;
+      };
+
+      if (!supaUser?.id) {
+        res.status(401).json({ error: 'Supabase user profile unavailable.' });
+        return;
+      }
+
+      const cleanEmail = (supaUser.email || '').trim().toLowerCase();
+      let found =
+        db.state.users.find((u) => u.id === supaUser.id) ||
+        (cleanEmail
+          ? db.state.users.find((u) => (u.email || '').trim().toLowerCase() === cleanEmail)
+          : undefined);
+
+      const meta = supaUser.user_metadata || {};
+      const preferredCountry: CountryCode =
+        (typeof body.country === 'string' && body.country.trim().slice(0, 64)) ||
+        (typeof meta.country === 'string' && meta.country.trim()
+          ? (meta.country.trim().slice(0, 64) as CountryCode)
+          : 'Uganda');
+      const isAllowedAvatarUrl = (val: unknown): val is string => {
+        if (!isSafeMediaUrl(val)) return false;
+        const trimmed = val.trim();
+        if (trimmed.startsWith('data:')) {
+          return trimmed.startsWith('data:image/') && trimmed.length <= 300_000;
+        }
+        return trimmed.length <= 2048;
+      };
+      const requestedAvatar =
+        (isAllowedAvatarUrl(body.avatarUrl) && body.avatarUrl.trim()) ||
+        (isAllowedAvatarUrl(meta.avatar_url) && meta.avatar_url.trim()) ||
+        (isAllowedAvatarUrl(meta.picture) && meta.picture.trim()) ||
+        '';
+
+      if (!found) {
+        const cleanName =
+          (typeof body.name === 'string' && body.name.trim().slice(0, 80)) ||
+          (typeof meta.full_name === 'string' && meta.full_name.trim().slice(0, 80)) ||
+          (typeof meta.name === 'string' && meta.name.trim().slice(0, 80)) ||
+          (cleanEmail ? cleanEmail.split('@')[0].slice(0, 80) : 'User');
+        const cleanPhone =
+          (typeof body.phone === 'string' && body.phone.trim().slice(0, 32)) ||
+          (typeof meta.phone === 'string' && meta.phone.trim().slice(0, 32)) ||
+          (supaUser.phone || '').slice(0, 32);
+        const userRole: UserRole =
+          body.role === 'hirer' || meta.role === 'hirer' ? 'hirer' : 'creator';
+        const slug =
+          cleanName
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, '')
+            .slice(0, 24) || 'user';
+        const handleExists = db.state.users.some(
+          (u) => u.handle.toLowerCase() === `@${slug}`
+        );
+        const finalHandle = handleExists
+          ? `@${slug}${Math.floor(10 + Math.random() * 89)}`
+          : `@${slug}`;
+
+        const created: User = {
+          id: supaUser.id,
+          name: cleanName,
+          handle: finalHandle,
+          phone: cleanPhone,
+          email: cleanEmail || undefined,
+          role: userRole,
+          country: preferredCountry,
+          avatar: requestedAvatar,
+          bio:
+            userRole === 'creator'
+              ? 'New creator on SPARK. Available for bookings and collaborations!'
+              : 'Looking to discover and do BUSINESS with talented creators on SPARK.',
+          skills:
+            userRole === 'creator'
+              ? ['Video Content', 'Collaborations']
+              : ['Talent Scouting'],
+          rating: 0,
+          reviewsCount: 0,
+          verifiedJobsCount: 0,
+          followersCount: 1,
+          followingIds: ['creator-zara'],
+          savedVideoIds: [],
+          blockedUserIds: [],
+          coins: 100,
+          diamonds: 0,
+          realEarningsUgx: 0,
+          totalGiftsReceived: 0,
+          online: true,
+          lastSeen: 'Online',
+          isVerified: false,
+          businessDescription: '',
+          businessLocation: preferredCountry,
+          businessPhotos: [],
+          services: [],
+        };
+
+        db.state.users.unshift(created);
+        saveStore(db);
+        broadcastAll('user:created', (() => {
+          const pub = sanitizeUser(created);
+          delete pub.email;
+          return pub;
+        })());
+        found = created;
+      } else {
+        if (found.isBanned) {
+          res.status(403).json({ error: 'This account has been suspended by SPARK Admin.' });
+          return;
+        }
+        if (cleanEmail && !found.email) {
+          found.email = cleanEmail;
+        }
+        const metaDisplayName =
+          (typeof meta.full_name === 'string' && meta.full_name.trim().slice(0, 80)) ||
+          (typeof meta.name === 'string' && meta.name.trim().slice(0, 80)) ||
+          '';
+        if (typeof body.name === 'string' && body.name.trim()) {
+          found.name = body.name.trim().slice(0, 80);
+        } else if (metaDisplayName && (!found.name || found.name === 'SPARK Creator')) {
+          found.name = metaDisplayName;
+        }
+        if (typeof body.phone === 'string' && body.phone.trim()) {
+          found.phone = body.phone.trim().slice(0, 32);
+        }
+        if (typeof body.country === 'string' && body.country.trim()) {
+          found.country = body.country.trim().slice(0, 64);
+        }
+        if (requestedAvatar) {
+          found.avatar = requestedAvatar;
+        } else if (
+          found.avatar &&
+          found.avatar.startsWith('/src/assets/images/creator_')
+        ) {
+          found.avatar = '';
+        }
+        found.online = true;
+        found.lastSeen = 'Online';
+        saveStore(db);
+      }
+
+      const token = signToken({
+        sub: found.id,
+        kind: 'user',
+        exp: Date.now() + 1000 * 60 * 60 * 24 * 14,
+      });
+      setSessionCookie(req, res, token);
+      res.json({
+        token,
+        user: sanitizeUser(found),
+        state: buildClientStateForUser(db, found.id),
+      });
+    } catch {
+      res.status(502).json({ error: 'Unable to verify Supabase session right now.' });
+    }
   });
 
   app.post('/api/auth/logout', (req, res) => {
@@ -2524,14 +2662,25 @@ async function startServer() {
       createdAt: 'Just now',
       soundId: body.soundId,
       soundName: String(body.soundName || 'Original sound').slice(0, 120),
-      soundPreviewUrl:
-        body.soundPreviewUrl && isSafeMediaUrl(body.soundPreviewUrl)
-          ? body.soundPreviewUrl
-          : undefined,
+      soundPreviewUrl: (() => {
+        if (body.soundPreviewUrl && isSafeMediaUrl(body.soundPreviewUrl)) {
+          return body.soundPreviewUrl;
+        }
+        const label = String(body.soundName || '').trim().toLowerCase();
+        const match = (db.state.uploadedSounds || []).find(
+          (s) =>
+            (body.soundId && s.id === body.soundId) ||
+            (label &&
+              (label === `${s.title} - ${s.artist}`.toLowerCase() ||
+                label === s.title.toLowerCase()))
+        );
+        return match?.previewUrl && isSafeMediaUrl(match.previewUrl) ? match.previewUrl : undefined;
+      })(),
       soundDurationSec:
         typeof body.soundDurationSec === 'number' && body.soundDurationSec > 0
           ? body.soundDurationSec
-          : undefined,
+          : (db.state.uploadedSounds || []).find((s) => body.soundId && s.id === body.soundId)
+              ?.durationSec || undefined,
       soundVolume:
         typeof body.soundVolume === 'number'
           ? Math.max(0, Math.min(100, body.soundVolume))
@@ -2571,7 +2720,7 @@ async function startServer() {
       saveStore(db);
       broadcastAll('video:created', newVideo);
 
-      // Mirror post with Cloudinary secure_url directly into Supabase videos table
+      // Mirror post with Cloudinary secure_url + full sound metadata directly into Supabase videos table
       const sbUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
       const sbKey =
         process.env.VITE_SUPABASE_ANON_KEY ||
@@ -2579,27 +2728,57 @@ async function startServer() {
         process.env.SUPABASE_PUBLISHABLE_KEY ||
         process.env.SUPABASE_ANON_KEY;
       if (sbUrl && sbKey && /^https?:\/\//i.test(newVideo.mediaUrl)) {
+        const baseSbBody = {
+          id: newVideo.id,
+          user_id: newVideo.creatorId,
+          video_url: newVideo.mediaUrl,
+          caption: newVideo.caption,
+          hashtags: newVideo.hashtags,
+          music: newVideo.soundName || 'No music',
+          cover_url: newVideo.coverUrl || null,
+          likes: newVideo.likesCount || 0,
+          views: newVideo.viewsCount || 0,
+          created_at: new Date().toISOString(),
+        };
+        const extSbBody = {
+          ...baseSbBody,
+          sound_id: newVideo.soundId || null,
+          sound_preview_url:
+            newVideo.soundPreviewUrl && !newVideo.soundPreviewUrl.startsWith('blob:')
+              ? newVideo.soundPreviewUrl
+              : null,
+          sound_duration_sec:
+            typeof newVideo.soundDurationSec === 'number' && newVideo.soundDurationSec > 0
+              ? Math.round(newVideo.soundDurationSec)
+              : null,
+          sound_volume:
+            typeof newVideo.soundVolume === 'number' ? Math.round(newVideo.soundVolume) : 85,
+          original_volume:
+            typeof newVideo.originalVolume === 'number' ? Math.round(newVideo.originalVolume) : 100,
+          sound_start_sec:
+            typeof newVideo.soundStartSec === 'number' ? Math.max(0, Math.round(newVideo.soundStartSec)) : 0,
+        };
+        const sbHeaders = {
+          apikey: sbKey,
+          Authorization: `Bearer ${sbKey}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates',
+        };
         fetch(`${sbUrl.replace(/\/+$/, '')}/rest/v1/videos`, {
           method: 'POST',
-          headers: {
-            apikey: sbKey,
-            Authorization: `Bearer ${sbKey}`,
-            'Content-Type': 'application/json',
-            Prefer: 'resolution=merge-duplicates',
-          },
-          body: JSON.stringify({
-            id: newVideo.id,
-            user_id: newVideo.creatorId,
-            video_url: newVideo.mediaUrl,
-            caption: newVideo.caption,
-            hashtags: newVideo.hashtags,
-            music: newVideo.soundName || 'No music',
-            cover_url: newVideo.coverUrl || null,
-            likes: newVideo.likesCount || 0,
-            views: newVideo.viewsCount || 0,
-            created_at: new Date().toISOString(),
-          }),
-        }).catch(() => {});
+          headers: sbHeaders,
+          body: JSON.stringify(extSbBody),
+        })
+          .then((sbRes) => {
+            if (!sbRes.ok) {
+              return fetch(`${sbUrl.replace(/\/+$/, '')}/rest/v1/videos`, {
+                method: 'POST',
+                headers: sbHeaders,
+                body: JSON.stringify(baseSbBody),
+              });
+            }
+          })
+          .catch(() => {});
       }
     }
     res.json({ video: newVideo });
@@ -2675,7 +2854,7 @@ async function startServer() {
     }
     const incrementView = Boolean(req.body?.incrementView);
     const watchDelta = Math.min(
-      180,
+      360,
       Math.max(0, Number(req.body?.watchTimeDeltaSec || 0))
     );
     const completed = Boolean(req.body?.completed);
@@ -2758,7 +2937,6 @@ async function startServer() {
     }
     const liker = db.state.users.find((u) => u.id === userId);
     const likedIds = new Set(vid.likedByUserIds || []);
-    if (userId === 'user-demo' && vid.likedByMe) likedIds.add('user-demo');
 
     const willLike = !likedIds.has(userId);
     if (willLike) {
@@ -2767,7 +2945,6 @@ async function startServer() {
     } else {
       likedIds.delete(userId);
       vid.likesCount = Math.max(0, vid.likesCount - 1);
-      if (userId === 'user-demo') vid.likedByMe = false;
     }
     vid.likedByUserIds = Array.from(likedIds);
 
@@ -3085,10 +3262,6 @@ async function startServer() {
 
   app.delete('/api/profile', requireUser, (req: AuthedRequest, res) => {
     const userId = req.authUser!.sub;
-    if (userId === 'user-demo') {
-      res.status(400).json({ error: 'Shared Demo account cannot be deleted.' });
-      return;
-    }
     db.state.users = db.state.users.filter((u) => u.id !== userId);
     db.state.videos = db.state.videos.filter((v) => v.creatorId !== userId);
     db.state.stories = db.state.stories.filter((s) => s.creatorId !== userId);
@@ -3438,11 +3611,44 @@ async function startServer() {
     res.json({ enquiry });
   });
 
+  // ---------- Device Public E2E Key Sync (Public JWK Only, Never Private Key) ----------
+  app.post('/api/users/e2e-key', requireUser, (req: AuthedRequest, res) => {
+    const meId = req.authUser!.sub;
+    const rawJwk = req.body?.publicJwk as JsonWebKey & { d?: unknown };
+    if (
+      !rawJwk ||
+      typeof rawJwk !== 'object' ||
+      rawJwk.kty !== 'EC' ||
+      rawJwk.crv !== 'P-256' ||
+      typeof rawJwk.x !== 'string' ||
+      typeof rawJwk.y !== 'string' ||
+      rawJwk.d !== undefined
+    ) {
+      res.status(400).json({ error: 'Valid public ECDH P-256 JWK required.' });
+      return;
+    }
+    const me = db.state.users.find((u) => u.id === meId);
+    if (!me) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    me.e2ePublicKey = {
+      kty: 'EC',
+      crv: 'P-256',
+      x: rawJwk.x,
+      y: rawJwk.y,
+      ext: true,
+    };
+    saveStore(db);
+    res.json({ ok: true });
+  });
+
   // ---------- Real-Time Chat & Booking Quotes ----------
   app.post('/api/chats/open', requireUser, (req: AuthedRequest, res) => {
     const meId = req.authUser!.sub;
     const participantId = String(req.body?.participantId || '');
     const autoHireMessage = Boolean(req.body?.autoHireMessage);
+    const isBusinessChat = req.body?.isBusinessChat !== false;
     if (!participantId || participantId === meId) {
       res.status(400).json({ error: 'Valid recipient required.' });
       return;
@@ -3455,7 +3661,7 @@ async function startServer() {
     }
 
     let thread = db.state.chats.find((c) => {
-      const p = c.participantIds || ['user-demo', c.participantId];
+      const p = c.participantIds || [c.participantId];
       return p.includes(meId) && p.includes(participantId);
     });
 
@@ -3468,6 +3674,7 @@ async function startServer() {
         sentMsg = {
           id: `msg-${Date.now()}`,
           senderId: meId,
+          recipientId: participantId,
           text: hireText,
           timestamp: nowTime,
           isHireStarter: true,
@@ -3475,27 +3682,34 @@ async function startServer() {
         };
       }
       thread = {
-        id: `chat-${[meId, participantId].sort().join('-')}-${Date.now()}`,
+        id: `bchat-${[meId, participantId].sort().join('__')}`,
         participantId,
         participantIds: [meId, participantId],
-        lastMessage: autoHireMessage ? hireText : 'Start a free conversation',
+        lastMessage: autoHireMessage ? hireText : 'End-to-end encrypted chat',
         lastMessageTime: nowTime,
         unreadCount: autoHireMessage ? 1 : 0,
+        isBusinessChat,
         messages: sentMsg ? [sentMsg] : [],
       };
       db.state.chats.unshift(thread);
-    } else if (autoHireMessage) {
-      sentMsg = {
-        id: `msg-${Date.now()}`,
-        senderId: meId,
-        text: hireText,
-        timestamp: nowTime,
-        isHireStarter: true,
-        status: 'delivered',
-      };
-      thread.lastMessage = hireText;
-      thread.lastMessageTime = nowTime;
-      thread.messages.push(sentMsg);
+    } else {
+      if (isBusinessChat && !thread.isBusinessChat) {
+        thread.isBusinessChat = true;
+      }
+      if (autoHireMessage) {
+        sentMsg = {
+          id: `msg-${Date.now()}`,
+          senderId: meId,
+          recipientId: participantId,
+          text: hireText,
+          timestamp: nowTime,
+          isHireStarter: true,
+          status: 'delivered',
+        };
+        thread.lastMessage = hireText;
+        thread.lastMessageTime = nowTime;
+        thread.messages.push(sentMsg);
+      }
     }
 
     if (sentMsg) {
@@ -3503,10 +3717,14 @@ async function startServer() {
         id: `notif-msg-${Date.now()}`,
         type: 'message',
         title: 'New BUSINESS Inquiry',
-        body: `${me.name}: "${hireText}"`,
+        body: `${me.name} sent you a business message`,
         time: 'Just now',
         read: false,
-        targetUserId: participantId,
+        recipientUserId: participantId,
+        targetUserId: meId,
+        targetThreadId: thread.id,
+        senderName: me.name,
+        senderAvatar: me.avatar,
       };
       db.state.notifications.unshift(notif);
       sendToUsers([participantId], 'notification:new', notif);
@@ -3524,6 +3742,38 @@ async function startServer() {
     res.json({ thread: { ...thread, participantId } });
   });
 
+  app.post('/api/chats/:threadId/read', requireUser, (req: AuthedRequest, res) => {
+    const meId = req.authUser!.sub;
+    const thread = db.state.chats.find((c) => c.id === req.params.threadId);
+    if (!thread) {
+      res.status(404).json({ error: 'Chat thread not found.' });
+      return;
+    }
+    const participants = thread.participantIds || [thread.participantId];
+    if (!participants.includes(meId)) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+    const updatedIds: string[] = [];
+    for (const msg of thread.messages) {
+      if (msg.senderId !== meId && msg.status !== 'read') {
+        msg.status = 'read';
+        updatedIds.push(msg.id);
+      }
+    }
+    thread.unreadCount = 0;
+    if (updatedIds.length > 0) {
+      saveStore(db);
+      const otherId = participants.find((id) => id !== meId) || thread.participantId;
+      sendToUsers([otherId], 'chat:status', {
+        threadId: thread.id,
+        messageIds: updatedIds,
+        status: 'read',
+      });
+    }
+    res.json({ ok: true, messageIds: updatedIds });
+  });
+
   app.post('/api/chats/:threadId/message', requireUser, (req: AuthedRequest, res) => {
     const meId = req.authUser!.sub;
     const thread = db.state.chats.find((c) => c.id === req.params.threadId);
@@ -3531,7 +3781,7 @@ async function startServer() {
       res.status(404).json({ error: 'Chat thread not found.' });
       return;
     }
-    const participants = thread.participantIds || ['user-demo', thread.participantId];
+    const participants = thread.participantIds || [thread.participantId];
     if (!participants.includes(meId)) {
       res.status(403).json({ error: 'Access denied to this conversation.' });
       return;
@@ -3539,16 +3789,48 @@ async function startServer() {
 
     const me = db.state.users.find((u) => u.id === meId);
     const otherId = participants.find((id) => id !== meId) || thread.participantId;
-    const text = String(req.body?.text || '').trim().slice(0, 2000);
-    const rawAttachments = Array.isArray(req.body?.attachments)
-      ? (req.body.attachments as ChatAttachment[]).filter((a) =>
-          isSafeMediaUrl(a?.url)
-        )
-      : [];
+    const other = db.state.users.find((u) => u.id === otherId);
+    if (other?.blockedUserIds?.includes(meId) || me?.blockedUserIds?.includes(otherId)) {
+      res.status(403).json({ error: 'You cannot send messages to this user.' });
+      return;
+    }
+    const rawEnvelope = req.body?.encryptedEnvelope as
+      | (EncryptedChatEnvelope & { senderPublicKey?: JsonWebKey & { d?: unknown } })
+      | undefined;
+    const hasValidEnvelope = Boolean(
+      req.body?.isEncrypted &&
+        rawEnvelope &&
+        typeof rawEnvelope.ciphertext === 'string' &&
+        rawEnvelope.ciphertext.length > 0 &&
+        rawEnvelope.ciphertext.length <= 2_500_000 &&
+        typeof rawEnvelope.iv === 'string' &&
+        rawEnvelope.iv.length > 0 &&
+        rawEnvelope.iv.length <= 64 &&
+        rawEnvelope.senderPublicKey &&
+        rawEnvelope.senderPublicKey.kty === 'EC' &&
+        rawEnvelope.senderPublicKey.d === undefined
+    );
+    const isEncrypted = hasValidEnvelope;
+    if (req.body?.isEncrypted && !hasValidEnvelope) {
+      res.status(400).json({ error: 'Invalid encrypted message envelope.' });
+      return;
+    }
+    const hasAttachment = Boolean(
+      req.body?.hasAttachment ||
+        (Array.isArray(rawEnvelope?.encryptedAttachments) &&
+          rawEnvelope!.encryptedAttachments!.length > 0)
+    );
+    const text = isEncrypted ? '' : String(req.body?.text || '').trim().slice(0, 2000);
+    const rawAttachments =
+      !isEncrypted && Array.isArray(req.body?.attachments)
+        ? (req.body.attachments as ChatAttachment[]).filter((a) =>
+            isSafeMediaUrl(a?.url)
+          )
+        : [];
     const rawQuote = req.body?.bookingQuote as Partial<BookingQuote> | undefined;
 
     let bookingQuote: BookingQuote | undefined;
-    if (rawQuote && rawQuote.title) {
+    if (!isEncrypted && rawQuote && rawQuote.title) {
       bookingQuote = {
         id: `quote-${Date.now()}`,
         title: String(rawQuote.title).trim().slice(0, 120),
@@ -3562,38 +3844,76 @@ async function startServer() {
       };
     }
 
-    if (!text && rawAttachments.length === 0 && !bookingQuote) {
+    if (!isEncrypted && !text && rawAttachments.length === 0 && !bookingQuote) {
       res.status(400).json({ error: 'Message content is empty.' });
       return;
     }
 
     const nowTime = formatTimeNow();
+    const customMsgId =
+      typeof req.body?.messageId === 'string' && req.body.messageId.trim()
+        ? req.body.messageId.trim().slice(0, 80)
+        : `msg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+
     const newMsg: ChatMessage = {
-      id: `msg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      id: customMsgId,
       senderId: meId,
+      recipientId: otherId,
       text,
       attachments: rawAttachments.length > 0 ? rawAttachments : undefined,
       bookingQuote,
       timestamp: nowTime,
+      isEncrypted,
+      encryptedEnvelope:
+        isEncrypted && rawEnvelope
+          ? {
+              ciphertext: String(rawEnvelope.ciphertext),
+              iv: String(rawEnvelope.iv),
+              senderPublicKey: rawEnvelope.senderPublicKey,
+              recipientPublicKey: rawEnvelope.recipientPublicKey || null,
+              keyMode: rawEnvelope.keyMode === 'sender-only' ? 'sender-only' : 'ecdh',
+              encryptedAttachments: Array.isArray(rawEnvelope.encryptedAttachments)
+                ? rawEnvelope.encryptedAttachments
+                : [],
+            }
+          : undefined,
       status: 'delivered',
     };
 
-    const previewLabel = bookingQuote
+    const previewLabel = isEncrypted
+      ? hasAttachment
+        ? 'Encrypted photo'
+        : 'Encrypted message'
+      : bookingQuote
       ? `BUSINESS Quote: ${bookingQuote.title} (${bookingQuote.amountLocal.toLocaleString()} ${bookingQuote.currency})`
       : text || `${rawAttachments.length} media attachment(s)`;
 
     thread.lastMessage = previewLabel;
     thread.lastMessageTime = nowTime;
-    thread.messages.push(newMsg);
+    if (!thread.messages.some((m) => m.id === newMsg.id)) {
+      thread.messages.push(newMsg);
+    }
 
     const notif: NotificationItem = {
-      id: `notif-msg-${Date.now()}`,
+      id: `notif-msg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       type: 'message',
-      title: bookingQuote ? 'New BUSINESS Quote' : 'New Message',
-      body: `${me?.name || 'SPARK User'}: ${previewLabel.slice(0, 80)}`,
+      title: bookingQuote
+        ? 'New BUSINESS Quote'
+        : thread.isBusinessChat
+        ? 'New Business Message'
+        : 'New Message',
+      body: isEncrypted
+        ? hasAttachment
+          ? `${me?.name || 'SPARK User'} sent you a photo`
+          : `${me?.name || 'SPARK User'} sent you an encrypted message`
+        : `${me?.name || 'SPARK User'}: ${previewLabel.slice(0, 80)}`,
       time: 'Just now',
       read: false,
-      targetUserId: otherId,
+      recipientUserId: otherId,
+      targetUserId: meId,
+      targetThreadId: thread.id,
+      senderName: me?.name,
+      senderAvatar: me?.avatar,
     };
     db.state.notifications.unshift(notif);
 
@@ -3630,7 +3950,7 @@ async function startServer() {
         res.status(404).json({ error: 'Thread not found.' });
         return;
       }
-      const participants = thread.participantIds || ['user-demo', thread.participantId];
+      const participants = thread.participantIds || [thread.participantId];
       if (!participants.includes(meId)) {
         res.status(403).json({ error: 'Access denied.' });
         return;
@@ -3813,7 +4133,7 @@ async function startServer() {
     const guestName = String(req.body?.name || 'Guest').slice(0, 50);
     const guestAvatar = isSafeMediaUrl(req.body?.avatar)
       ? req.body.avatar
-      : '/src/assets/images/creator_dance_stage_1796742345627.jpg';
+      : '';
 
     if (
       !guestUserId ||
@@ -5206,16 +5526,22 @@ async function startServer() {
   // Boot-time Supabase hydration + Cloudinary migration & broken link cleanup
 
   if (supaUrl && supaKey) {
+    const supaHeaders = {
+      apikey: supaKey,
+      Authorization: `Bearer ${supaKey}`,
+    };
     fetch(
-      `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?select=id,user_id,video_url,caption,hashtags,music,cover_url,likes,views&order=created_at.desc&limit=50`,
-      {
-        headers: {
-          apikey: supaKey,
-          Authorization: `Bearer ${supaKey}`,
-        },
-      }
+      `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?select=id,user_id,video_url,caption,hashtags,music,sound_id,sound_preview_url,sound_duration_sec,sound_volume,original_volume,sound_start_sec,cover_url,likes,views&order=created_at.desc&limit=50`,
+      { headers: supaHeaders }
     )
-      .then((r) => (r.ok ? r.json() : []))
+      .then(async (r) => {
+        if (r.ok) return r.json();
+        const fallbackRes = await fetch(
+          `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?select=id,user_id,video_url,caption,hashtags,music,cover_url,likes,views&order=created_at.desc&limit=50`,
+          { headers: supaHeaders }
+        );
+        return fallbackRes.ok ? fallbackRes.json() : [];
+      })
       .then(async (rows) => {
         if (!Array.isArray(rows) || rows.length === 0) {
           await cleanupBrokenVideosAndMigrate();
@@ -5230,6 +5556,12 @@ async function startServer() {
           caption?: string;
           hashtags?: string[] | string | null;
           music?: string | null;
+          sound_id?: string | null;
+          sound_preview_url?: string | null;
+          sound_duration_sec?: number | null;
+          sound_volume?: number | null;
+          original_volume?: number | null;
+          sound_start_sec?: number | null;
           cover_url?: string | null;
           likes?: number | null;
           views?: number | null;
@@ -5237,6 +5569,14 @@ async function startServer() {
           if (!row?.id || !row?.video_url) continue;
           const existingVid = db.state.videos.find((v) => v.id === row.id);
           if (existingVid) {
+            if (!existingVid.soundPreviewUrl && row.sound_preview_url && isSafeMediaUrl(row.sound_preview_url)) {
+              existingVid.soundPreviewUrl = row.sound_preview_url;
+              changed = true;
+            }
+            if (!existingVid.soundId && row.sound_id) {
+              existingVid.soundId = row.sound_id;
+              changed = true;
+            }
             // If local store already has Cloudinary URL while Supabase still has Supabase Storage URL, sync Supabase
             if (
               /res\.cloudinary\.com\//i.test(existingVid.mediaUrl) &&
@@ -5256,9 +5596,16 @@ async function startServer() {
             : typeof row.hashtags === 'string' && row.hashtags.trim()
             ? row.hashtags.split(/\s+/).filter(Boolean)
             : ['#spark'];
+          const musicLabel = (row.music || 'No music').trim();
+          const matchedUploaded = (db.state.uploadedSounds || []).find(
+            (s) =>
+              (row.sound_id && s.id === row.sound_id) ||
+              musicLabel.toLowerCase() === `${s.title} - ${s.artist}`.toLowerCase() ||
+              musicLabel.toLowerCase() === s.title.toLowerCase()
+          );
           db.state.videos.push({
             id: row.id,
-            creatorId: row.user_id || 'user-demo',
+            creatorId: row.user_id || '',
             title: (row.caption || 'SPARK Video').slice(0, 60),
             caption: row.caption || '',
             hashtags: tags,
@@ -5273,7 +5620,19 @@ async function startServer() {
             sharesCount: 0,
             comments: [],
             createdAt: 'Recently',
-            soundName: row.music || 'No music',
+            soundId: row.sound_id || matchedUploaded?.id || undefined,
+            soundName: musicLabel || 'No music',
+            soundPreviewUrl:
+              (row.sound_preview_url && isSafeMediaUrl(row.sound_preview_url)
+                ? row.sound_preview_url
+                : matchedUploaded?.previewUrl) || undefined,
+            soundDurationSec:
+              (typeof row.sound_duration_sec === 'number' && row.sound_duration_sec > 0
+                ? row.sound_duration_sec
+                : matchedUploaded?.durationSec) || undefined,
+            soundVolume: typeof row.sound_volume === 'number' ? row.sound_volume : 85,
+            originalVolume: typeof row.original_volume === 'number' ? row.original_volume : 100,
+            soundStartSec: typeof row.sound_start_sec === 'number' ? row.sound_start_sec : 0,
           });
           existingIds.add(row.id);
           changed = true;

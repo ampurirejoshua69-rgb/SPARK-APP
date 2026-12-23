@@ -23,6 +23,7 @@ import { getCountryFlag } from '../lib/currency';
 import { recordSearchInterest } from '../lib/recommendationAlgorithm';
 import { LiveStream, User, VideoCategory, VideoPost } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
+import { UserAvatar } from './UserAvatar';
 
 interface DiscoverViewProps {
   currentUser: User;
@@ -197,13 +198,11 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
           onClick={() => onOpenProfile(creator.id)}
           className="flex items-center gap-3 min-w-0 text-left flex-1"
         >
-          <img
+          <UserAvatar
             src={creator.avatar}
-            alt={creator.name}
-            loading="lazy"
-            decoding="async"
+            name={creator.name}
+            email={creator.email}
             className="h-14 w-14 rounded-2xl object-cover border border-zinc-800 shrink-0"
-            referrerPolicy="no-referrer"
           />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -387,13 +386,11 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       </div>
                     </div>
                     <div className="p-3.5 flex items-center gap-3">
-                      <img
+                      <UserAvatar
                         src={creator.avatar}
-                        alt={creator.name}
-                        loading="lazy"
-                        decoding="async"
+                        name={creator.name}
+                        email={creator.email}
                         className="h-10 w-10 rounded-full object-cover border border-[#8000FF]"
-                        referrerPolicy="no-referrer"
                       />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
@@ -694,7 +691,11 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                           referrerPolicy="no-referrer"
                         />
                       )}
-                      <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/70 text-[10px] font-semibold text-white">
+                      <div
+                        className={`absolute left-2 px-2 py-0.5 rounded bg-black/70 text-[10px] font-semibold text-white ${
+                          canRemix ? 'top-12' : 'top-2'
+                        }`}
+                      >
                         {vid.category === 'Business' ? 'BUSINESS' : vid.category}
                       </div>
                       <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/85 to-transparent pointer-events-none" />

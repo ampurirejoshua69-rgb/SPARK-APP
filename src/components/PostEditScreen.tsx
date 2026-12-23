@@ -18,6 +18,8 @@ import {
   Sparkles,
   Type,
   Users,
+  Volume2,
+  VolumeX,
   X,
   Scissors,
 } from 'lucide-react';
@@ -128,10 +130,23 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
   const [isPaused, setIsPaused] = useState(false);
 
   // Sound Search & Attach (defaults to "Original sound" unless user picked a track)
-  const initialSound =
+  const initialSound: SoundTrack | null =
     captured.soundTrack ||
     (captured.soundId
       ? TRENDING_SOUNDS.find((s) => s.id === captured.soundId) || null
+      : null) ||
+    (captured.soundPreviewUrl
+      ? {
+          id: captured.soundId || `snd-cap-${Date.now()}`,
+          title: (captured.soundName || 'Selected Song').split(' - ')[0].trim(),
+          artist: (captured.soundName || '').split(' - ')[1]?.trim() || 'SPARK Artist',
+          duration: '3:00',
+          durationSec: captured.soundDurationSec || 180,
+          bpm: 110,
+          notes: [],
+          previewUrl: captured.soundPreviewUrl,
+          isFullSong: true,
+        }
       : null);
   const [selectedSound, setSelectedSound] = useState<SoundTrack | null>(initialSound);
   const [soundVolume, setSoundVolume] = useState<number>(captured.soundVolume ?? 85);
@@ -139,8 +154,10 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
   const [soundStartSec, setSoundStartSec] = useState<number>(captured.soundStartSec ?? 0);
   const [showMusicModal, setShowMusicModal] = useState(false);
   const [isPreviewingMix, setIsPreviewingMix] = useState(false);
+  const [previewMuted, setPreviewMuted] = useState(false);
   const [soundSearch, setSoundSearch] = useState('');
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
+  const postPreviewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   // Choose Cover (pick frame from video as thumbnail)
   const [coverFrames, setCoverFrames] = useState<string[]>([]);
@@ -348,14 +365,66 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
 
   useEffect(() => {
     const v = videoRef.current;
-    if (!v || mediaMode !== 'video' || !captured.isVideoFile) return;
-    v.playbackRate = captured.playbackRate || 1;
-    if (isPaused) {
-      v.pause();
-    } else {
-      v.play().catch(() => {});
+    if (v && mediaMode === 'video' && captured.isVideoFile && step === 'edit') {
+      v.playbackRate = captured.playbackRate || 1;
+      v.muted = previewMuted;
+      v.volume = Math.max(0, Math.min(1, originalVolume / 100));
+      if (isPaused) {
+        v.pause();
+      } else {
+        v.play().catch(() => {});
+      }
     }
-  }, [mediaMode, captured.isVideoFile, captured.playbackRate, isPaused]);
+    const pv = postPreviewVideoRef.current;
+    if (pv && step === 'post') {
+      pv.muted = previewMuted;
+      pv.volume = Math.max(0, Math.min(1, originalVolume / 100));
+    }
+    soundEngine.setVolume(soundVolume / 100);
+    soundEngine.setMuted(previewMuted);
+  }, [
+    step,
+    mediaMode,
+    captured.isVideoFile,
+    captured.playbackRate,
+    isPaused,
+    previewMuted,
+    originalVolume,
+    soundVolume,
+  ]);
+
+  // Keep selected music synchronized with Screen 2 ("edit") & Screen 3 ("post") preview
+  useEffect(() => {
+    if (showMusicModal || activeTool === 'sound') return;
+    if (!selectedSound) {
+      soundEngine.stop();
+      setIsPreviewingMix(false);
+      return;
+    }
+
+    if (step === 'edit') {
+      if (isPaused) {
+        soundEngine.pause();
+      } else {
+        soundEngine.playLoop(selectedSound, {
+          volume: soundVolume / 100,
+          muted: previewMuted,
+          startSec: soundStartSec,
+          loop: true,
+          preserveIfSame: true,
+        });
+      }
+    }
+  }, [
+    step,
+    showMusicModal,
+    activeTool,
+    selectedSound,
+    isPaused,
+    soundVolume,
+    previewMuted,
+    soundStartSec,
+  ]);
 
   const handleTogglePhotoVideo = (target: 'photo' | 'video') => {
     if (target === mediaMode) return;
@@ -558,14 +627,71 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
           <form onSubmit={handleSubmitFeedPost} className="flex-1 overflow-y-auto p-5 space-y-5">
             {/* Playable Video Preview + Selected Cover */}
             <div className="flex gap-3.5 items-start">
-              <div className="w-28 aspect-[9/16] rounded-xl overflow-hidden bg-black border border-zinc-800 shrink-0 relative flex items-center justify-center">
+              <div
+                onClick={() => {
+                  const pv = postPreviewVideoRef.current;
+                  if (pv) {
+                    if (pv.paused) {
+                      pv.muted = previewMuted;
+                      pv.volume = Math.max(0, Math.min(1, originalVolume / 100));
+                      pv.play().catch(() => {});
+                      if (selectedSound) {
+                        soundEngine.playLoop(selectedSound, {
+                          volume: soundVolume / 100,
+                          muted: previewMuted,
+                          startSec: soundStartSec,
+                          loop: true,
+                          preserveIfSame: true,
+                        });
+                        soundEngine.syncToVideoTime(pv.currentTime, soundStartSec, false);
+                        setIsPreviewingMix(true);
+                      }
+                    } else {
+                      pv.pause();
+                      soundEngine.pause();
+                      setIsPreviewingMix(false);
+                    }
+                  }
+                }}
+                className="w-28 aspect-[9/16] rounded-xl overflow-hidden bg-black border border-zinc-800 shrink-0 relative flex items-center justify-center cursor-pointer"
+              >
                 {effectiveIsVideo ? (
                   <video
+                    ref={postPreviewVideoRef}
                     src={activeMediaUrl}
-                    muted
+                    muted={previewMuted}
                     autoPlay
                     loop
                     playsInline
+                    onLoadedMetadata={(e) => {
+                      e.currentTarget.volume = Math.max(0, Math.min(1, originalVolume / 100));
+                    }}
+                    onPlay={(e) => {
+                      if (selectedSound) {
+                        soundEngine.playLoop(selectedSound, {
+                          volume: soundVolume / 100,
+                          muted: previewMuted,
+                          startSec: soundStartSec,
+                          loop: true,
+                          preserveIfSame: true,
+                        });
+                        soundEngine.syncToVideoTime(e.currentTarget.currentTime, soundStartSec, false);
+                        setIsPreviewingMix(true);
+                      }
+                    }}
+                    onPause={() => {
+                      soundEngine.pause();
+                      setIsPreviewingMix(false);
+                    }}
+                    onSeeked={(e) => {
+                      if (selectedSound) {
+                        soundEngine.syncToVideoTime(
+                          e.currentTarget.currentTime,
+                          soundStartSec,
+                          e.currentTarget.paused
+                        );
+                      }
+                    }}
                     className={`${frameClass} object-cover ${filterClass}`}
                   />
                 ) : (
@@ -577,6 +703,17 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                   />
                 )}
                 <OverlayStaticRenderer overlays={overlays} compact />
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPreviewMuted((m) => !m);
+                  }}
+                  aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'}
+                  className="absolute top-1.5 right-1.5 h-6 w-6 rounded-full bg-black/75 flex items-center justify-center text-white"
+                >
+                  {previewMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+                </button>
                 <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[9px] font-bold text-white">
                   Preview
                 </span>
@@ -609,12 +746,14 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                       type="button"
                       onClick={() => {
                         if (isPreviewingMix) {
-                          soundEngine.stop();
+                          soundEngine.pause();
                           setIsPreviewingMix(false);
                         } else {
                           soundEngine.playLoop(selectedSound, {
                             volume: soundVolume / 100,
+                            muted: previewMuted,
                             startSec: soundStartSec,
+                            loop: true,
                           });
                           setIsPreviewingMix(true);
                         }
@@ -622,7 +761,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                       className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-[11px] font-bold flex items-center gap-1"
                     >
                       {isPreviewingMix ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                      {isPreviewingMix ? 'Stop Preview' : 'Preview Mix'}
+                      {isPreviewingMix ? 'Pause Mix' : 'Play Mix'}
                     </button>
                   )}
                 </div>
@@ -766,11 +905,17 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                         if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
                           return Math.max(10, parts[0] * 60 + parts[1] - 5);
                         }
-                        return 180;
+                        return 360;
                       })()}
                       step={1}
                       value={soundStartSec}
-                      onChange={(e) => setSoundStartSec(Number(e.target.value))}
+                      onChange={(e) => {
+                        const sec = Number(e.target.value);
+                        setSoundStartSec(sec);
+                        if (selectedSound) {
+                          soundEngine.seekTo(sec);
+                        }
+                      }}
                       className="w-full accent-[#8000FF] cursor-pointer"
                     />
                   </div>
@@ -1010,7 +1155,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                   soundVolume={soundVolume}
                   originalVolume={originalVolume}
                   soundStartSec={soundStartSec}
-                  videoDurationSec={videoDurationSec || 180}
+                  videoDurationSec={videoDurationSec || 360}
                   onSelectSound={setSelectedSound}
                   onChangeSoundVolume={setSoundVolume}
                   onChangeOriginalVolume={setOriginalVolume}
@@ -1050,6 +1195,34 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                 autoPlay
                 loop
                 playsInline
+                onLoadedMetadata={(e) => {
+                  e.currentTarget.muted = previewMuted;
+                  e.currentTarget.volume = Math.max(0, Math.min(1, originalVolume / 100));
+                }}
+                onPlay={(e) => {
+                  if (selectedSound && !showMusicModal && activeTool !== 'sound') {
+                    soundEngine.playLoop(selectedSound, {
+                      volume: soundVolume / 100,
+                      muted: previewMuted,
+                      startSec: soundStartSec,
+                      loop: true,
+                      preserveIfSame: true,
+                    });
+                    soundEngine.syncToVideoTime(e.currentTarget.currentTime, soundStartSec, false);
+                  }
+                }}
+                onPause={() => {
+                  if (selectedSound) soundEngine.pause();
+                }}
+                onSeeked={(e) => {
+                  if (selectedSound) {
+                    soundEngine.syncToVideoTime(
+                      e.currentTarget.currentTime,
+                      soundStartSec,
+                      e.currentTarget.paused
+                    );
+                  }
+                }}
                 className={`h-full w-full object-cover ${filterClass}`}
               />
             ) : (
@@ -1169,6 +1342,15 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                 ? `Now using: ${selectedSound.title} - ${selectedSound.artist}`
                 : 'Add Music / Sounds'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPreviewMuted((m) => !m)}
+            aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'}
+            className="h-10 w-10 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center text-white shrink-0"
+          >
+            {previewMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
 
           <button
@@ -1498,7 +1680,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
               soundVolume={soundVolume}
               originalVolume={originalVolume}
               soundStartSec={soundStartSec}
-              videoDurationSec={videoDurationSec || 180}
+              videoDurationSec={videoDurationSec || 360}
               onSelectSound={setSelectedSound}
               onChangeSoundVolume={setSoundVolume}
               onChangeOriginalVolume={setOriginalVolume}

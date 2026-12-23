@@ -12,11 +12,14 @@ import {
   Square,
   Upload,
   Video,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { CATEGORIES, LIVE_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getFilterClassName, NATURAL_BRIGHT_CLASS, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
 import { LiveCategory, SoundTrack, User, VideoCategory, VideoFilterId, VideoPost, VideoQualityPreset } from '../types';
 import { MusicPickerPanel } from './MusicPickerPanel';
+import { UserAvatar } from './UserAvatar';
 
 interface CreateViewProps {
   currentUser: User;
@@ -164,7 +167,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [soundStartSec, setSoundStartSec] = useState<number>(0);
   const [showMusicModal, setShowMusicModal] = useState(false);
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
+  const [previewMuted, setPreviewMuted] = useState(false);
+  const [uploadedDurationSec, setUploadedDurationSec] = useState<number>(360);
   const [videoError, setVideoError] = useState<string | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   // Camera Recorder state
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
@@ -470,11 +476,16 @@ export const CreateView: React.FC<CreateViewProps> = ({
               .connect(mixDestination);
           }
           const generatedSoundTrack = soundEngine.getCaptureAudioTrack();
-          if (generatedSoundTrack) {
+          if (generatedSoundTrack && selectedSound) {
             mixContext
               .createMediaStreamSource(new MediaStream([generatedSoundTrack]))
               .connect(mixDestination);
-            soundEngine.playLoop(selectedSound);
+            soundEngine.playLoop(selectedSound, {
+              volume: soundVolume / 100,
+              startSec: soundStartSec,
+              loop: true,
+              enableCapture: true,
+            });
           }
           const mixedAudioTrack = mixDestination.stream.getAudioTracks()[0];
           if (mixedAudioTrack) {
@@ -569,7 +580,13 @@ export const CreateView: React.FC<CreateViewProps> = ({
       recorder.start(250);
       setIsRecording(true);
       recordTimerRef.current = window.setInterval(() => {
-        setRecordSeconds((s) => s + 1);
+        setRecordSeconds((s) => {
+          const next = s + 1;
+          if (next >= 360) {
+            stopRecording();
+          }
+          return next;
+        });
       }, 1000);
     } catch (error) {
       if (remixAnimationRef.current !== null) cancelAnimationFrame(remixAnimationRef.current);
@@ -589,12 +606,42 @@ export const CreateView: React.FC<CreateViewProps> = ({
     }
   };
 
+  // Sync uploaded preview video sound/volume/mute/play state with selected music
+  useEffect(() => {
+    const pv = previewVideoRef.current;
+    if (pv) {
+      pv.muted = previewMuted;
+      pv.volume = Math.max(0, Math.min(1, originalVolume / 100));
+    }
+    soundEngine.setVolume(soundVolume / 100);
+    soundEngine.setMuted(previewMuted);
+  }, [previewMuted, originalVolume, soundVolume]);
+
+  useEffect(() => {
+    if (!selectedSound || sourceTab !== 'upload' || !uploadedUrl || !isVideoFile || showMusicModal) {
+      return;
+    }
+    const pv = previewVideoRef.current;
+    if (!pv || pv.paused) return;
+    soundEngine.playLoop(selectedSound, {
+      volume: soundVolume / 100,
+      muted: previewMuted,
+      startSec: soundStartSec,
+      loop: true,
+      preserveIfSame: true,
+    });
+  }, [selectedSound, sourceTab, uploadedUrl, isVideoFile, showMusicModal, soundStartSec, soundVolume, previewMuted]);
+
   const handleToggleSoundPreview = (track: SoundTrack) => {
     if (playingSoundId === track.id) {
       soundEngine.stop();
       setPlayingSoundId(null);
     } else {
-      soundEngine.playLoop(track);
+      soundEngine.playLoop(track, {
+        volume: soundVolume / 100,
+        startSec: soundStartSec,
+        loop: false,
+      });
       setPlayingSoundId(track.id);
       setSelectedSound(track);
     }
@@ -607,13 +654,36 @@ export const CreateView: React.FC<CreateViewProps> = ({
     const detectedVideo =
       file.type.startsWith('video/') ||
       /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
-    setUploadedFile(file);
-    setUploadedUrl(url);
-    setUploadedFile(file);
-    setIsVideoFile(detectedVideo);
-    setIsRemixRecordingOutput(false);
-    setSourceTab('upload');
-    setVideoError(null);
+
+    const acceptFile = (durSec = 360) => {
+      setUploadedFile(file);
+      setUploadedUrl(url);
+      setIsVideoFile(detectedVideo);
+      setUploadedDurationSec(durSec);
+      setIsRemixRecordingOutput(false);
+      setSourceTab('upload');
+      setVideoError(null);
+    };
+
+    if (!detectedVideo) {
+      acceptFile(360);
+      return;
+    }
+
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.onloadedmetadata = () => {
+      if (Number.isFinite(probe.duration) && probe.duration > 360) {
+        URL.revokeObjectURL(url);
+        setVideoError('Video is longer than 6 minutes. Please pick a video up to 6:00.');
+        return;
+      }
+      acceptFile(
+        Number.isFinite(probe.duration) && probe.duration > 0 ? Math.round(probe.duration) : 360
+      );
+    };
+    probe.onerror = () => acceptFile(360);
+    probe.src = url;
   };
 
   const handlePost = (e: React.FormEvent) => {
@@ -815,7 +885,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
                       {isRecording ? (
                         <span className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-xs font-mono font-bold flex items-center gap-1.5">
                           <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
-                          00:{String(recordSeconds).padStart(2, '0')} · {detectedQuality}
+                          {String(Math.floor(recordSeconds / 60)).padStart(2, '0')}:{String(recordSeconds % 60).padStart(2, '0')} · {detectedQuality}
                         </span>
                       ) : (
                         <span className="px-2.5 py-1 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 text-[11px] font-semibold text-white">
@@ -885,19 +955,72 @@ export const CreateView: React.FC<CreateViewProps> = ({
                 ) : (
                   <>
                     {uploadedUrl && isVideoFile ? (
-                      <video
-                        src={uploadedUrl}
-                        controls
-                        playsInline
-                        preload="auto"
-                        onLoadedMetadata={(e) => {
-                          const v = e.currentTarget;
-                          setDetectedQuality(
-                            getResolutionLabelFromDims(v.videoWidth, v.videoHeight)
-                          );
-                        }}
-                        className={`h-full w-full object-cover ${filterClass}`}
-                      />
+                      <>
+                        <video
+                          ref={previewVideoRef}
+                          src={uploadedUrl}
+                          controls
+                          playsInline
+                          preload="auto"
+                          onLoadedMetadata={(e) => {
+                            const v = e.currentTarget;
+                            v.muted = previewMuted;
+                            v.volume = Math.max(0, Math.min(1, originalVolume / 100));
+                            setDetectedQuality(
+                              getResolutionLabelFromDims(v.videoWidth, v.videoHeight)
+                            );
+                            if (Number.isFinite(v.duration) && v.duration > 0) {
+                              setUploadedDurationSec(Math.round(v.duration));
+                            }
+                          }}
+                          onPlay={(e) => {
+                            const v = e.currentTarget;
+                            if (selectedSound) {
+                              soundEngine.playLoop(selectedSound, {
+                                volume: soundVolume / 100,
+                                muted: previewMuted || v.muted,
+                                startSec: soundStartSec,
+                                loop: true,
+                                preserveIfSame: true,
+                              });
+                              soundEngine.syncToVideoTime(v.currentTime, soundStartSec, false);
+                            }
+                          }}
+                          onPause={() => {
+                            if (selectedSound) soundEngine.pause();
+                          }}
+                          onEnded={() => {
+                            if (selectedSound) soundEngine.stop();
+                          }}
+                          onSeeked={(e) => {
+                            if (selectedSound) {
+                              soundEngine.syncToVideoTime(
+                                e.currentTarget.currentTime,
+                                soundStartSec,
+                                e.currentTarget.paused
+                              );
+                            }
+                          }}
+                          onVolumeChange={(e) => {
+                            const v = e.currentTarget;
+                            setPreviewMuted(v.muted);
+                            soundEngine.setMuted(v.muted);
+                          }}
+                          className={`h-full w-full object-cover ${filterClass}`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPreviewMuted((m) => !m)}
+                          aria-label={previewMuted ? 'Unmute preview' : 'Mute preview'}
+                          className="absolute top-3 right-3 z-20 h-8 w-8 rounded-full bg-black/70 border border-white/20 flex items-center justify-center text-white"
+                        >
+                          {previewMuted ? (
+                            <VolumeX className="h-4 w-4" />
+                          ) : (
+                            <Volume2 className="h-4 w-4" />
+                          )}
+                        </button>
+                      </>
                     ) : (
                       <img
                         src={uploadedUrl || sampleUrl}
@@ -1225,12 +1348,23 @@ export const CreateView: React.FC<CreateViewProps> = ({
                   }`}
                 />
                 {!cameraReady && (
-                  <img
-                    src={currentUser.avatar}
-                    alt="Live camera preview"
-                    className={`absolute inset-0 h-full w-full object-cover ${NATURAL_BRIGHT_CLASS}`}
-                    referrerPolicy="no-referrer"
-                  />
+                  <div className="absolute inset-0 flex items-center justify-center bg-zinc-950">
+                    {currentUser.avatar ? (
+                      <img
+                        src={currentUser.avatar}
+                        alt="Live camera preview"
+                        className={`h-full w-full object-cover ${NATURAL_BRIGHT_CLASS}`}
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <UserAvatar
+                        src=""
+                        name={currentUser.name}
+                        email={currentUser.email}
+                        className="h-24 w-24 rounded-full"
+                      />
+                    )}
+                  </div>
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
                 <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/60 backdrop-blur-md border border-white/15 flex items-center gap-1.5 text-xs text-white">
@@ -1312,7 +1446,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
               soundVolume={soundVolume}
               originalVolume={originalVolume}
               soundStartSec={soundStartSec}
-              videoDurationSec={180}
+              videoDurationSec={uploadedDurationSec || 360}
               onSelectSound={setSelectedSound}
               onChangeSoundVolume={setSoundVolume}
               onChangeOriginalVolume={setOriginalVolume}

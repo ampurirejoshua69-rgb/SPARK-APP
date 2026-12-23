@@ -34,6 +34,7 @@ export interface SoundPlayerSnapshot {
   activeId: string | null;
   activeTrack: SoundTrack | null;
   isPlaying: boolean;
+  muted: boolean;
   currentTime: number;
   duration: number;
 }
@@ -51,6 +52,8 @@ class SoundPreviewEngine {
   private currentTimeState = 0;
   private durationState = 0;
   private volume = 0.85;
+  private mutedState = false;
+  private activeStartSec = 0;
   private listeners = new Set<(snap: SoundPlayerSnapshot) => void>();
 
   private emit() {
@@ -63,6 +66,7 @@ class SoundPreviewEngine {
       activeId: this.activeId,
       activeTrack: this.activeTrack,
       isPlaying: this.isPlayingState,
+      muted: this.mutedState,
       currentTime: this.currentTimeState,
       duration: this.durationState,
     };
@@ -108,44 +112,111 @@ class SoundPreviewEngine {
     this.isPlayingState = false;
     this.currentTimeState = 0;
     this.durationState = 0;
+    this.activeStartSec = 0;
     this.emit();
   }
 
   pause() {
-    if (this.audio && !this.audio.paused) {
-      this.audio.pause();
+    if (this.audio) {
+      if (!this.audio.paused) {
+        this.audio.pause();
+      }
       this.isPlayingState = false;
       this.emit();
     } else if (this.timer !== null) {
-      this.stop();
+      window.clearInterval(this.timer);
+      this.timer = null;
+      if (this.synthTickTimer !== null) {
+        window.clearInterval(this.synthTickTimer);
+        this.synthTickTimer = null;
+      }
+      this.isPlayingState = false;
+      this.emit();
     }
   }
 
   resume() {
-    if (this.audio && this.audio.paused) {
-      this.audio.play().catch(() => {});
+    if (this.audio) {
+      this.audio.volume = this.mutedState ? 0 : this.volume;
+      this.audio.muted = this.mutedState;
+      if (this.audio.paused) {
+        this.audio.play().catch(() => {});
+      }
       this.isPlayingState = true;
       this.emit();
+    } else if (this.activeTrack && Array.isArray(this.activeTrack.notes) && this.activeTrack.notes.length > 0 && this.timer === null) {
+      this.startSynthLoop(this.activeTrack, this.currentTimeState);
     }
   }
 
   seekTo(seconds: number) {
-    if (!this.audio) return;
-    const dur = Number.isFinite(this.audio.duration) && this.audio.duration > 0
-      ? this.audio.duration
-      : this.durationState;
-    const clamped = Math.max(0, dur > 0 ? Math.min(dur, seconds) : seconds);
-    try {
-      this.audio.currentTime = clamped;
-      this.currentTimeState = clamped;
+    if (this.audio) {
+      const dur =
+        Number.isFinite(this.audio.duration) && this.audio.duration > 0
+          ? this.audio.duration
+          : this.durationState;
+      const clamped = Math.max(0, dur > 0 ? Math.min(Math.max(0, dur - 0.1), seconds) : seconds);
+      try {
+        this.audio.currentTime = clamped;
+        this.currentTimeState = clamped;
+        this.emit();
+      } catch {
+        // Ignore seek before ready
+      }
+    } else if (this.activeTrack) {
+      const dur = this.durationState > 0 ? this.durationState : 180;
+      this.currentTimeState = Math.max(0, seconds % dur);
       this.emit();
-    } catch {
-      // Ignore seek before ready
+    }
+  }
+
+  syncToVideoTime(videoTimeSec: number, soundStartSec = 0, isPaused = false) {
+    if (!this.activeTrack) return;
+    const baseStart = Math.max(0, soundStartSec || 0);
+    const dur =
+      this.audio && Number.isFinite(this.audio.duration) && this.audio.duration > 0
+        ? this.audio.duration
+        : this.durationState;
+
+    let target = baseStart + Math.max(0, videoTimeSec);
+    if (dur > 0) {
+      target = target % dur;
+    }
+
+    if (this.audio) {
+      if (this.audio.readyState >= 1 && Math.abs(this.audio.currentTime - target) > 0.35) {
+        this.seekTo(target);
+      }
+    } else if (Math.abs(this.currentTimeState - target) > 0.5) {
+      this.seekTo(target);
+    }
+
+    if (isPaused) {
+      this.pause();
+    } else {
+      this.resume();
     }
   }
 
   getActiveSoundId() {
     return this.activeId;
+  }
+
+  isSameTrackPlaying(trackId: string): boolean {
+    return Boolean(this.activeId && this.activeId === trackId && this.isPlayingState);
+  }
+
+  isMuted(): boolean {
+    return this.mutedState;
+  }
+
+  setMuted(muted: boolean) {
+    this.mutedState = Boolean(muted);
+    if (this.audio) {
+      this.audio.muted = this.mutedState;
+      this.audio.volume = this.mutedState ? 0 : this.volume;
+    }
+    this.emit();
   }
 
   getCaptureAudioTrack(): MediaStreamTrack | null {
@@ -162,144 +233,11 @@ class SoundPreviewEngine {
   setVolume(vol01: number) {
     this.volume = Math.max(0, Math.min(1, vol01));
     if (this.audio) {
-      this.audio.volume = this.volume;
+      this.audio.volume = this.mutedState ? 0 : this.volume;
     }
   }
 
-  playLoop(
-    track: SoundTrack,
-    opts?: {
-      volume?: number;
-      startSec?: number;
-      maxSegmentSec?: number;
-      loop?: boolean;
-      onEnded?: () => void;
-    }
-  ) {
-    this.stop();
-    if (opts?.volume !== undefined) {
-      this.setVolume(opts.volume);
-    }
-
-    const startSec = Math.max(0, opts?.startSec || 0);
-    const maxSegmentSec =
-      typeof opts?.maxSegmentSec === 'number' && opts.maxSegmentSec > 0
-        ? Math.min(180, opts.maxSegmentSec)
-        : 0;
-
-    if (track.previewUrl) {
-      this.activeId = track.id;
-      this.activeTrack = track;
-      this.durationState = track.durationSec || 0;
-      this.currentTimeState = startSec;
-      this.isPlayingState = true;
-
-      const audio = new Audio();
-      audio.preload = 'auto';
-      // Allow cross-origin preview audio to enter the Web Audio recording graph.
-      audio.crossOrigin = 'anonymous';
-      const shouldLoop = opts?.loop ?? true;
-      audio.loop = shouldLoop;
-      audio.volume = this.volume;
-
-      const applySeekAndPlay = () => {
-        if (this.audio !== audio) return;
-        const realDur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (track.durationSec || 0);
-        this.durationState = realDur;
-        if (startSec > 0 && realDur > startSec + 0.3) {
-          try {
-            audio.currentTime = startSec;
-            this.currentTimeState = startSec;
-          } catch {
-            // Ignore seek failure before buffer ready
-          }
-        }
-        audio.play().catch(() => {});
-        this.emit();
-      };
-
-      audio.addEventListener('loadedmetadata', applySeekAndPlay, { once: true });
-      audio.addEventListener('timeupdate', () => {
-        if (this.audio !== audio) return;
-        this.currentTimeState = audio.currentTime;
-        if (Number.isFinite(audio.duration) && audio.duration > 0) {
-          this.durationState = audio.duration;
-        }
-        // Match video length (up to 3 min max) when playing attached to a video clip, never cutting at 30s
-        if (maxSegmentSec > 0 && audio.currentTime >= startSec + maxSegmentSec) {
-          if (shouldLoop) {
-            try {
-              audio.currentTime = startSec;
-            } catch {
-              // Ignore
-            }
-          } else {
-            audio.pause();
-            this.isPlayingState = false;
-            opts?.onEnded?.();
-          }
-        }
-        this.emit();
-      });
-      audio.addEventListener('play', () => {
-        if (this.audio === audio) {
-          this.isPlayingState = true;
-          this.emit();
-        }
-      });
-      audio.addEventListener('pause', () => {
-        if (this.audio === audio) {
-          this.isPlayingState = false;
-          this.emit();
-        }
-      });
-
-      if (!shouldLoop) {
-        audio.addEventListener('ended', () => {
-          if (this.audio === audio) {
-            this.activeId = null;
-            this.activeTrack = null;
-            this.isPlayingState = false;
-            this.currentTimeState = 0;
-            this.audio = null;
-            this.emit();
-            opts?.onEnded?.();
-          }
-        });
-      }
-      audio.addEventListener('error', () => {
-        if (this.audio === audio) {
-          this.activeId = null;
-          this.activeTrack = null;
-          this.isPlayingState = false;
-          this.emit();
-        }
-      });
-      audio.src = track.previewUrl;
-      this.audio = audio;
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        try {
-          if (!this.ctx) this.ctx = new AudioCtx();
-          if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-          const source = this.ctx.createMediaElementSource(audio);
-          source.connect(this.ctx.destination);
-          if (this.captureDestination) {
-            source.connect(this.captureDestination);
-          }
-          this.mediaElementSource = source;
-        } catch {
-          // Keep direct preview playback available if Web Audio routing is unsupported.
-          this.mediaElementSource = null;
-        }
-      }
-      audio.play().catch(() => {});
-      this.emit();
-      return;
-    }
-
+  private startSynthLoop(track: SoundTrack, startSec: number) {
     if (!Array.isArray(track.notes) || track.notes.length === 0) return;
 
     const AudioCtx =
@@ -314,16 +252,25 @@ class SoundPreviewEngine {
       this.ctx.resume().catch(() => {});
     }
 
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+    if (this.synthTickTimer !== null) {
+      window.clearInterval(this.synthTickTimer);
+      this.synthTickTimer = null;
+    }
+
     this.activeId = track.id;
     this.activeTrack = track;
-    this.durationState = track.durationSec || 30;
+    this.durationState = track.durationSec || 180;
     this.currentTimeState = startSec;
     this.isPlayingState = true;
     let step = Math.max(0, Math.round(startSec * 2));
     const intervalMs = Math.max(180, Math.round((60 / (track.bpm || 100)) * 500));
 
     const playNote = () => {
-      if (!this.ctx) return;
+      if (!this.ctx || this.mutedState || this.volume <= 0.005) return;
       const freq = track.notes[step % track.notes.length];
       step += 1;
       const peakGain = Math.max(0.002, 0.1 * this.volume);
@@ -352,6 +299,203 @@ class SoundPreviewEngine {
       this.emit();
     }, 500);
     this.emit();
+  }
+
+  playLoop(
+    track: SoundTrack,
+    opts?: {
+      volume?: number;
+      muted?: boolean;
+      startSec?: number;
+      maxSegmentSec?: number;
+      loop?: boolean;
+      enableCapture?: boolean;
+      preserveIfSame?: boolean;
+      onEnded?: () => void;
+    }
+  ) {
+    if (opts?.volume !== undefined) {
+      this.setVolume(opts.volume);
+    }
+    if (opts?.muted !== undefined) {
+      this.setMuted(opts.muted);
+    }
+
+    const startSec = Math.max(0, opts?.startSec || 0);
+
+    // Avoid restarting audio when the same track is already active (e.g., feed state updates/renders)
+    if (
+      opts?.preserveIfSame &&
+      this.activeId === track.id &&
+      this.activeTrack?.previewUrl === track.previewUrl &&
+      this.audio
+    ) {
+      this.audio.loop = opts?.loop ?? true;
+      this.audio.muted = this.mutedState;
+      this.audio.volume = this.mutedState ? 0 : this.volume;
+      if (this.audio.paused) {
+        this.audio.play().catch(() => {});
+      }
+      this.isPlayingState = true;
+      this.emit();
+      return;
+    }
+
+    this.stop();
+    if (opts?.volume !== undefined) {
+      this.setVolume(opts.volume);
+    }
+    if (opts?.muted !== undefined) {
+      this.setMuted(opts.muted);
+    }
+
+    this.activeStartSec = startSec;
+    const maxSegmentSec =
+      typeof opts?.maxSegmentSec === 'number' && opts.maxSegmentSec > 0
+        ? Math.min(360, opts.maxSegmentSec)
+        : 0;
+
+    if (track.previewUrl) {
+      this.activeId = track.id;
+      this.activeTrack = track;
+      this.durationState = track.durationSec || 0;
+      this.currentTimeState = startSec;
+      this.isPlayingState = true;
+
+      const audio = new Audio();
+      audio.preload = 'auto';
+      // Only set crossOrigin when Web Audio capture is explicitly requested (for camera recording mix).
+      // Standard feed/fullscreen playback avoids crossOrigin so streams without CORS headers always play.
+      if (opts?.enableCapture) {
+        audio.crossOrigin = 'anonymous';
+      }
+      const shouldLoop = opts?.loop ?? true;
+      audio.loop = shouldLoop && startSec <= 0.2;
+      audio.muted = this.mutedState;
+      audio.volume = this.mutedState ? 0 : this.volume;
+
+      const applySeekAndPlay = () => {
+        if (this.audio !== audio) return;
+        const realDur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : track.durationSec || 0;
+        this.durationState = realDur;
+        const safeStart = realDur > 0 && startSec >= realDur ? startSec % realDur : startSec;
+        if (safeStart > 0.2) {
+          try {
+            audio.currentTime = safeStart;
+            this.currentTimeState = safeStart;
+          } catch {
+            // Ignore seek failure before buffer ready
+          }
+        }
+        audio.play().catch(() => {});
+        this.emit();
+      };
+
+      audio.addEventListener('loadedmetadata', applySeekAndPlay, { once: true });
+      audio.addEventListener('timeupdate', () => {
+        if (this.audio !== audio) return;
+        this.currentTimeState = audio.currentTime;
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          this.durationState = audio.duration;
+        }
+        if (maxSegmentSec > 0 && audio.currentTime >= this.activeStartSec + maxSegmentSec) {
+          if (shouldLoop) {
+            try {
+              audio.currentTime = this.activeStartSec;
+            } catch {
+              // Ignore
+            }
+          } else {
+            audio.pause();
+            this.isPlayingState = false;
+            opts?.onEnded?.();
+          }
+        }
+        this.emit();
+      });
+      audio.addEventListener('play', () => {
+        if (this.audio === audio) {
+          this.isPlayingState = true;
+          this.emit();
+        }
+      });
+      audio.addEventListener('pause', () => {
+        if (this.audio === audio) {
+          this.isPlayingState = false;
+          this.emit();
+        }
+      });
+
+      if (shouldLoop && startSec > 0.2) {
+        audio.addEventListener('ended', () => {
+          if (this.audio === audio) {
+            const realDur =
+              Number.isFinite(audio.duration) && audio.duration > 0
+                ? audio.duration
+                : this.durationState;
+            const restartAt = realDur > 0 && startSec >= realDur ? startSec % realDur : startSec;
+            try {
+              audio.currentTime = restartAt;
+            } catch {
+              // Ignore
+            }
+            audio.play().catch(() => {});
+          }
+        });
+      } else if (!shouldLoop) {
+        audio.addEventListener('ended', () => {
+          if (this.audio === audio) {
+            this.activeId = null;
+            this.activeTrack = null;
+            this.isPlayingState = false;
+            this.currentTimeState = 0;
+            this.audio = null;
+            this.emit();
+            opts?.onEnded?.();
+          }
+        });
+      }
+      audio.addEventListener('error', () => {
+        if (this.audio === audio) {
+          this.activeId = null;
+          this.activeTrack = null;
+          this.isPlayingState = false;
+          this.emit();
+        }
+      });
+      audio.src = track.previewUrl;
+      this.audio = audio;
+
+      if (opts?.enableCapture) {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          try {
+            if (!this.ctx) this.ctx = new AudioCtx();
+            if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
+            const source = this.ctx.createMediaElementSource(audio);
+            source.connect(this.ctx.destination);
+            if (this.captureDestination) {
+              source.connect(this.captureDestination);
+            }
+            this.mediaElementSource = source;
+          } catch {
+            // Keep direct playback available if Web Audio capture routing is unsupported.
+            this.mediaElementSource = null;
+          }
+        }
+      }
+      audio.play().catch(() => {});
+      this.emit();
+      return;
+    }
+
+    if (!Array.isArray(track.notes) || track.notes.length === 0) return;
+    this.startSynthLoop(track, startSec);
   }
 }
 

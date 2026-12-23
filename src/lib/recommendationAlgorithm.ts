@@ -1,4 +1,5 @@
 import { VideoPost } from '../types';
+import { syncWatchSignalToSupabase } from './supabase';
 
 const STORAGE_KEY = 'spark_recommendation_preferences_v1';
 
@@ -135,6 +136,16 @@ export function recordWatchEvent(
 
   prefs.lastUpdated = Date.now();
   saveRecommendationPreferences(prefs);
+  void syncWatchSignalToSupabase({
+    videoId: video.id,
+    creatorId: video.creatorId,
+    category: cat,
+    hashtags: Array.isArray(video.hashtags) ? video.hashtags : [],
+    soundId: video.soundId,
+    watchSeconds: Math.max(0, Math.round(durationSec)),
+    completed,
+    skippedQuickly: durationSec < 1.5 && !completed,
+  });
   return prefs;
 }
 
@@ -176,6 +187,18 @@ export function recordInteraction(
 
   prefs.lastUpdated = Date.now();
   saveRecommendationPreferences(prefs);
+  void syncWatchSignalToSupabase({
+    videoId: video.id,
+    creatorId: video.creatorId,
+    category: cat,
+    hashtags: Array.isArray(video.hashtags) ? video.hashtags : [],
+    soundId: video.soundId,
+    liked: action === 'like' ? true : undefined,
+    commented: action === 'comment' ? true : undefined,
+    shared: action === 'share' ? true : undefined,
+    saved: action === 'save' ? true : undefined,
+    followedCreator: action === 'follow' ? true : undefined,
+  });
   return prefs;
 }
 
@@ -196,6 +219,14 @@ export function markNotInterested(video: VideoPost): RecommendationPreferences {
   }
   prefs.lastUpdated = Date.now();
   saveRecommendationPreferences(prefs);
+  void syncWatchSignalToSupabase({
+    videoId: video.id,
+    creatorId: video.creatorId,
+    category: cat,
+    hashtags: Array.isArray(video.hashtags) ? video.hashtags : [],
+    soundId: video.soundId,
+    notInterested: true,
+  });
   return prefs;
 }
 

@@ -22,6 +22,7 @@ import {
   triggerNativeShare,
 } from '../lib/shareUtils';
 import { User, VideoPost } from '../types';
+import { UserAvatar } from './UserAvatar';
 
 export interface ShareFriendTarget {
   id: string;
@@ -225,11 +226,11 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
         {showWhyPost ? (
           <div className="p-5 space-y-4">
             <div className="flex items-center gap-3">
-              <img
+              <UserAvatar
                 src={creator.avatar}
-                alt={creator.name}
+                name={creator.name}
+                email={creator.email}
                 className="h-11 w-11 rounded-full object-cover border border-zinc-200"
-                referrerPolicy="no-referrer"
               />
               <div className="min-w-0">
                 <p className="text-sm font-bold text-zinc-900 truncate">{creator.name}</p>
@@ -270,15 +271,14 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                     className="shrink-0 w-[68px] flex flex-col items-center gap-1.5 group focus-visible:outline-none"
                   >
                     <div className="relative h-14 w-14">
-                      <img
+                      <UserAvatar
                         src={friend.avatar}
-                        alt={friend.name}
+                        name={friend.name}
                         className={`h-14 w-14 rounded-full object-cover border-2 transition-all ${
                           isSent
                             ? 'border-emerald-500 opacity-85'
                             : 'border-zinc-200 group-hover:border-[#7C3AED]'
                         }`}
-                        referrerPolicy="no-referrer"
                       />
                       {isSent && (
                         <span className="absolute -bottom-0.5 -right-0.5 h-5 w-5 rounded-full bg-emerald-500 border-2 border-white flex items-center justify-center text-white shadow">

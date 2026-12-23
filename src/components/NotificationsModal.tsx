@@ -61,6 +61,8 @@ export const isNotificationAllowedByPrefs = (
       return prefs.followers !== false;
     case 'enquiry':
       return prefs.enquiries !== false;
+    case 'message':
+      return prefs.messages !== false;
     case 'gift':
       return prefs.gifts !== false;
     case 'live':

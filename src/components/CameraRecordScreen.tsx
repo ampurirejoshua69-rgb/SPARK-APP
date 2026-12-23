@@ -35,6 +35,7 @@ export interface CapturedMediaPayload {
   soundId?: string;
   soundName?: string;
   soundPreviewUrl?: string;
+  soundDurationSec?: number;
   soundTrack?: SoundTrack;
   soundVolume?: number;
   originalVolume?: number;
@@ -53,9 +54,10 @@ interface CameraRecordScreenProps {
   dataSaver?: boolean;
 }
 
-type LengthMode = '3m' | '60s' | '15s' | 'photo';
+type LengthMode = '6m' | '3m' | '60s' | '15s' | 'photo';
 
 const LENGTH_OPTIONS: { id: LengthMode; label: string; seconds: number }[] = [
+  { id: '6m', label: '6m', seconds: 360 },
   { id: '3m', label: '3m', seconds: 180 },
   { id: '60s', label: '60s', seconds: 60 },
   { id: '15s', label: '15s', seconds: 15 },
@@ -530,6 +532,7 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
           soundId: selectedSound?.id,
           soundName: selectedSound ? `${selectedSound.title} - ${selectedSound.artist}` : undefined,
           soundPreviewUrl: selectedSound?.previewUrl,
+          soundDurationSec: selectedSound?.durationSec,
           soundTrack: selectedSound || undefined,
           soundVolume,
           originalVolume,
@@ -561,6 +564,8 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       soundEngine.playLoop(selectedSound, {
         volume: soundVolume / 100,
         startSec: soundStartSec,
+        loop: true,
+        enableCapture: true,
       });
     }
     if (duetVideoRef.current) {
@@ -693,6 +698,7 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
           soundId: selectedSound?.id,
           soundName: selectedSound ? `${selectedSound.title} - ${selectedSound.artist}` : undefined,
           soundPreviewUrl: selectedSound?.previewUrl,
+          soundDurationSec: selectedSound?.durationSec,
           soundTrack: selectedSound || undefined,
           soundVolume,
           originalVolume,
@@ -791,6 +797,7 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
         soundId: selectedSound?.id,
         soundName: selectedSound ? `${selectedSound.title} - ${selectedSound.artist}` : undefined,
         soundPreviewUrl: selectedSound?.previewUrl,
+        soundDurationSec: selectedSound?.durationSec,
         soundTrack: selectedSound || undefined,
         soundVolume,
         originalVolume,
@@ -807,13 +814,13 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       return;
     }
 
-    // Validate max 3 minutes (180 seconds)
+    // Validate max 6 minutes (360 seconds)
     const probe = document.createElement('video');
     probe.preload = 'metadata';
     probe.onloadedmetadata = () => {
-      if (Number.isFinite(probe.duration) && probe.duration > 180) {
+      if (Number.isFinite(probe.duration) && probe.duration > 360) {
         URL.revokeObjectURL(url);
-        setCameraError('Video is longer than 3 minutes. Please pick a video up to 3:00.');
+        setCameraError('Video is longer than 6 minutes. Please pick a video up to 6:00.');
         return;
       }
       finalizeCapture();
@@ -1074,10 +1081,10 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
             </span>
           </button>
 
-          <div className="w-10 flex justify-end">
+          <div className="w-16 flex justify-end">
             {isRecording && (
               <span className="px-2 py-1 rounded-lg bg-red-600 text-white text-[11px] font-mono font-bold tabular-nums">
-                {recordSeconds}s
+                {Math.floor(recordSeconds / 60)}:{String(recordSeconds % 60).padStart(2, '0')}
               </span>
             )}
           </div>

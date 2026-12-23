@@ -33,6 +33,7 @@ import {
   FlutterwavePaymentResult,
 } from './FlutterwavePaymentForm';
 import { VerifiedBadge } from './VerifiedBadge';
+import { UserAvatar } from './UserAvatar';
 
 interface LiveStreamViewProps {
   stream: LiveStream;
@@ -731,11 +732,11 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
           <div className="flex items-center justify-between gap-2">
             {/* Creator Info + RED Pulsing LIVE badge */}
             <div className="flex items-center gap-2 min-w-0">
-              <img
+              <UserAvatar
                 src={creator.avatar}
-                alt={creator.name}
+                name={creator.name}
+                email={creator.email}
                 className="h-9 w-9 rounded-full object-cover border-2 border-[#7C3AED] shrink-0"
-                referrerPolicy="no-referrer"
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
@@ -1074,11 +1075,11 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                         className="h-full w-full object-cover scale-x-[-1]"
                       />
                     ) : (
-                      <img
+                      <UserAvatar
                         src={guest.avatar}
-                        alt={guest.name}
+                        name={guest.name}
                         className="h-full w-full object-cover"
-                        referrerPolicy="no-referrer"
+                        textClassName="text-xl"
                       />
                     )}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/30 pointer-events-none" />
@@ -1443,15 +1444,14 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                           className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-2.5 flex items-center justify-between gap-2"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <img
+                            <UserAvatar
                               src={guest.avatar}
-                              alt={guest.name}
+                              name={guest.name}
                               className={`h-9 w-9 rounded-full object-cover shrink-0 ${
                                 guest.isSpeaking && !guest.isMuted
                                   ? 'border-2 border-[#7C3AED]'
                                   : 'border border-zinc-700'
                               }`}
-                              referrerPolicy="no-referrer"
                             />
                             <div className="min-w-0">
                               <p className="text-xs font-bold text-white truncate">
@@ -1521,11 +1521,10 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                           className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-2.5 flex items-center justify-between gap-2"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
-                            <img
+                            <UserAvatar
                               src={cand.avatar}
-                              alt={cand.name}
+                              name={cand.name}
                               className="h-9 w-9 rounded-full object-cover shrink-0"
-                              referrerPolicy="no-referrer"
                             />
                             <div className="min-w-0">
                               <p className="text-xs font-bold text-white truncate">

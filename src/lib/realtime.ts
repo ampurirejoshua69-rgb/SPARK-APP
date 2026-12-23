@@ -102,10 +102,22 @@ export const api = {
       '/api/auth/login',
       { method: 'POST', body: JSON.stringify(payload) }
     ),
-  demoLogin: (country?: CountryCode) =>
+  supabaseSession: (
+    accessToken: string,
+    metadata?: {
+      country?: CountryCode;
+      role?: UserRole;
+      name?: string;
+      phone?: string;
+      avatarUrl?: string;
+    }
+  ) =>
     requestJson<{ token: string; user: User; state: AppState }>(
-      '/api/auth/demo',
-      { method: 'POST', body: JSON.stringify({ country }) }
+      '/api/auth/supabase-session',
+      {
+        method: 'POST',
+        body: JSON.stringify({ accessToken, ...metadata }),
+      }
     ),
   logout: () =>
     requestJson<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),

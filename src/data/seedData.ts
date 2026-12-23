@@ -178,7 +178,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-midnight-violet',
     title: 'Midnight Violet Riddim',
     artist: 'Kato Beats (Royalty-Free)',
-    duration: '0:24',
+    duration: '3:00',
+    durationSec: 180,
+    isFullSong: true,
     bpm: 108,
     notes: [261.63, 311.13, 392.0, 466.16, 392.0, 311.13],
     category: 'Afrobeats',
@@ -188,7 +190,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-kampala-bounce',
     title: 'Kampala Bounce',
     artist: 'Zara & Kato (Royalty-Free)',
-    duration: '0:30',
+    duration: '3:00',
+    durationSec: 180,
+    isFullSong: true,
     bpm: 116,
     notes: [293.66, 349.23, 440.0, 523.25, 440.0, 349.23],
     category: 'Uganda sounds',
@@ -198,7 +202,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-amapiano-log',
     title: 'Kampala Log Drum Groove',
     artist: 'DJ Mwebembezi (Royalty-Free)',
-    duration: '0:28',
+    duration: '3:00',
+    durationSec: 180,
+    isFullSong: true,
     bpm: 113,
     notes: [196.0, 233.08, 293.66, 349.23, 293.66],
     category: 'Amapiano',
@@ -208,7 +214,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-gospel-choir',
     title: 'Morning Praise Keys',
     artist: 'Grace Worship Lab (Royalty-Free)',
-    duration: '0:32',
+    duration: '3:00',
+    durationSec: 180,
+    isFullSong: true,
     bpm: 84,
     notes: [261.63, 329.63, 392.0, 523.25, 392.0],
     category: 'Gospel',
@@ -218,7 +226,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-hiphop-808',
     title: 'Kololo 808 Cypher',
     artist: 'Tendo Audio (Royalty-Free)',
-    duration: '0:22',
+    duration: '3:00',
+    durationSec: 180,
+    isFullSong: true,
     bpm: 94,
     notes: [174.61, 207.65, 261.63, 233.08, 174.61],
     category: 'Hip Hop',
@@ -228,7 +238,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-comedy-boing',
     title: 'Skit Punchline Pop',
     artist: 'Milo FX (Royalty-Free)',
-    duration: '0:12',
+    duration: '1:30',
+    durationSec: 90,
+    isFullSong: true,
     bpm: 132,
     notes: [392.0, 523.25, 659.25, 440.0, 587.33],
     category: 'Comedy sounds',
@@ -238,7 +250,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-velvet-keys',
     title: 'Velvet Morning Lo-Fi',
     artist: 'Studio Keys (Royalty-Free)',
-    duration: '0:20',
+    duration: '3:00',
+    durationSec: 180,
+    isFullSong: true,
     bpm: 88,
     notes: [220.0, 261.63, 329.63, 392.0, 329.63],
     category: 'Afrobeats',
@@ -248,7 +262,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-uganda-kadongo',
     title: 'Pearl Acoustic Strings',
     artist: 'Entebbe Folk Collective (Royalty-Free)',
-    duration: '0:26',
+    duration: '3:00',
+    durationSec: 180,
+    isFullSong: true,
     bpm: 102,
     notes: [246.94, 293.66, 369.99, 440.0, 369.99],
     category: 'Uganda sounds',
@@ -258,7 +274,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-sunset-acoustic',
     title: 'Clean Cut Acoustic',
     artist: 'Nadia Studio (Royalty-Free)',
-    duration: '0:18',
+    duration: '3:00',
+    durationSec: 180,
+    isFullSong: true,
     bpm: 96,
     notes: [246.94, 293.66, 369.99, 440.0, 369.99],
     category: 'Gospel',
@@ -268,7 +286,9 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
     id: 'snd-amapiano-sunset',
     title: 'Violet Piano Bassline',
     artist: 'Ssemakula Beats (Royalty-Free)',
-    duration: '0:25',
+    duration: '3:00',
+    durationSec: 180,
+    isFullSong: true,
     bpm: 112,
     notes: [220.0, 261.63, 311.13, 392.0, 311.13],
     category: 'Amapiano',
@@ -277,42 +297,6 @@ export const TRENDING_SOUNDS: SoundTrack[] = [
 ];
 
 const SEED_USERS: User[] = [
-  {
-    id: 'user-demo',
-    name: 'Joshua Demo',
-    handle: '@joshua.spark',
-    phone: '+256770100200',
-    password: 'demo',
-    role: 'creator',
-    country: 'Uganda',
-    avatar: '/src/assets/images/creator_fashion_kampala_1796742346048.jpg',
-    bio: 'Creative producer, brand strategist & live host on SPARK. Open for collaborations and direct bookings.',
-    skills: ['Creative Direction', 'Brand Promos', 'Live Hosting'],
-    rating: 0,
-    reviewsCount: 0,
-    verifiedJobsCount: 0,
-    followersCount: 1420,
-    followingIds: ['creator-zara', 'creator-kato'],
-    savedVideoIds: ['vid-1', 'vid-2'],
-    coins: 1500,
-    diamonds: 750,
-    realEarningsUgx: 0,
-    totalGiftsReceived: 4,
-    online: true,
-    lastSeen: 'Online',
-    isVerified: true,
-    services: [
-      { id: 'srv-demo-1', title: 'Brand Promo Video Shoot', priceLabel: 'From 350,000 UGX', description: '4K commercial shoot + edit in Kampala.' },
-      { id: 'srv-demo-2', title: 'Live Event Hosting', priceLabel: 'From 250,000 UGX', description: 'Full stage hosting and live audience interaction.' },
-    ],
-    businessDescription:
-      'SPARK Creative Studio & Brand Production.\n\nWe handle commercial video shoots, product launch direction, live event hosting, and creator talent management across East Africa. Message us anytime for custom packages, studio dates, and rates.',
-    businessLocation: 'Acacia Avenue, Kololo · Kampala, Uganda',
-    businessPhotos: [
-      '/src/assets/images/creator_fashion_kampala_1796742346048.jpg',
-      '/src/assets/images/creator_music_studio_1796742346053.jpg',
-    ],
-  },
   {
     id: 'creator-zara',
     name: 'Zara K.',
@@ -483,23 +467,6 @@ const SEED_USERS: User[] = [
   },
 ];
 
-export const DEMO_STARTER_VIDEO: VideoPost = {
-  id: 'vid-demo-1',
-  creatorId: 'user-demo',
-  title: 'Behind the Scenes Brand Shoot',
-  caption: 'Directing today’s Kampala streetwear campaign. Tap Boost on your own videos to reach the For You page!',
-  hashtags: ['#KampalaCreators', '#SparkLive', '#BrandDirection'],
-  category: 'Business',
-  mediaUrl: '/src/assets/images/creator_fashion_kampala_1796742346048.jpg',
-  likesCount: 940,
-  likedByMe: false,
-  sharesCount: 64,
-  soundName: 'Midnight Violet Riddim · Kato Beats',
-  soundId: 'snd-midnight-violet',
-  createdAt: '1h ago',
-  comments: [],
-};
-
 const SEED_VIDEOS: VideoPost[] = [
   {
     id: 'vid-1',
@@ -619,7 +586,6 @@ const SEED_VIDEOS: VideoPost[] = [
     createdAt: '12h ago',
     comments: [],
   },
-  DEMO_STARTER_VIDEO,
 ];
 
 const SEED_LIVES: LiveStream[] = [
@@ -664,76 +630,9 @@ const SEED_LIVES: LiveStream[] = [
   },
 ];
 
-const SEED_CHATS: ChatThread[] = [
-  {
-    id: 'chat-zara',
-    participantId: 'creator-zara',
-    lastMessage: 'Yes! I am free this Friday for the video shoot.',
-    lastMessageTime: '10:42',
-    unreadCount: 1,
-    messages: [
-      {
-        id: 'm-1',
-        senderId: 'user-demo',
-        text: 'Hi, I want to do BUSINESS with you. Are you available?',
-        timestamp: '10:38',
-        isHireStarter: true,
-        status: 'read',
-      },
-      {
-        id: 'm-2',
-        senderId: 'creator-zara',
-        text: 'Hi Joshua! Yes! I am free this Friday for the video shoot. Let me know the location and track.',
-        timestamp: '10:42',
-        status: 'read',
-      },
-    ],
-  },
-  {
-    id: 'chat-kato',
-    participantId: 'creator-kato',
-    lastMessage: 'I can send a 30s beat preview in 20 minutes.',
-    lastMessageTime: 'Yesterday',
-    unreadCount: 0,
-    messages: [
-      {
-        id: 'm-3',
-        senderId: 'user-demo',
-        text: 'Hey Kato, loved the booth session! Can we collaborate on a 30s brand intro?',
-        timestamp: 'Yesterday',
-        status: 'read',
-      },
-      {
-        id: 'm-4',
-        senderId: 'creator-kato',
-        text: 'I can send a 30s beat preview in 20 minutes.',
-        timestamp: 'Yesterday',
-        status: 'read',
-      },
-    ],
-  },
-];
+const SEED_CHATS: ChatThread[] = [];
 
 const SEED_GIFT_TRANSACTIONS: GiftTransaction[] = [
-  {
-    id: 'gt-1',
-    liveId: 'live-kato',
-    liveTitle: 'Making Beats Live · Song Requests',
-    senderId: 'user-demo',
-    senderName: 'Joshua Demo',
-    creatorId: 'creator-kato',
-    creatorName: 'Kato Beats',
-    giftId: 'lion',
-    giftName: 'Lion',
-    giftEmoji: '🦁',
-    totalCoins: 1000,
-    creatorDiamonds: 500,
-    sparkCoins: 500,
-    ugxTotal: 10000,
-    ugxCreator: 5000,
-    ugxSpark: 5000,
-    createdAt: '18m ago',
-  },
   {
     id: 'gt-2',
     liveId: 'live-zara',
@@ -758,16 +657,6 @@ const SEED_GIFT_TRANSACTIONS: GiftTransaction[] = [
 const SEED_NOTIFICATIONS: NotificationItem[] = [];
 
 const SEED_REVIEWS: CreatorReview[] = [
-  {
-    id: 'rev-1',
-    creatorId: 'creator-zara',
-    reviewerId: 'user-demo',
-    reviewerName: 'Joshua Demo',
-    reviewerAvatar: '/src/assets/images/creator_fashion_kampala_1796742346048.jpg',
-    rating: 5,
-    comment: 'Super punctual and brought amazing energy to our Kampala launch video!',
-    createdAt: '2d ago',
-  },
   {
     id: 'rev-2',
     creatorId: 'creator-kato',
@@ -833,7 +722,7 @@ const SEED_REPORTS: ReportItem[] = [
 ];
 
 export const INITIAL_APP_STATE: AppState = {
-  currentUserId: null, // Shows Login / Signup screen after Splash (with 1-tap Demo Login)
+  currentUserId: null, // Requires real Supabase Auth login
   adminEmail: null,
   dataSaver: false,
   tapToPlayVideos: false,
@@ -844,15 +733,6 @@ export const INITIAL_APP_STATE: AppState = {
   liveStreams: SEED_LIVES,
   giftTransactions: SEED_GIFT_TRANSACTIONS,
   coinPurchases: [
-    {
-      id: 'cp-1',
-      userId: 'user-demo',
-      coins: 500,
-      ugx: 5000,
-      method: 'MTN MoMo',
-      accountRef: '+256770100200',
-      createdAt: '2h ago',
-    },
     {
       id: 'cp-2',
       userId: 'creator-milo',
