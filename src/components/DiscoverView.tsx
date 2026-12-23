@@ -355,8 +355,17 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {activeLives.map((live) => {
-                const creator = users.find((u) => u.id === live.creatorId);
-                if (!creator) return null;
+                const matchedCreator = users.find((u) => u.id === live.creatorId);
+                const creator = matchedCreator || {
+                  id: live.creatorId,
+                  name: live.creatorName || 'Spark Creator',
+                  username: (live.creatorName || 'creator').toLowerCase().replace(/[^a-z0-9]/g, ''),
+                  avatar: live.creatorAvatar || '',
+                  email: undefined,
+                  country: 'UG' as const,
+                  followersCount: 0,
+                  isVerified: false,
+                };
                 return (
                   <button
                     key={live.id}
@@ -365,20 +374,38 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-[#8000FF] text-left transition-colors"
                   >
                     <div className="aspect-[16/10] relative overflow-hidden">
-                      <img
-                        src={live.coverImage}
-                        alt={live.title}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        referrerPolicy="no-referrer"
-                      />
+                      {live.videoUrl ? (
+                        <video
+                          src={live.videoUrl}
+                          poster={live.coverImage || undefined}
+                          muted
+                          loop
+                          playsInline
+                          autoPlay
+                          preload="metadata"
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <img
+                          src={live.coverImage}
+                          alt={live.title}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          referrerPolicy="no-referrer"
+                        />
+                      )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/30 to-transparent" />
                       <div className="absolute top-3 left-3 flex items-center gap-2">
                         <span className="px-2 py-0.5 rounded bg-red-600 text-[10px] font-extrabold text-white flex items-center gap-1">
                           <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
                           LIVE
                         </span>
+                        {live.videoUrl && (
+                          <span className="px-2 py-0.5 rounded bg-[#8000FF]/85 text-[10px] font-bold text-white">
+                            VIDEO
+                          </span>
+                        )}
                         <span className="px-2 py-0.5 rounded bg-black/65 text-[11px] font-medium text-white flex items-center gap-1 tabular-nums">
                           <Users className="h-3 w-3" />
                           {live.viewersCount}

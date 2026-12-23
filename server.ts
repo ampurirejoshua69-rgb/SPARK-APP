@@ -4003,13 +4003,33 @@ async function startServer() {
     }
     const title = String(req.body?.title || 'Live on SPARK').trim().slice(0, 100);
     const category = (req.body?.category || 'Chat') as LiveCategory;
+    const rawVideoUrl = typeof req.body?.videoUrl === 'string' ? req.body.videoUrl.trim() : '';
+    const videoUrl =
+      rawVideoUrl &&
+      (/^https?:\/\//i.test(rawVideoUrl) ||
+        rawVideoUrl.startsWith('/uploads/') ||
+        rawVideoUrl.startsWith('data:video/'))
+        ? rawVideoUrl
+        : undefined;
+    const rawCoverImage =
+      typeof req.body?.coverImage === 'string' ? req.body.coverImage.trim() : '';
+    const coverImage =
+      rawCoverImage &&
+      (/^https?:\/\//i.test(rawCoverImage) ||
+        rawCoverImage.startsWith('/uploads/') ||
+        rawCoverImage.startsWith('data:image/'))
+        ? rawCoverImage
+        : creator.avatar;
 
     const newLive: LiveStream = {
       id: `live-${Date.now()}`,
       creatorId: userId,
+      creatorName: creator.name,
+      creatorAvatar: creator.avatar,
       title,
       category,
-      coverImage: creator.avatar,
+      coverImage,
+      videoUrl,
       isLive: true,
       viewersCount: 1,
       peakViewers: 1,
@@ -4027,8 +4047,8 @@ async function startServer() {
     const notif: NotificationItem = {
       id: `notif-live-${Date.now()}`,
       type: 'live',
-      title: 'Live Started',
-      body: `${creator.name} started a live stream: "${title}"`,
+      title: videoUrl ? 'Live Video Started' : 'Live Started',
+      body: `${creator.name} ${videoUrl ? 'posted a video on Live' : 'started a live stream'}: "${title}"`,
       time: 'Just now',
       read: false,
       targetLiveId: newLive.id,
@@ -4039,6 +4059,34 @@ async function startServer() {
     broadcastAll('live:started', newLive);
     broadcastAll('notification:new', notif);
     res.json({ live: newLive });
+  });
+
+  app.post('/api/live/:id/video', requireUser, (req: AuthedRequest, res) => {
+    const userId = req.authUser!.sub;
+    const live = db.state.liveStreams.find((l) => l.id === req.params.id);
+    if (!live) {
+      res.status(404).json({ error: 'Live stream not found.' });
+      return;
+    }
+    if (live.creatorId !== userId) {
+      res.status(403).json({ error: 'Only the host can update the live video.' });
+      return;
+    }
+    const rawVideoUrl = typeof req.body?.videoUrl === 'string' ? req.body.videoUrl.trim() : '';
+    const videoUrl =
+      rawVideoUrl &&
+      (/^https?:\/\//i.test(rawVideoUrl) ||
+        rawVideoUrl.startsWith('/uploads/') ||
+        rawVideoUrl.startsWith('data:video/'))
+        ? rawVideoUrl
+        : undefined;
+    live.videoUrl = videoUrl;
+    if (typeof req.body?.coverImage === 'string' && req.body.coverImage.trim()) {
+      live.coverImage = req.body.coverImage.trim();
+    }
+    saveStore(db);
+    broadcastAll('live:update', live);
+    res.json({ live });
   });
 
   app.post('/api/live/:id/end', requireUser, (req: AuthedRequest, res) => {
@@ -4084,11 +4132,26 @@ async function startServer() {
       res.status(400).json({ error: 'Comment text required.' });
       return;
     }
-    live.comments.push({
-      id: `lc-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
-      userName: user.name,
-      text,
-    });
+    const clientCommentId =
+      typeof req.body?.id === 'string' && req.body.id.trim()
+        ? req.body.id.trim().slice(0, 80)
+        : `lc-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+    if (!live.comments.some((c) => c.id === clientCommentId)) {
+      const role =
+        live.creatorId === user.id
+          ? 'host'
+          : (live.guests || []).some((g) => g.userId === user.id)
+          ? 'guest'
+          : 'viewer';
+      live.comments.push({
+        id: clientCommentId,
+        userId: user.id,
+        userName: user.name,
+        userAvatar: user.avatar,
+        role,
+        text,
+      });
+    }
     saveStore(db);
     broadcastAll('live:update', live);
     res.json({ live });
@@ -5476,7 +5539,13 @@ async function startServer() {
   // ---------- Vite Middleware (Dev) or Static Assets (Prod) ----------
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: {
+          server,
+          path: '/vite-hmr',
+        },
+      },
       appType: 'spa',
     });
 

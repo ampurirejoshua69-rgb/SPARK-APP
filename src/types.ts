@@ -75,6 +75,7 @@ export interface User {
   followingIds: string[];
   savedVideoIds: string[];
   coins: number;
+  totalCoinsGifted?: number;
   diamonds: number; // 50% of received gift coins
   realEarningsUgx?: number; // Real money balance from verified gifts/services
   totalGiftsReceived: number;
@@ -382,7 +383,57 @@ export interface ChatThread {
   messages: ChatMessage[];
 }
 
-export type GiftId = 'rose' | 'heart' | 'diamond' | 'car' | 'lion';
+export type GiftId =
+  | 'rose'
+  | 'heart'
+  | 'spark-star'
+  | 'thumbs-up'
+  | 'fire'
+  | 'clap'
+  | 'balloon'
+  | 'coffee'
+  | 'ice-cream'
+  | 'teddy-bear'
+  | 'sunglasses'
+  | 'microphone'
+  | 'guitar'
+  | 'skateboard'
+  | 'sneakers'
+  | 'perfume'
+  | 'gold-chain'
+  | 'gold-watch'
+  | 'luxury-bag'
+  | 'crown'
+  | 'royal-throne'
+  | 'car'
+  | 'yacht'
+  | 'private-jet'
+  | 'diamond'
+  | 'treasure-chest'
+  | 'lion'
+  | 'dragon'
+  | 'phoenix'
+  | 'castle'
+  | 'island'
+  | 'rocket'
+  | 'spaceship'
+  | 'planet'
+  | 'galaxy'
+  | 'golden-trophy'
+  | 'champion-belt'
+  | 'magic-lamp'
+  | 'crystal-ball'
+  | 'rainbow'
+  | 'lightning-storm'
+  | 'volcano'
+  | 'waterfall'
+  | 'aurora-lights'
+  | 'shooting-stars'
+  | 'royal-diamond-ring'
+  | 'golden-dragon-king'
+  | 'universe-crown'
+  | 'spark-legend'
+  | 'spark-god-mode';
 
 export interface GiftItem {
   id: GiftId;
@@ -414,9 +465,13 @@ export interface GiftTransaction {
 
 export interface LiveComment {
   id: string;
+  userId?: string;
   userName: string;
+  userAvatar?: string;
+  role?: 'host' | 'guest' | 'viewer';
   text: string;
   isGift?: boolean;
+  isSystem?: boolean;
 }
 
 export interface LiveGuest {
@@ -432,9 +487,12 @@ export interface LiveGuest {
 export interface LiveStream {
   id: string;
   creatorId: string;
+  creatorName?: string;
+  creatorAvatar?: string;
   title: string;
   category: LiveCategory | VideoCategory;
   coverImage: string;
+  videoUrl?: string;
   isLive: boolean;
   viewersCount: number;
   peakViewers: number;
@@ -442,6 +500,8 @@ export interface LiveStream {
   diamondsEarned: number; // Creator 50% share
   sparkEarned: number; // Spark 50% share
   giftsCount: number;
+  roseGoalCount?: number;
+  roseGoalTarget?: number;
   startedAt: number;
   comments: LiveComment[];
   pinnedComment?: LiveComment | null;

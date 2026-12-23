@@ -7,13 +7,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { COIN_PACKAGES } from '../data/seedData';
+import { COIN_PACKAGES, getGifterLevel } from '../data/seedData';
 import { formatMoneyFromUgx, getCountryConfig, getCountryFlag } from '../lib/currency';
 import { CoinPackage, PaymentReceipt, User } from '../types';
-import {
-  FlutterwavePaymentForm,
-  FlutterwavePaymentResult,
-} from './FlutterwavePaymentForm';
+import { FlutterwavePaymentResult } from './FlutterwavePaymentForm';
 
 interface WalletModalProps {
   currentUser: User;
@@ -31,12 +28,12 @@ export const WalletModal: React.FC<WalletModalProps> = ({
   currentUser,
   paymentReceipts = [],
   onClose,
-  onPaymentReceiptConfirmed,
 }) => {
   const countryCfg = getCountryConfig(currentUser.country);
   const flag = getCountryFlag(currentUser.country);
   const [tab, setTab] = useState<'buy' | 'history'>('buy');
-  const [selectedPkg, setSelectedPkg] = useState<CoinPackage | null>(null);
+  const [selectedPkg, setSelectedPkg] = useState<CoinPackage | null>(COIN_PACKAGES[1] || null);
+  const gifterInfo = getGifterLevel(currentUser.totalCoinsGifted || 0);
 
   const myReceipts = paymentReceipts.filter(
     (r) => r.payerId === currentUser.id || r.recipientId === currentUser.id
@@ -88,6 +85,32 @@ export const WalletModal: React.FC<WalletModalProps> = ({
           </div>
         </div>
 
+        {/* Gifter Level Progress Card */}
+        <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span
+                className={`px-2.5 py-0.5 rounded-full bg-gradient-to-r ${gifterInfo.badgeColor} text-xs font-extrabold text-white`}
+              >
+                Lv.{gifterInfo.level}
+              </span>
+              <span className="text-xs font-bold text-white">Gifter Level</span>
+            </div>
+            <span className="font-mono text-[11px] text-zinc-300 tabular-nums">
+              {(currentUser.totalCoinsGifted || 0).toLocaleString()}
+              {gifterInfo.nextThreshold
+                ? ` / ${gifterInfo.nextThreshold.toLocaleString()} coins`
+                : ' coins (MAX)'}
+            </span>
+          </div>
+          <div className="h-2 rounded-full bg-zinc-800 overflow-hidden">
+            <div
+              className={`h-full rounded-full bg-gradient-to-r ${gifterInfo.badgeColor} transition-all duration-300`}
+              style={{ width: `${gifterInfo.progressPct}%` }}
+            />
+          </div>
+        </div>
+
         {/* Sub-Tabs */}
         <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-900 border border-zinc-800">
           <button
@@ -97,7 +120,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
               tab === 'buy' ? 'bg-[#8000FF] text-white' : 'text-zinc-400 hover:text-white'
             }`}
           >
-            Buy Coins
+            Recharge
           </button>
           <button
             type="button"
@@ -147,35 +170,22 @@ export const WalletModal: React.FC<WalletModalProps> = ({
               </div>
             </div>
 
-            {selectedPkg ? (
-              <div className="space-y-3 pt-1 border-t border-zinc-800/80">
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-extrabold text-white">Confirm Secure Payment</p>
-                  <span className="text-[11px] font-semibold text-[#C4B5FD]">
-                    {selectedPkg.coins.toLocaleString()} Coins · {formatMoneyFromUgx(selectedPkg.ugx, currentUser.country)}
-                  </span>
-                </div>
-                <FlutterwavePaymentForm
-                  key={selectedPkg.id}
-                  purpose="coins"
-                  country={currentUser.country}
-                  amountUgx={selectedPkg.ugx}
-                  targetLabel={`${selectedPkg.coins.toLocaleString()} SPARK Coins`}
-                  packageId={selectedPkg.id}
-                  accentColor="purple"
-                  onResult={(res) => {
-                    onPaymentReceiptConfirmed?.(res);
-                  }}
-                  onCancel={onClose}
-                />
-              </div>
-            ) : (
-              <div className="rounded-2xl bg-zinc-900/60 border border-zinc-800 p-4 text-center">
-                <p className="text-xs font-medium text-zinc-400">
-                  Select a coin package above to continue to secure payment.
-                </p>
-              </div>
-            )}
+            <div className="rounded-2xl bg-amber-500/10 border border-amber-400/35 p-4 text-center space-y-1.5">
+              <span className="inline-block px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                Coming Soon
+              </span>
+              <p className="text-sm font-bold text-white">
+                {selectedPkg
+                  ? `${selectedPkg.coins.toLocaleString()} Spark Coins · ${formatMoneyFromUgx(
+                      selectedPkg.ugx,
+                      currentUser.country
+                    )}`
+                  : 'Coin Recharge'}
+              </p>
+              <p className="text-xs text-zinc-300">
+                Real payments are coming soon. New accounts start with 100 starter coins in Supabase to test live gifts.
+              </p>
+            </div>
           </div>
         ) : (
           <div className="space-y-2.5">

@@ -1,10 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   Coins,
   CreditCard,
+  Film,
   Gem,
+  Gift,
   Heart,
+  Link2,
+  Loader2,
   Mic,
   MicOff,
   Pin,
@@ -13,21 +18,43 @@ import {
   Receipt,
   RefreshCw,
   Send,
+  Smile,
   Sparkles,
+  Upload,
   UserMinus,
   UserPlus,
   Users,
+  Video,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_LIVE_ROSE_GOAL,
   GIFTS,
+  getGifterLevel,
   INVITABLE_LIVE_VIEWERS,
   MAX_COHOST_GUESTS,
   UGX_PER_COIN,
 } from '../data/seedData';
 import { formatMoneyFromUgx, getCountryFlag } from '../lib/currency';
 import { sparkRealtime } from '../lib/realtime';
-import { GiftId, GiftItem, LiveStream, PaymentReceipt, User } from '../types';
+import {
+  fetchLiveGiftsFromSupabase,
+  isValidRemoteVideoUrl,
+  saveVideoToSupabase,
+  subscribeToLiveGiftsRealtime,
+  subscribeToLiveRoomChat,
+} from '../lib/supabase';
+import {
+  GiftId,
+  GiftItem,
+  LiveComment,
+  LiveStream,
+  PaymentReceipt,
+  User,
+  VideoPost,
+} from '../types';
 import {
   FlutterwavePaymentForm,
   FlutterwavePaymentResult,
@@ -35,16 +62,32 @@ import {
 import { VerifiedBadge } from './VerifiedBadge';
 import { UserAvatar } from './UserAvatar';
 
+const LIVE_CHAT_EMOJIS = [
+  '❤️', '🔥', '😂', '🙏', '🌹', '🌷', '👏', '🎉', '👑', '⭐',
+  '😍', '🥳', '💯', '✨', '🙌', '😭', '🤝', '😎', '👀', '💎',
+  '🚀', '🦁', '🎶', '🌍', '💃', '💪', '☕', '🎈', '👍', '🥹',
+];
+
+const isEmojiOnlyText = (value: string): boolean => {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  const withoutEmoji = trimmed
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}\u200d\ufe0f\s]/gu, '')
+    .trim();
+  return withoutEmoji.length === 0 && trimmed.length <= 16;
+};
+
 interface LiveStreamViewProps {
   stream: LiveStream;
   creator: User;
   currentUser: User;
   users: User[];
+  userVideos?: VideoPost[];
   isHost: boolean;
   onClose: () => void;
   onEndLive: (liveId: string) => void;
   onSendHeart: (liveId: string) => void;
-  onSendComment: (liveId: string, text: string) => void;
+  onSendComment: (liveId: string, text: string, commentId?: string) => void;
   onPinComment: (liveId: string, commentId: string | null) => void;
   onInviteGuest: (
     liveId: string,
@@ -53,7 +96,12 @@ interface LiveStreamViewProps {
   onToggleMuteGuest: (liveId: string, guestId: string) => void;
   onRemoveGuest: (liveId: string, guestId: string) => void;
   onSetGuestSpeaking: (liveId: string, guestId: string, speaking: boolean) => void;
-  onSendGift: (liveId: string, giftId: GiftId) => boolean;
+  onSendGift: (
+    liveId: string,
+    giftId: GiftId
+  ) => Promise<{ ok: boolean; giftId?: string; error?: string }> | boolean;
+  onToggleFollow?: (creatorId: string) => void;
+  onUpdateLiveVideo?: (liveId: string, videoUrl: string, coverImage?: string) => void;
   onOpenWallet: () => void;
   paymentReceipts?: PaymentReceipt[];
   onPaymentReceiptConfirmed?: (res: FlutterwavePaymentResult) => void;
@@ -81,6 +129,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   creator,
   currentUser,
   users,
+  userVideos = [],
   isHost,
   onClose,
   onEndLive,
@@ -92,6 +141,8 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   onRemoveGuest,
   onSetGuestSpeaking,
   onSendGift,
+  onToggleFollow,
+  onUpdateLiveVideo,
   onOpenWallet,
   paymentReceipts = [],
   onPaymentReceiptConfirmed,
@@ -101,8 +152,21 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const isRoomFull = guests.length >= MAX_COHOST_GUESTS;
   const selfGuest = guests.find((g) => g.userId === currentUser.id) || null;
   const isSelfGuest = Boolean(selfGuest);
+  const isFollowingCreator = currentUser.followingIds.includes(creator.id);
 
   const [commentText, setCommentText] = useState('');
+  const [showLiveEmojiPicker, setShowLiveEmojiPicker] = useState(false);
+  const [remoteChatComments, setRemoteChatComments] = useState<LiveComment[]>([]);
+  const [postedVideoMuted, setPostedVideoMuted] = useState(true);
+  const [showPostVideoModal, setShowPostVideoModal] = useState(false);
+  const [liveVideoDraftUrl, setLiveVideoDraftUrl] = useState(stream.videoUrl || '');
+  const [liveVideoUploading, setLiveVideoUploading] = useState(false);
+  const [liveVideoModalError, setLiveVideoModalError] = useState<string | null>(null);
+  const [remoteGiftCoins, setRemoteGiftCoins] = useState(0);
+  const [remoteGiftCount, setRemoteGiftCount] = useState(0);
+  const [topGifters, setTopGifters] = useState<
+    Array<{ userId: string; name: string; avatar: string; coins: number }>
+  >([]);
   const [floatingHearts, setFloatingHearts] = useState<FloatingHeart[]>([]);
   const [giftBurst, setGiftBurst] = useState<GiftBurst | null>(null);
   const [notEnoughCoinsInfo, setNotEnoughCoinsInfo] = useState<{
@@ -110,6 +174,13 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     needed: number;
   } | null>(null);
   const [giftPayMode, setGiftPayMode] = useState<'coins' | 'flutterwave'>('coins');
+  const [showGiftPanel, setShowGiftPanel] = useState(false);
+  const [giftSendingId, setGiftSendingId] = useState<GiftId | null>(null);
+  const [giftError, setGiftError] = useState<string | null>(null);
+  const [liveRoseCount, setLiveRoseCount] = useState<number>(stream.roseGoalCount || 0);
+  const [roseGoalError, setRoseGoalError] = useState<string | null>(null);
+  const roseGoalTarget = stream.roseGoalTarget || DEFAULT_LIVE_ROSE_GOAL;
+  const gifterInfo = getGifterLevel(currentUser.totalCoinsGifted || 0);
   const [flwGiftTarget, setFlwGiftTarget] = useState<GiftItem | null>(null);
   const [showLiveReceipts, setShowLiveReceipts] = useState(false);
   const [endedSummary, setEndedSummary] = useState<LiveStream | null>(null);
@@ -123,12 +194,19 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const [hasRemoteStream, setHasRemoteStream] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const postedLiveVideoRef = useRef<HTMLVideoElement | null>(null);
+  const liveVideoUploadRef = useRef<HTMLInputElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const selfGuestVideoRef = useRef<HTMLVideoElement | null>(null);
   const selfGuestStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionsRef = useRef<Record<string, RTCPeerConnection>>({});
+  const seenGiftIdsRef = useRef<Set<string>>(new Set());
+  const liveChatChannelRef = useRef<ReturnType<typeof subscribeToLiveRoomChat> | null>(null);
+  const seenChatIdsRef = useRef<Set<string>>(new Set());
+  const liveChatListRef = useRef<HTMLDivElement | null>(null);
+  const commentInputRef = useRef<HTMLInputElement | null>(null);
 
   // Build candidate invitable users/viewers list (always 15+ unique entries)
   const invitableCandidates = useMemo(() => {
@@ -515,21 +593,216 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     }, 1900);
   };
 
-  const handleGiftClick = (giftId: GiftId) => {
+  // Load live room gift goal & top gifters from Supabase `public.gifts` & subscribe in real time
+  useEffect(() => {
+    let active = true;
+    seenGiftIdsRef.current = new Set();
+    setRemoteGiftCoins(0);
+    setRemoteGiftCount(0);
+    void fetchLiveGiftsFromSupabase(stream.id, stream.creatorId).then((res) => {
+      if (!active) return;
+      if (res.error) {
+        setRoseGoalError(res.error);
+        return;
+      }
+      setRoseGoalError(null);
+      res.gifts.forEach((g) => seenGiftIdsRef.current.add(g.id));
+      setLiveRoseCount(res.roseCount);
+
+      const totals = new Map<string, number>();
+      for (const g of res.gifts) {
+        totals.set(g.sender_id, (totals.get(g.sender_id) || 0) + Number(g.coins || 0));
+      }
+      const ranked = Array.from(totals.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([uid, coins]) => {
+          const u = users.find((usr) => usr.id === uid) || (uid === currentUser.id ? currentUser : undefined);
+          return {
+            userId: uid,
+            name: u?.name || 'Supporter',
+            avatar: u?.avatar || '',
+            coins,
+          };
+        });
+      setTopGifters(ranked);
+    });
+
+    const unsub = subscribeToLiveGiftsRealtime(stream.id, (giftRow) => {
+      if (seenGiftIdsRef.current.has(giftRow.id)) return;
+      seenGiftIdsRef.current.add(giftRow.id);
+      const isRose = String(giftRow.gift_name || '').toLowerCase() === 'rose';
+      if (isRose) {
+        setLiveRoseCount((prev) => prev + 1);
+      }
+      const matched = GIFTS.find(
+        (g) => g.name.toLowerCase() === String(giftRow.gift_name || '').toLowerCase()
+      );
+      const coins = Number(giftRow.coins || matched?.coins || 0);
+      const sender =
+        users.find((u) => u.id === giftRow.sender_id) ||
+        (giftRow.sender_id === currentUser.id ? currentUser : undefined);
+
+      setTopGifters((prev) => {
+        const nextMap = new Map(prev.map((p) => [p.userId, p]));
+        const existing = nextMap.get(giftRow.sender_id);
+        nextMap.set(giftRow.sender_id, {
+          userId: giftRow.sender_id,
+          name: existing?.name || sender?.name || 'Supporter',
+          avatar: existing?.avatar || sender?.avatar || '',
+          coins: (existing?.coins || 0) + coins,
+        });
+        return Array.from(nextMap.values())
+          .sort((a, b) => b.coins - a.coins)
+          .slice(0, 3);
+      });
+
+      if (giftRow.sender_id !== currentUser.id) {
+        const half = Math.floor(coins / 2);
+        const senderName = sender?.name || 'A viewer';
+        setRemoteGiftCoins((prev) => prev + half);
+        setRemoteGiftCount((prev) => prev + 1);
+        setGiftBurst({
+          id: Date.now(),
+          emoji: matched?.emoji || '🎁',
+          name: giftRow.gift_name,
+          totalCoins: coins,
+          creatorShare: half,
+          sparkShare: coins - half,
+          senderName,
+        });
+        window.setTimeout(() => setGiftBurst(null), 3200);
+
+        const giftCommentId = `lc-gift-rt-${giftRow.id}`;
+        if (!seenChatIdsRef.current.has(giftCommentId)) {
+          seenChatIdsRef.current.add(giftCommentId);
+          setRemoteChatComments((prev) => [
+            ...prev,
+            {
+              id: giftCommentId,
+              userId: giftRow.sender_id,
+              userName: senderName,
+              userAvatar: sender?.avatar || '',
+              role: giftRow.sender_id === stream.creatorId ? 'host' : 'viewer',
+              text: `sent ${matched?.emoji || '🎁'} ${giftRow.gift_name} (${coins.toLocaleString()} ${
+                coins === 1 ? 'Coin' : 'Coins'
+              })`,
+              isGift: true,
+            },
+          ]);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [stream.id, stream.creatorId, currentUser, users]);
+
+  // Subscribe to real-time live room chat & emojis for both people on stage and viewers
+  useEffect(() => {
+    setRemoteChatComments([]);
+    const initialIds = new Set<string>();
+    (stream.comments || []).forEach((c) => initialIds.add(c.id));
+    seenChatIdsRef.current = initialIds;
+
+    const channel = subscribeToLiveRoomChat(stream.id, (msg) => {
+      if (seenChatIdsRef.current.has(msg.id)) return;
+      seenChatIdsRef.current.add(msg.id);
+      setRemoteChatComments((prev) => {
+        if (prev.some((c) => c.id === msg.id)) return prev;
+        return [...prev, msg];
+      });
+    });
+    liveChatChannelRef.current = channel;
+
+    return () => {
+      channel.unsubscribe();
+      if (liveChatChannelRef.current === channel) {
+        liveChatChannelRef.current = null;
+      }
+    };
+  }, [stream.id]);
+
+  const mergedComments = useMemo(() => {
+    const byId = new Map<string, LiveComment>();
+    for (const c of stream.comments || []) {
+      byId.set(c.id, c);
+    }
+    for (const c of remoteChatComments) {
+      const existing = byId.get(c.id);
+      byId.set(c.id, existing ? { ...existing, ...c } : c);
+    }
+    return Array.from(byId.values());
+  }, [stream.comments, remoteChatComments]);
+
+  useEffect(() => {
+    const el = liveChatListRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [mergedComments.length]);
+
+  const submitLiveChatMessage = (rawText: string) => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
+    const cid = `lc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const role: 'host' | 'guest' | 'viewer' = isHost
+      ? 'host'
+      : isSelfGuest
+      ? 'guest'
+      : 'viewer';
+    seenChatIdsRef.current.add(cid);
+    onSendComment(stream.id, trimmed, cid);
+    void liveChatChannelRef.current?.send({
+      id: cid,
+      userId: currentUser.id,
+      userName: currentUser.name,
+      userAvatar: currentUser.avatar,
+      role,
+      text: trimmed,
+    });
+    setCommentText('');
+    setShowLiveEmojiPicker(false);
+  };
+
+  const handleAppendLiveEmoji = (emoji: string) => {
+    setCommentText((prev) => `${prev}${emoji}`);
+    commentInputRef.current?.focus();
+  };
+
+  const handleGiftClick = async (giftId: GiftId) => {
     const gift = GIFTS.find((g) => g.id === giftId);
     if (!gift) return;
     if (giftPayMode === 'flutterwave') {
       setNotEnoughCoinsInfo(null);
+      setGiftError(null);
       setFlwGiftTarget(gift);
       return;
     }
     if (currentUser.coins < gift.coins) {
+      setGiftError(null);
       setNotEnoughCoinsInfo({ giftName: gift.name, needed: gift.coins });
       return;
     }
     setNotEnoughCoinsInfo(null);
-    const ok = onSendGift(stream.id, giftId);
-    if (ok) {
+    setGiftError(null);
+    setGiftSendingId(giftId);
+    try {
+      const rawResult = await onSendGift(stream.id, giftId);
+      const ok = typeof rawResult === 'boolean' ? rawResult : rawResult.ok;
+      const errMsg = typeof rawResult === 'boolean' ? undefined : rawResult.error;
+      const insertedGiftId = typeof rawResult === 'boolean' ? undefined : rawResult.giftId;
+      if (!ok) {
+        setGiftError(errMsg || 'Could not send gift via Supabase. Please try again.');
+        return;
+      }
+      if (insertedGiftId) {
+        seenGiftIdsRef.current.add(insertedGiftId);
+      }
+      if (gift.id === 'rose') {
+        setLiveRoseCount((prev) => prev + 1);
+      }
       const half = Math.floor(gift.coins / 2);
       setGiftBurst({
         id: Date.now(),
@@ -538,11 +811,13 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         totalCoins: gift.coins,
         creatorShare: half,
         sparkShare: gift.coins - half,
-        senderName: currentUser.name,
+        senderName: `Lv.${getGifterLevel((currentUser.totalCoinsGifted || 0) + gift.coins).level} ${currentUser.name}`,
       });
-      setTimeout(() => {
+      window.setTimeout(() => {
         setGiftBurst(null);
       }, 3200);
+    } finally {
+      setGiftSendingId(null);
     }
   };
 
@@ -679,7 +954,45 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         {/* Background Host Stage when 0 Guests (Co-Host stage takes top slot when guests > 0) */}
         {guests.length === 0 && (
           <div className="absolute inset-0">
-            {isHost ? (
+            {stream.videoUrl ? (
+              <>
+                <video
+                  ref={postedLiveVideoRef}
+                  key={stream.videoUrl}
+                  src={stream.videoUrl}
+                  poster={stream.coverImage}
+                  autoPlay
+                  loop
+                  muted={postedVideoMuted}
+                  playsInline
+                  onLoadedMetadata={(e) => {
+                    e.currentTarget.play().catch(() => {});
+                  }}
+                  className="h-full w-full object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPostedVideoMuted((prev) => {
+                      const next = !prev;
+                      if (postedLiveVideoRef.current) {
+                        postedLiveVideoRef.current.muted = next;
+                        postedLiveVideoRef.current.play().catch(() => {});
+                      }
+                      return next;
+                    });
+                  }}
+                  aria-label={postedVideoMuted ? 'Unmute live video' : 'Mute live video'}
+                  className="absolute top-28 right-3.5 z-20 h-9 w-9 rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center justify-center text-white hover:bg-black/80"
+                >
+                  {postedVideoMuted ? (
+                    <VolumeX className="h-4 w-4 text-zinc-300" />
+                  ) : (
+                    <Volume2 className="h-4 w-4 text-white" />
+                  )}
+                </button>
+              </>
+            ) : isHost ? (
               <video
                 ref={videoRef}
                 autoPlay
@@ -710,18 +1023,30 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             )}
             <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-black/45 pointer-events-none" />
 
-            {isHost && cameraError && (
+            {isHost && !stream.videoUrl && cameraError && (
               <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-black/75 z-10 space-y-3">
                 <Camera className="h-9 w-9 text-[#A78BFA]" />
                 <p className="text-sm font-bold text-white">Live Camera Paused</p>
                 <p className="text-xs text-zinc-300 max-w-xs">{cameraError}</p>
-                <button
-                  type="button"
-                  onClick={() => setCameraRetryTick((n) => n + 1)}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold"
-                >
-                  Retry Camera
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCameraRetryTick((n) => n + 1)}
+                    className="min-h-[40px] px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold"
+                  >
+                    Retry Camera
+                  </button>
+                  {onUpdateLiveVideo && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPostVideoModal(true)}
+                      className="min-h-[40px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/15 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <Video className="h-3.5 w-3.5 text-[#A78BFA]" />
+                      Post Video Live
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -730,7 +1055,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         {/* Top Live Header */}
         <div className="relative z-20 px-3.5 pt-3 space-y-2 shrink-0">
           <div className="flex items-center justify-between gap-2">
-            {/* Creator Info + RED Pulsing LIVE badge */}
+            {/* Creator Info + Likes + Follow + LIVE badge */}
             <div className="flex items-center gap-2 min-w-0">
               <UserAvatar
                 src={creator.avatar}
@@ -748,24 +1073,75 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                     isVerified={creator.isVerified}
                     size="sm"
                   />
-                  <span className="px-1.5 py-0.5 rounded bg-red-600 text-[10px] font-extrabold text-white flex items-center gap-1 shrink-0">
-                    <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
-                    LIVE
-                  </span>
+                  {!isHost && onToggleFollow && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleFollow(creator.id)}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 transition-colors ${
+                        isFollowingCreator
+                          ? 'bg-white/15 text-zinc-200 border border-white/20'
+                          : 'bg-rose-500 hover:bg-rose-600 text-white'
+                      }`}
+                    >
+                      {isFollowingCreator ? 'Following' : '+ Follow'}
+                    </button>
+                  )}
                 </div>
-                <p className="text-[11px] text-zinc-300 truncate">
-                  {stream.category} · {stream.title}
-                </p>
+                <div className="flex items-center gap-1.5 text-[11px] text-zinc-300 truncate">
+                  <span className="tabular-nums font-semibold">
+                    {stream.heartsCount.toLocaleString()} likes
+                  </span>
+                  <span>·</span>
+                  <span className="truncate">{stream.title}</span>
+                </div>
               </div>
             </div>
 
-            {/* Viewers + Flip + End/Close */}
+            {/* Top Gifters + Viewers + Post Video / Flip + End/Close */}
             <div className="flex items-center gap-1.5 shrink-0">
+              {topGifters.slice(0, 2).map((tg, idx) => (
+                <div
+                  key={tg.userId}
+                  title={`${tg.name}: ${tg.coins.toLocaleString()} coins`}
+                  className="relative hidden sm:block"
+                >
+                  <UserAvatar
+                    src={tg.avatar}
+                    name={tg.name}
+                    className={`h-7 w-7 rounded-full border ${
+                      idx === 0 ? 'border-amber-400' : 'border-zinc-400'
+                    }`}
+                    textClassName="text-[10px]"
+                  />
+                  <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1 rounded bg-amber-400 text-black text-[8px] font-extrabold leading-tight">
+                    {tg.coins >= 1000 ? `${Math.floor(tg.coins / 1000)}k` : tg.coins}
+                  </span>
+                </div>
+              ))}
               <div className="px-2 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center gap-1 text-[11px] font-semibold tabular-nums whitespace-nowrap">
                 <Users className="h-3 w-3 text-zinc-300" />
                 {viewerLabel}
               </div>
-              {isHost && (
+              {isHost && onUpdateLiveVideo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLiveVideoDraftUrl(stream.videoUrl || '');
+                    setLiveVideoModalError(null);
+                    setShowPostVideoModal(true);
+                  }}
+                  aria-label="Post video on live"
+                  title="Post or change video on live"
+                  className={`min-h-[34px] min-w-[34px] rounded-full backdrop-blur-md border flex items-center justify-center transition-colors ${
+                    stream.videoUrl
+                      ? 'bg-[#7C3AED] border-[#A78BFA] text-white'
+                      : 'bg-black/65 border-white/15 text-white hover:border-[#7C3AED]'
+                  }`}
+                >
+                  <Video className="h-3.5 w-3.5" />
+                </button>
+              )}
+              {isHost && !stream.videoUrl && (
                 <button
                   type="button"
                   onClick={() =>
@@ -803,12 +1179,12 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-[11px]">
               <Gem className="h-3 w-3 text-sky-400 shrink-0" />
               <span className="font-mono font-bold text-white tabular-nums">
-                {stream.diamondsEarned.toLocaleString()}
+                {(stream.diamondsEarned + remoteGiftCoins).toLocaleString()}
               </span>
               <span className="text-zinc-300">Host</span>
               <span className="text-zinc-500">·</span>
               <span className="font-mono font-semibold text-[#C4B5FD] tabular-nums">
-                SPARK {stream.sparkEarned.toLocaleString()}
+                {(stream.giftsCount + remoteGiftCount).toLocaleString()} gifts
               </span>
             </div>
 
@@ -888,6 +1264,50 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Live Rose Gift Goal Counter */}
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setGiftError(null);
+                setShowGiftPanel(true);
+              }}
+              className="rounded-full bg-black/65 backdrop-blur-md border border-rose-400/35 px-3 py-1 flex items-center gap-2 hover:border-rose-400 transition-colors"
+            >
+              <span className="text-sm leading-none">🌹</span>
+              <div className="text-left">
+                <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-white leading-none tabular-nums">
+                  <span>
+                    {liveRoseCount}/{roseGoalTarget} roses
+                  </span>
+                </div>
+                <div className="mt-1 h-1 w-24 rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-rose-500 to-amber-400 transition-all duration-300"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.round((liveRoseCount / Math.max(1, roseGoalTarget)) * 100)
+                      )}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </button>
+
+            <span
+              className={`px-2.5 py-1 rounded-full bg-gradient-to-r ${gifterInfo.badgeColor} text-[10px] font-extrabold text-white shadow`}
+            >
+              Lv.{gifterInfo.level}
+            </span>
+          </div>
+
+          {roseGoalError && (
+            <div className="rounded-xl bg-red-950/85 border border-red-500/40 px-2.5 py-1 text-[10px] text-red-200 truncate">
+              Gift goal error: {roseGoalError}
+            </div>
+          )}
 
           {/* Pinned Chat Message Card */}
           {stream.pinnedComment && (
@@ -1193,21 +1613,37 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         {/* Live Chat Messages & Floating Hearts */}
         <div className="relative z-20 px-3.5 flex items-end justify-between gap-2 pb-2 shrink-0">
           <div
-            className={`flex-1 overflow-y-auto no-scrollbar space-y-1 pr-1 ${
-              guests.length > 0 ? 'max-h-24' : 'max-h-40'
+            ref={liveChatListRef}
+            className={`flex-1 overflow-y-auto no-scrollbar space-y-1.5 pr-1 ${
+              guests.length > 0 ? 'max-h-32' : 'max-h-48'
             }`}
           >
-            {stream.comments.length === 0 ? (
+            {mergedComments.length === 0 ? (
               <div className="inline-block rounded-2xl px-3 py-1.5 text-[11px] bg-black/45 text-zinc-300 backdrop-blur-md">
-                Welcome to Live Chat! Say hello or send a gift below.
+                Welcome to Live Chat! Anyone in or outside chat can send messages &amp; emojis.
               </div>
             ) : (
-              stream.comments.slice(-14).map((c) => {
+              mergedComments.slice(-30).map((c) => {
                 const isPinned = stream.pinnedComment?.id === c.id;
+                const matchedUser =
+                  (c.userId ? users.find((u) => u.id === c.userId) : undefined) ||
+                  users.find((u) => u.name === c.userName);
+                const resolvedAvatar =
+                  c.userAvatar ||
+                  matchedUser?.avatar ||
+                  (c.userId === creator.id || c.userName === creator.name ? creator.avatar : '');
+                const resolvedRole: 'host' | 'guest' | 'viewer' =
+                  c.role ||
+                  (c.userId === stream.creatorId || c.userName === creator.name
+                    ? 'host'
+                    : guests.some((g) => g.userId === c.userId || g.name === c.userName)
+                    ? 'guest'
+                    : 'viewer');
+                const emojiOnly = isEmojiOnlyText(c.text);
                 return (
-                  <div key={c.id} className="flex items-center gap-1.5 max-w-full">
+                  <div key={c.id} className="flex items-start gap-1.5 max-w-full">
                     <div
-                      className={`inline-block max-w-full rounded-2xl px-2.5 py-1 text-xs backdrop-blur-md ${
+                      className={`inline-flex items-start gap-2 max-w-full rounded-2xl px-2.5 py-1.5 text-xs backdrop-blur-md ${
                         c.isGift
                           ? 'bg-[#7C3AED]/75 border border-[#A78BFA]/50 text-white font-semibold'
                           : isPinned
@@ -1215,17 +1651,47 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                           : 'bg-black/55 text-zinc-100'
                       }`}
                     >
-                      <span className="font-bold text-[#C4B5FD] mr-1.5">{c.userName}</span>
-                      <span>{c.text}</span>
+                      {!c.isSystem && (
+                        <UserAvatar
+                          src={resolvedAvatar}
+                          name={c.userName}
+                          className="h-6 w-6 rounded-full shrink-0 mt-0.5 border border-white/15"
+                          textClassName="text-[10px]"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-[#C4B5FD] leading-tight">
+                            {c.userName}
+                          </span>
+                          {resolvedRole === 'host' && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/35 text-[9px] font-extrabold text-emerald-300 leading-none">
+                              Host
+                            </span>
+                          )}
+                          {resolvedRole === 'guest' && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#7C3AED]/35 border border-[#A78BFA]/35 text-[9px] font-bold text-[#C4B5FD] leading-none">
+                              In Chat
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={`break-words leading-snug ${
+                            emojiOnly ? 'text-xl leading-tight pt-0.5' : 'text-xs text-white'
+                          }`}
+                        >
+                          {c.text}
+                        </p>
+                      </div>
                     </div>
-                    {isHost && (
+                    {isHost && !c.isSystem && (
                       <button
                         type="button"
                         onClick={() =>
                           onPinComment(stream.id, isPinned ? null : c.id)
                         }
                         aria-label={isPinned ? 'Unpin message' : 'Pin message'}
-                        className={`min-h-[26px] px-2 rounded-full text-[10px] font-bold flex items-center gap-1 shrink-0 transition-colors ${
+                        className={`min-h-[26px] px-2 rounded-full text-[10px] font-bold flex items-center gap-1 shrink-0 mt-1 transition-colors ${
                           isPinned
                             ? 'bg-amber-400 text-black'
                             : 'bg-black/60 text-zinc-200 hover:bg-[#7C3AED] border border-white/15'
@@ -1289,88 +1755,213 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
           </div>
         )}
 
-        {/* Bottom Live Gift Bar (Coins OR Real Money Flutterwave MoMo / Card) */}
-        <div className="relative z-20 px-3 pt-1 pb-1.5 shrink-0 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <div className="inline-flex rounded-full bg-black/70 border border-white/15 p-0.5">
-              <button
-                type="button"
-                onClick={() => setGiftPayMode('coins')}
-                className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 transition-colors ${
-                  giftPayMode === 'coins' ? 'bg-[#8000FF] text-white' : 'text-zinc-300'
-                }`}
-              >
-                <Coins className="h-3 w-3 text-amber-300" />
-                Coins
-              </button>
-              <button
-                type="button"
-                onClick={() => setGiftPayMode('flutterwave')}
-                className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 transition-colors ${
-                  giftPayMode === 'flutterwave' ? 'bg-emerald-600 text-white' : 'text-zinc-300'
-                }`}
-              >
-                <CreditCard className="h-3 w-3" />
-                Real Money ({getCountryFlag(currentUser.country)})
-              </button>
-            </div>
-            <span className="text-[10px] text-zinc-300 font-medium">
-              {giftPayMode === 'flutterwave'
-                ? 'Tap a gift to pay via MoMo / Card'
-                : 'Tap to send from Coin wallet'}
-            </span>
-          </div>
+        {/* Bottom Live Gift Panel (opens when user taps the Gift button) */}
+        {showGiftPanel && (
+          <div className="relative z-30 mx-2.5 mb-2 rounded-3xl bg-zinc-950/95 backdrop-blur-xl border border-white/15 p-3.5 space-y-3 shadow-2xl shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <Gift className="h-4 w-4 text-rose-400 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-white truncate">
+                    Spark Gifts
+                  </p>
+                  <p className="text-[10px] text-zinc-400 tabular-nums">
+                    Goal: {liveRoseCount}/{roseGoalTarget} roses
+                  </p>
+                </div>
+              </div>
 
-          <div className="grid grid-cols-5 gap-1.5 bg-black/65 backdrop-blur-md border border-white/15 rounded-2xl p-1.5">
-            {GIFTS.map((gift) => {
-              const canAfford =
-                giftPayMode === 'flutterwave' || currentUser.coins >= gift.coins;
-              return (
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
-                  key={gift.id}
                   type="button"
-                  onClick={() => handleGiftClick(gift.id)}
-                  className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 border ${
-                    canAfford
-                      ? giftPayMode === 'flutterwave'
-                        ? 'bg-emerald-950/60 border-emerald-500/35 hover:border-emerald-400'
-                        : 'bg-zinc-900/90 border-white/10 hover:border-[#8000FF]'
-                      : 'bg-zinc-900/40 border-transparent opacity-75 hover:opacity-100'
+                  onClick={onOpenWallet}
+                  className="px-2.5 py-1 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-[10px] font-extrabold text-amber-300 flex items-center gap-1"
+                >
+                  <Coins className="h-3 w-3" />
+                  <span className="font-mono tabular-nums">
+                    {currentUser.coins.toLocaleString()}
+                  </span>
+                  <span className="text-white/90 ml-0.5">Recharge</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowGiftPanel(false)}
+                  aria-label="Close gift panel"
+                  className="h-7 w-7 rounded-full bg-zinc-800 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Gifter Level Progress */}
+            <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 px-3 py-2 flex items-center gap-2.5">
+              <span
+                className={`px-2 py-0.5 rounded-full bg-gradient-to-r ${gifterInfo.badgeColor} text-[10px] font-extrabold text-white shrink-0`}
+              >
+                Lv.{gifterInfo.level}
+              </span>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between text-[10px] text-zinc-300 font-semibold tabular-nums">
+                  <span>Gifter Level</span>
+                  <span>
+                    {(currentUser.totalCoinsGifted || 0).toLocaleString()}
+                    {gifterInfo.nextThreshold ? ` / ${gifterInfo.nextThreshold.toLocaleString()}` : ' MAX'}
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full bg-gradient-to-r ${gifterInfo.badgeColor} transition-all duration-300`}
+                    style={{ width: `${gifterInfo.progressPct}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {giftError && (
+              <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-[11px] font-semibold text-red-200 break-words">
+                {giftError}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-full bg-black/70 border border-white/15 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setGiftPayMode('coins')}
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                    giftPayMode === 'coins' ? 'bg-[#8000FF] text-white' : 'text-zinc-300'
                   }`}
                 >
-                  <span className="text-lg leading-none">{gift.emoji}</span>
-                  <span className="text-[10px] font-bold text-white leading-tight truncate max-w-full">
-                    {gift.name}
-                  </span>
-                  <span className="font-mono text-[9px] font-extrabold text-amber-400 tabular-nums leading-none">
-                    {giftPayMode === 'flutterwave'
-                      ? formatMoneyFromUgx(gift.coins * UGX_PER_COIN, currentUser.country)
-                      : `${gift.coins} Coins`}
-                  </span>
+                  <Coins className="h-3 w-3 text-amber-300" />
+                  Coins
                 </button>
-              );
-            })}
-          </div>
-        </div>
+                <button
+                  type="button"
+                  onClick={() => setGiftPayMode('flutterwave')}
+                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                    giftPayMode === 'flutterwave' ? 'bg-emerald-600 text-white' : 'text-zinc-300'
+                  }`}
+                >
+                  <CreditCard className="h-3 w-3" />
+                  MoMo ({getCountryFlag(currentUser.country)})
+                </button>
+              </div>
+              <span className="text-[10px] text-zinc-400">Tap a gift to send</span>
+            </div>
 
-        {/* Bottom Chat Input + Heart Row */}
-        <div className="relative z-20 px-3 pb-3 pt-0.5 flex items-center gap-2 shrink-0">
+            <div className="grid grid-cols-4 gap-2 max-h-56 overflow-y-auto pr-0.5 no-scrollbar">
+              {GIFTS.map((gift) => {
+                const canAfford =
+                  giftPayMode === 'flutterwave' || currentUser.coins >= gift.coins;
+                const isSending = giftSendingId === gift.id;
+                return (
+                  <button
+                    key={gift.id}
+                    type="button"
+                    disabled={giftSendingId !== null}
+                    onClick={() => void handleGiftClick(gift.id)}
+                    className={`py-2 px-1 rounded-2xl flex flex-col items-center justify-center gap-1 transition-all active:scale-95 border disabled:opacity-60 ${
+                      canAfford
+                        ? giftPayMode === 'flutterwave'
+                          ? 'bg-emerald-950/60 border-emerald-500/35 hover:border-emerald-400'
+                          : 'bg-zinc-900 border-white/10 hover:border-[#8000FF]'
+                        : 'bg-zinc-900/40 border-zinc-800/80 opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {isSending ? (
+                      <Loader2 className="h-6 w-6 animate-spin text-[#A78BFA]" />
+                    ) : (
+                      <span className="text-2xl leading-none">{gift.emoji}</span>
+                    )}
+                    <span className="text-[10px] font-bold text-white leading-tight text-center line-clamp-1 max-w-full">
+                      {gift.name}
+                    </span>
+                    <span className="font-mono text-[9px] font-extrabold text-amber-400 tabular-nums leading-none flex items-center gap-0.5">
+                      {giftPayMode === 'flutterwave'
+                        ? formatMoneyFromUgx(gift.coins * UGX_PER_COIN, currentUser.country)
+                        : `${gift.coins.toLocaleString()} ${gift.coins === 1 ? 'Coin' : 'Coins'}`}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Live Emoji Picker Drawer */}
+        {showLiveEmojiPicker && (
+          <div className="relative z-30 mx-3 mb-1.5 rounded-2xl bg-zinc-950/95 backdrop-blur-xl border border-white/15 p-3 shadow-2xl shrink-0">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-[11px] font-bold text-zinc-300">
+                Tap an emoji to add to your message
+              </span>
+              <div className="flex items-center gap-1.5">
+                {commentText.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => submitLiveChatMessage(commentText)}
+                    className="px-2.5 py-1 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-[10px] font-extrabold text-white"
+                  >
+                    Send now
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowLiveEmojiPicker(false)}
+                  aria-label="Close emoji picker"
+                  className="h-6 w-6 rounded-full bg-zinc-800 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-10 gap-1">
+              {LIVE_CHAT_EMOJIS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => handleAppendLiveEmoji(emoji)}
+                  className="h-9 rounded-xl bg-zinc-900/90 hover:bg-[#7C3AED]/30 active:scale-90 flex items-center justify-center text-lg transition-transform"
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Bottom Chat Input + Quick Rose + Gift Button + Heart Row */}
+        <div className="relative z-20 px-3 pb-3 pt-0.5 flex items-center gap-1.5 shrink-0">
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!commentText.trim()) return;
-              onSendComment(stream.id, commentText.trim());
-              setCommentText('');
+              submitLiveChatMessage(commentText);
             }}
-            className="flex-1 flex items-center gap-1.5"
+            className="flex-1 flex items-center gap-1.5 min-w-0"
           >
-            <input
-              type="text"
-              value={commentText}
-              onChange={(e) => setCommentText(e.target.value)}
-              placeholder={isHost ? 'Chat with viewers...' : 'Say something nice...'}
-              className="w-full min-h-[40px] rounded-full bg-black/65 backdrop-blur-md border border-white/15 px-4 text-xs text-white placeholder:text-zinc-400 focus:outline-none focus:border-[#7C3AED]"
-            />
+            <div className="flex-1 min-h-[40px] rounded-full bg-black/65 backdrop-blur-md border border-white/15 focus-within:border-[#7C3AED] flex items-center pl-3.5 pr-1 gap-1 min-w-0">
+              <input
+                ref={commentInputRef}
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder="Add comment..."
+                className="w-full bg-transparent text-xs text-white placeholder:text-zinc-400 focus:outline-none min-w-0"
+              />
+              <button
+                type="button"
+                onClick={() => setShowLiveEmojiPicker((prev) => !prev)}
+                aria-label="Open emoji picker"
+                className={`h-8 w-8 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                  showLiveEmojiPicker
+                    ? 'bg-[#7C3AED] text-white'
+                    : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <Smile className="h-4 w-4" />
+              </button>
+            </div>
             {commentText.trim() && (
               <button
                 type="submit"
@@ -1382,6 +1973,41 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             )}
           </form>
 
+          {/* Quick 1-Tap Rose Button (1 Coin) */}
+          <button
+            type="button"
+            disabled={giftSendingId !== null}
+            onClick={() => void handleGiftClick('rose')}
+            aria-label="Send Rose (1 Coin)"
+            title="Send Rose (1 Coin)"
+            className="min-h-[40px] px-2.5 rounded-full bg-black/70 backdrop-blur-md border border-rose-400/35 hover:border-rose-400 flex items-center gap-1 text-xs font-bold text-white active:scale-95 transition-all shrink-0"
+          >
+            {giftSendingId === 'rose' ? (
+              <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
+            ) : (
+              <span className="text-base leading-none">🌹</span>
+            )}
+            <span className="hidden sm:inline text-[11px]">Rose</span>
+          </button>
+
+          {/* Gift Panel Toggle Button */}
+          <button
+            type="button"
+            onClick={() => {
+              setGiftError(null);
+              setShowGiftPanel((prev) => !prev);
+            }}
+            aria-label="Open gifts panel"
+            className={`min-h-[40px] px-3 rounded-full backdrop-blur-md border flex items-center gap-1.5 text-xs font-extrabold transition-all active:scale-95 shrink-0 ${
+              showGiftPanel
+                ? 'bg-gradient-to-r from-[#7C3AED] to-rose-500 border-white/30 text-white shadow-lg shadow-[#7C3AED]/40'
+                : 'bg-black/70 border-rose-400/45 text-rose-300 hover:border-rose-400'
+            }`}
+          >
+            <Gift className="h-4 w-4" />
+            <span>Gift</span>
+          </button>
+
           {/* FREE Floating Heart Button */}
           <button
             type="button"
@@ -1392,6 +2018,191 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             <Heart className="h-5 w-5 fill-rose-500" />
           </button>
         </div>
+
+        {/* Host Post / Swap Video on Live Modal */}
+        {showPostVideoModal && isHost && onUpdateLiveVideo && (
+          <div className="absolute inset-0 z-40 bg-black/80 backdrop-blur-sm flex items-end">
+            <div className="w-full max-h-[80dvh] bg-zinc-950 border-t border-zinc-800 rounded-t-3xl p-5 flex flex-col gap-4 overflow-y-auto">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-base font-extrabold text-white flex items-center gap-2">
+                    <Film className="h-4 w-4 text-[#A78BFA]" />
+                    Post Video on Live
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Stream a video live so viewers can watch, comment &amp; send gifts
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPostVideoModal(false)}
+                  aria-label="Close live video picker"
+                  className="h-9 w-9 rounded-full bg-zinc-900 flex items-center justify-center text-zinc-300 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <input
+                ref={liveVideoUploadRef}
+                type="file"
+                accept="video/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  setLiveVideoModalError(null);
+                  setLiveVideoUploading(true);
+                  try {
+                    const res = await saveVideoToSupabase(
+                      {
+                        id: `vid-live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                        creatorId: currentUser.id,
+                        title: stream.title || 'Live Video',
+                        caption: stream.title || 'Live Video',
+                        hashtags: ['#spark', '#live'],
+                        category: 'Dance',
+                        mediaUrl: URL.createObjectURL(file),
+                        soundName: 'Original Sound',
+                        isVideoFile: true,
+                        likesCount: 0,
+                        likedByMe: false,
+                        sharesCount: 0,
+                        comments: [],
+                        createdAt: new Date().toISOString(),
+                      },
+                      file
+                    );
+                    if (res.savedRemote && res.videoUrl) {
+                      setLiveVideoDraftUrl(res.videoUrl);
+                      onUpdateLiveVideo(stream.id, res.videoUrl, res.coverUrl);
+                      setShowPostVideoModal(false);
+                    } else {
+                      setLiveVideoModalError(res.error || 'Could not upload video.');
+                    }
+                  } catch (err) {
+                    setLiveVideoModalError(
+                      err instanceof Error ? err.message : 'Failed to upload video.'
+                    );
+                  } finally {
+                    setLiveVideoUploading(false);
+                  }
+                }}
+              />
+
+              <button
+                type="button"
+                disabled={liveVideoUploading}
+                onClick={() => liveVideoUploadRef.current?.click()}
+                className="w-full min-h-[44px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
+              >
+                {liveVideoUploading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Uploading video...
+                  </>
+                ) : (
+                  <>
+                    <Upload className="h-4 w-4" />
+                    Upload Video from Device
+                  </>
+                )}
+              </button>
+
+              <div className="space-y-2">
+                <div className="relative">
+                  <Link2 className="h-3.5 w-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="url"
+                    value={liveVideoDraftUrl}
+                    onChange={(e) => {
+                      setLiveVideoModalError(null);
+                      setLiveVideoDraftUrl(e.target.value);
+                    }}
+                    placeholder="Or paste video URL (https://...)"
+                    className="w-full h-10 rounded-xl bg-zinc-900 border border-zinc-800 pl-9 pr-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = liveVideoDraftUrl.trim();
+                      if (!trimmed || !isValidRemoteVideoUrl(trimmed)) {
+                        setLiveVideoModalError('Enter a valid http(s) video URL.');
+                        return;
+                      }
+                      onUpdateLiveVideo(stream.id, trimmed);
+                      setShowPostVideoModal(false);
+                    }}
+                    className="flex-1 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+                  >
+                    Play Video on Live
+                  </button>
+                  {stream.videoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateLiveVideo(stream.id, '');
+                        setLiveVideoDraftUrl('');
+                        setShowPostVideoModal(false);
+                      }}
+                      className="px-3 min-h-[40px] rounded-xl bg-zinc-900 border border-zinc-700 text-xs font-bold text-zinc-200 hover:text-white"
+                    >
+                      Switch to Camera
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {userVideos.filter((v) => v.isVideoFile).length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-bold text-zinc-300">Pick from your videos</p>
+                  <div className="grid grid-cols-4 gap-2">
+                    {userVideos
+                      .filter((v) => v.isVideoFile)
+                      .slice(0, 8)
+                      .map((v) => {
+                        const selected = stream.videoUrl === v.mediaUrl;
+                        return (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => {
+                              onUpdateLiveVideo(stream.id, v.mediaUrl, v.coverUrl);
+                              setShowPostVideoModal(false);
+                            }}
+                            className={`relative aspect-[3/4] rounded-xl overflow-hidden border-2 ${
+                              selected ? 'border-[#7C3AED]' : 'border-zinc-800'
+                            }`}
+                          >
+                            <video
+                              src={v.mediaUrl}
+                              poster={v.coverUrl}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="h-full w-full object-cover"
+                            />
+                            {selected && (
+                              <span className="absolute top-1 right-1 h-4 w-4 rounded-full bg-[#7C3AED] text-white flex items-center justify-center">
+                                <Check className="h-2.5 w-2.5" />
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              {liveVideoModalError && (
+                <p className="text-xs font-semibold text-red-300">{liveVideoModalError}</p>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Co-Host Invite & Guest Management Modal (Max 15 Guests = 16 Total) */}
         {showInviteModal && isHost && (

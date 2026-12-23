@@ -37,13 +37,98 @@ export const BOOST_PACKAGES: BoostPackage[] = [
   { id: 'boost-7d', days: 7, label: '7 Days Boost', ugx: 25000, reachLabel: '+25,000 Est. Views' },
 ];
 
+export const DEFAULT_LIVE_ROSE_GOAL = 500;
+
 export const GIFTS: GiftItem[] = [
-  { id: 'rose', name: 'Rose', coins: 10, emoji: '🌹', accentColor: '#FB7185' },
-  { id: 'heart', name: 'Heart', coins: 50, emoji: '❤️', accentColor: '#F43F5E' },
-  { id: 'diamond', name: 'Diamond', coins: 100, emoji: '💎', accentColor: '#38BDF8' },
-  { id: 'car', name: 'Car', coins: 500, emoji: '🚗', accentColor: '#F59E0B' },
-  { id: 'lion', name: 'Lion', coins: 1000, emoji: '🦁', accentColor: '#A78BFA' },
+  { id: 'rose', name: 'Rose', coins: 1, emoji: '🌹', accentColor: '#FB7185' },
+  { id: 'heart', name: 'Small Heart', coins: 2, emoji: '❤️', accentColor: '#F43F5E' },
+  { id: 'spark-star', name: 'Spark Star', coins: 3, emoji: '⭐', accentColor: '#FACC15' },
+  { id: 'thumbs-up', name: 'Thumbs Up', coins: 5, emoji: '👍', accentColor: '#60A5FA' },
+  { id: 'fire', name: 'Fire', coins: 10, emoji: '🔥', accentColor: '#FB923C' },
+  { id: 'clap', name: 'Clap', coins: 15, emoji: '👏', accentColor: '#FBBF24' },
+  { id: 'balloon', name: 'Balloon', coins: 20, emoji: '🎈', accentColor: '#F87171' },
+  { id: 'coffee', name: 'Coffee', coins: 25, emoji: '☕', accentColor: '#D97706' },
+  { id: 'ice-cream', name: 'Ice Cream', coins: 30, emoji: '🍦', accentColor: '#F9A8D4' },
+  { id: 'teddy-bear', name: 'Teddy Bear', coins: 50, emoji: '🧸', accentColor: '#C084FC' },
+  { id: 'sunglasses', name: 'Sunglasses', coins: 60, emoji: '🕶️', accentColor: '#94A3B8' },
+  { id: 'microphone', name: 'Microphone', coins: 75, emoji: '🎤', accentColor: '#A78BFA' },
+  { id: 'guitar', name: 'Guitar', coins: 100, emoji: '🎸', accentColor: '#EF4444' },
+  { id: 'skateboard', name: 'Skateboard', coins: 120, emoji: '🛹', accentColor: '#34D399' },
+  { id: 'sneakers', name: 'Sneakers', coins: 150, emoji: '👟', accentColor: '#38BDF8' },
+  { id: 'perfume', name: 'Perfume', coins: 200, emoji: '🌸', accentColor: '#F472B6' },
+  { id: 'gold-chain', name: 'Gold Chain', coins: 250, emoji: '⛓️', accentColor: '#FBBF24' },
+  { id: 'gold-watch', name: 'Gold Watch', coins: 300, emoji: '⌚', accentColor: '#F59E0B' },
+  { id: 'luxury-bag', name: 'Luxury Bag', coins: 400, emoji: '👜', accentColor: '#FB7185' },
+  { id: 'crown', name: 'Crown', coins: 500, emoji: '👑', accentColor: '#FACC15' },
+  { id: 'royal-throne', name: 'Royal Throne', coins: 600, emoji: '🪑', accentColor: '#EAB308' },
+  { id: 'car', name: 'Sports Car', coins: 750, emoji: '🏎️', accentColor: '#F97316' },
+  { id: 'yacht', name: 'Yacht', coins: 800, emoji: '🛥️', accentColor: '#22D3EE' },
+  { id: 'private-jet', name: 'Private Jet', coins: 1000, emoji: '✈️', accentColor: '#93C5FD' },
+  { id: 'diamond', name: 'Diamond', coins: 1200, emoji: '💎', accentColor: '#38BDF8' },
+  { id: 'treasure-chest', name: 'Treasure Chest', coins: 1500, emoji: '🧰', accentColor: '#F59E0B' },
+  { id: 'lion', name: 'Golden Lion', coins: 2000, emoji: '🦁', accentColor: '#FBBF24' },
+  { id: 'dragon', name: 'Dragon', coins: 2500, emoji: '🐉', accentColor: '#10B981' },
+  { id: 'phoenix', name: 'Phoenix', coins: 3000, emoji: '🦅', accentColor: '#F97316' },
+  { id: 'castle', name: 'Castle', coins: 4000, emoji: '🏰', accentColor: '#C084FC' },
+  { id: 'island', name: 'Island', coins: 5000, emoji: '🏝️', accentColor: '#2DD4BF' },
+  { id: 'rocket', name: 'Rocket', coins: 6000, emoji: '🚀', accentColor: '#60A5FA' },
+  { id: 'spaceship', name: 'Spaceship', coins: 7500, emoji: '🛸', accentColor: '#818CF8' },
+  { id: 'planet', name: 'Planet', coins: 8000, emoji: '🪐', accentColor: '#F59E0B' },
+  { id: 'galaxy', name: 'Galaxy', coins: 10000, emoji: '🌌', accentColor: '#A855F7' },
+  { id: 'golden-trophy', name: 'Golden Trophy', coins: 12000, emoji: '🏆', accentColor: '#FACC15' },
+  { id: 'champion-belt', name: 'Champion Belt', coins: 15000, emoji: '🥊', accentColor: '#EF4444' },
+  { id: 'magic-lamp', name: 'Magic Lamp', coins: 20000, emoji: '🪔', accentColor: '#F59E0B' },
+  { id: 'crystal-ball', name: 'Crystal Ball', coins: 25000, emoji: '🔮', accentColor: '#C084FC' },
+  { id: 'rainbow', name: 'Rainbow', coins: 30000, emoji: '🌈', accentColor: '#EC4899' },
+  { id: 'lightning-storm', name: 'Lightning Storm', coins: 40000, emoji: '⚡', accentColor: '#FDE047' },
+  { id: 'volcano', name: 'Volcano', coins: 50000, emoji: '🌋', accentColor: '#EA580C' },
+  { id: 'waterfall', name: 'Waterfall', coins: 60000, emoji: '🌊', accentColor: '#0EA5E9' },
+  { id: 'aurora-lights', name: 'Aurora Lights', coins: 75000, emoji: '🌌', accentColor: '#2DD4BF' },
+  { id: 'shooting-stars', name: 'Shooting Stars', coins: 100000, emoji: '☄️', accentColor: '#FBBF24' },
+  { id: 'royal-diamond-ring', name: 'Royal Diamond Ring', coins: 150000, emoji: '💍', accentColor: '#67E8F9' },
+  { id: 'golden-dragon-king', name: 'Golden Dragon King', coins: 200000, emoji: '🐲', accentColor: '#F59E0B' },
+  { id: 'universe-crown', name: 'Universe Crown', coins: 300000, emoji: '👑', accentColor: '#A855F7' },
+  { id: 'spark-legend', name: 'Spark Legend', coins: 500000, emoji: '🔥', accentColor: '#F43F5E' },
+  { id: 'spark-god-mode', name: 'Spark God Mode', coins: 1000000, emoji: '⚡', accentColor: '#FACC15' },
 ];
+
+export const GIFTER_LEVEL_THRESHOLDS = [
+  0, 50, 150, 400, 1000, 2500, 5000, 10000, 25000, 50000,
+] as const;
+
+export function getGifterLevel(totalCoinsGifted = 0): {
+  level: number;
+  currentMin: number;
+  nextThreshold: number | null;
+  progressPct: number;
+  badgeColor: string;
+} {
+  const safeTotal = Math.max(0, Math.floor(totalCoinsGifted || 0));
+  let level = 1;
+  for (let i = 0; i < GIFTER_LEVEL_THRESHOLDS.length; i += 1) {
+    if (safeTotal >= GIFTER_LEVEL_THRESHOLDS[i]) {
+      level = i + 1;
+    }
+  }
+  const currentMin = GIFTER_LEVEL_THRESHOLDS[level - 1] ?? 0;
+  const nextThreshold = GIFTER_LEVEL_THRESHOLDS[level] ?? null;
+  const progressPct =
+    nextThreshold === null
+      ? 100
+      : Math.min(
+          100,
+          Math.max(0, Math.round(((safeTotal - currentMin) / (nextThreshold - currentMin)) * 100))
+        );
+  const badgeColor =
+    level >= 8
+      ? 'from-amber-400 to-rose-500'
+      : level >= 5
+      ? 'from-fuchsia-500 to-indigo-500'
+      : level >= 3
+      ? 'from-violet-500 to-cyan-500'
+      : 'from-zinc-600 to-zinc-500';
+  return { level, currentMin, nextThreshold, progressPct, badgeColor };
+}
 
 export const CATEGORIES = [
   'Entertainment',

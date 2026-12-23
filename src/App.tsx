@@ -19,7 +19,13 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
-import { ADMIN_ALLOWED_EMAILS, GIFTS, MAX_COHOST_GUESTS, SPARK_LOGO } from './data/seedData';
+import {
+  ADMIN_ALLOWED_EMAILS,
+  GIFTS,
+  getGifterLevel,
+  MAX_COHOST_GUESTS,
+  SPARK_LOGO,
+} from './data/seedData';
 import { downloadBrandedSparkVideo, DownloadProgressInfo } from './lib/videoDownloader';
 import { extractDeepLinkedVideoId } from './lib/shareUtils';
 import { compressVideoTo480p } from './lib/mediaCompression';
@@ -45,6 +51,7 @@ import {
 } from './lib/realtime';
 import {
   blockUserInSupabase,
+  broadcastLiveRoomEvent,
   decryptBusinessMessageEnvelope,
   decryptInboxNotificationPreview,
   deleteBusinessMessageForEveryoneInSupabase,
@@ -54,6 +61,7 @@ import {
   fetchBlockedUserIdsFromSupabase,
   fetchNotificationPreferencesFromSupabase,
   fetchUserVideosFromSupabase,
+  fetchUserWalletFromSupabase,
   fetchVideosFromSupabaseWithStatus,
   formatChatClockTime,
   getSupabaseAuthSession,
@@ -72,7 +80,9 @@ import {
   saveSupabaseUserProfile,
   saveVideoToSupabase,
   sendEncryptedBusinessMessageToSupabase,
+  sendGiftInSupabase,
   signOutSupabaseAuth,
+  subscribeToLiveRoomsRealtime,
   subscribeToSupabaseBusinessRealtime,
   unblockUserInSupabase,
   updateSupabaseBusinessMessageStatus,
@@ -98,6 +108,7 @@ import {
   EnquiryAttachment,
   GiftId,
   LiveCategory,
+  LiveComment,
   LiveStream,
   MediaOverlayItem,
   MessageReaction,
@@ -361,13 +372,24 @@ export default function App() {
         seenVideoIds.add(v.id);
         return true;
       });
-      setState((prev) => ({
-        ...serverState,
-        users: uniqueUsers,
-        videos: uniqueVideos,
-        dataSaver: prev.dataSaver ?? serverState.dataSaver ?? false,
-        tapToPlayVideos: prev.tapToPlayVideos ?? serverState.tapToPlayVideos ?? false,
-      }));
+      setState((prev) => {
+        const mergedById = new Map<string, VideoPost>();
+        for (const v of prev.videos) {
+          if (v?.id) mergedById.set(v.id, v);
+        }
+        for (const v of uniqueVideos) {
+          if (!mergedById.has(v.id)) {
+            mergedById.set(v.id, v);
+          }
+        }
+        return {
+          ...serverState,
+          users: uniqueUsers,
+          videos: Array.from(mergedById.values()),
+          dataSaver: prev.dataSaver ?? serverState.dataSaver ?? false,
+          tapToPlayVideos: prev.tapToPlayVideos ?? serverState.tapToPlayVideos ?? false,
+        };
+      });
     } catch {
       // Offline / sandbox fallback retains cached feed
     } finally {
@@ -427,10 +449,26 @@ export default function App() {
     }
   }, []);
 
-  // Re-fetch the signed-in user's videos from Supabase after login / session restore
+  // Re-fetch the signed-in user's videos and Supabase coin wallet after login / session restore
   useEffect(() => {
     if (!state.currentUserId || state.currentUserId === 'user-demo') return;
-    void loadRemoteVideosFromSupabase(state.currentUserId);
+    const uid = state.currentUserId;
+    void loadRemoteVideosFromSupabase(uid);
+    void fetchUserWalletFromSupabase(uid).then(({ wallet }) => {
+      if (!wallet) return;
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === uid
+            ? {
+                ...u,
+                coins: wallet.coins,
+                totalCoinsGifted: wallet.totalCoinsGifted,
+              }
+            : u
+        ),
+      }));
+    });
   }, [state.currentUserId, loadRemoteVideosFromSupabase]);
 
   // Bootstrap multi-user server state, Supabase Auth session & Supabase `videos` on mount
@@ -905,8 +943,29 @@ export default function App() {
       }
     });
 
+    const unsubLiveRooms = subscribeToLiveRoomsRealtime((evt) => {
+      if ((evt.action === 'start' || evt.action === 'update') && evt.stream?.id) {
+        const incoming = evt.stream;
+        setState((prev) => ({
+          ...prev,
+          liveStreams: prev.liveStreams.some((l) => l.id === incoming.id)
+            ? prev.liveStreams.map((l) => (l.id === incoming.id ? { ...l, ...incoming } : l))
+            : [incoming, ...prev.liveStreams],
+        }));
+      } else if (evt.action === 'end' && evt.liveId) {
+        const endedId = evt.liveId;
+        setState((prev) => ({
+          ...prev,
+          liveStreams: prev.liveStreams.map((l) =>
+            l.id === endedId ? { ...l, isLive: false, guests: [] } : l
+          ),
+        }));
+      }
+    });
+
     return () => {
       unsubscribe();
+      unsubLiveRooms();
       sparkRealtime.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1438,11 +1497,23 @@ export default function App() {
         ...res.user,
         phone: res.user.email || res.user.phone,
       });
-      setState((prev) => ({
-        ...res.state,
-        dataSaver: prev.dataSaver ?? true,
-        tapToPlayVideos: prev.tapToPlayVideos ?? false,
-      }));
+      setState((prev) => {
+        const mergedById = new Map<string, VideoPost>();
+        for (const v of prev.videos) {
+          if (v?.id) mergedById.set(v.id, v);
+        }
+        for (const v of res.state.videos || []) {
+          if (v?.id && !mergedById.has(v.id)) {
+            mergedById.set(v.id, v);
+          }
+        }
+        return {
+          ...res.state,
+          videos: Array.from(mergedById.values()),
+          dataSaver: prev.dataSaver ?? true,
+          tapToPlayVideos: prev.tapToPlayVideos ?? false,
+        };
+      });
       if (redirectHome) {
         setActiveTab('home');
         setActiveThreadId(null);
@@ -3441,24 +3512,92 @@ export default function App() {
     api.del(`/api/stories/${storyId}`).catch(() => {});
   };
 
-  // Go Live & Live Gifting (Real-Time Server-Synced)
-  const handleStartLive = async (title: string, category: LiveCategory) => {
+  // Go Live & Live Gifting (Real-Time Server + Supabase Synced)
+  const handleStartLive = async (
+    title: string,
+    category: LiveCategory,
+    options?: { videoUrl?: string; coverImage?: string }
+  ) => {
     if (!currentUser) return;
+    const cleanTitle = title.trim() || `${currentUser.name} Live`;
+    const videoUrl = options?.videoUrl?.trim() || undefined;
+    const coverImage = options?.coverImage?.trim() || currentUser.avatar;
     try {
       const res = await api.post<{ live: LiveStream }>('/api/live', {
-        title,
+        title: cleanTitle,
         category,
+        videoUrl,
+        coverImage,
       });
+      const createdLive: LiveStream = {
+        ...res.live,
+        creatorName: res.live.creatorName || currentUser.name,
+        creatorAvatar: res.live.creatorAvatar || currentUser.avatar,
+        videoUrl: res.live.videoUrl || videoUrl,
+        coverImage: res.live.coverImage || coverImage,
+      };
       setState((prev) => ({
         ...prev,
-        liveStreams: prev.liveStreams.some((l) => l.id === res.live.id)
+        liveStreams: prev.liveStreams.some((l) => l.id === createdLive.id)
           ? prev.liveStreams
-          : [res.live, ...prev.liveStreams],
+          : [createdLive, ...prev.liveStreams],
       }));
-      setActiveLiveId(res.live.id);
+      void broadcastLiveRoomEvent({ action: 'start', stream: createdLive });
+      setActiveLiveId(createdLive.id);
     } catch {
-      // Ignore failure
+      const fallbackLive: LiveStream = {
+        id: `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        creatorId: currentUser.id,
+        creatorName: currentUser.name,
+        creatorAvatar: currentUser.avatar,
+        title: cleanTitle,
+        category,
+        coverImage,
+        videoUrl,
+        isLive: true,
+        viewersCount: 1,
+        peakViewers: 1,
+        heartsCount: 0,
+        diamondsEarned: 0,
+        sparkEarned: 0,
+        giftsCount: 0,
+        startedAt: Date.now(),
+        comments: [],
+        pinnedComment: null,
+        guests: [],
+      };
+      setState((prev) => ({
+        ...prev,
+        liveStreams: [fallbackLive, ...prev.liveStreams],
+      }));
+      void broadcastLiveRoomEvent({ action: 'start', stream: fallbackLive });
+      setActiveLiveId(fallbackLive.id);
     }
+  };
+
+  const handleUpdateLiveVideo = (
+    liveId: string,
+    videoUrl: string,
+    coverImage?: string
+  ) => {
+    const trimmedUrl = videoUrl.trim() || undefined;
+    let updatedStream: LiveStream | null = null;
+    setState((prev) => ({
+      ...prev,
+      liveStreams: prev.liveStreams.map((l) => {
+        if (l.id !== liveId) return l;
+        updatedStream = {
+          ...l,
+          videoUrl: trimmedUrl,
+          coverImage: coverImage?.trim() || l.coverImage,
+        };
+        return updatedStream;
+      }),
+    }));
+    if (updatedStream) {
+      void broadcastLiveRoomEvent({ action: 'update', stream: updatedStream });
+    }
+    api.post(`/api/live/${liveId}/video`, { videoUrl: trimmedUrl, coverImage }).catch(() => {});
   };
 
   const handleEndLive = (liveId: string) => {
@@ -3468,6 +3607,7 @@ export default function App() {
         l.id === liveId ? { ...l, isLive: false, guests: [] } : l
       ),
     }));
+    void broadcastLiveRoomEvent({ action: 'end', liveId });
     api.post(`/api/live/${liveId}/end`).catch(() => {});
   };
 
@@ -3481,9 +3621,37 @@ export default function App() {
     api.post(`/api/live/${liveId}/heart`).catch(() => {});
   };
 
-  const handleLiveComment = (liveId: string, text: string) => {
-    if (!currentUser || !text.trim()) return;
-    api.post(`/api/live/${liveId}/comment`, { text: text.trim() }).catch(() => {});
+  const handleLiveComment = (liveId: string, text: string, commentId?: string) => {
+    const trimmed = text.trim();
+    if (!currentUser || !trimmed) return;
+    const id =
+      commentId || `lc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setState((prev) => ({
+      ...prev,
+      liveStreams: prev.liveStreams.map((l) => {
+        if (l.id !== liveId) return l;
+        if (l.comments.some((c) => c.id === id)) return l;
+        const role: LiveComment['role'] =
+          l.creatorId === currentUser.id
+            ? 'host'
+            : (l.guests || []).some((g) => g.userId === currentUser.id)
+            ? 'guest'
+            : 'viewer';
+        const newComment: LiveComment = {
+          id,
+          userId: currentUser.id,
+          userName: currentUser.name,
+          userAvatar: currentUser.avatar,
+          role,
+          text: trimmed,
+        };
+        return {
+          ...l,
+          comments: [...l.comments, newComment],
+        };
+      }),
+    }));
+    api.post(`/api/live/${liveId}/comment`, { id, text: trimmed }).catch(() => {});
   };
 
   const handlePinLiveComment = (liveId: string, commentId: string | null) => {
@@ -3538,22 +3706,54 @@ export default function App() {
     }));
   };
 
-  const handleSendGiftToLive = (liveId: string, giftId: GiftId): boolean => {
-    if (!currentUser) return false;
+  const handleSendGiftToLive = async (
+    liveId: string,
+    giftId: GiftId
+  ): Promise<{ ok: boolean; giftId?: string; error?: string }> => {
+    if (!currentUser) {
+      return { ok: false, error: 'Please log in before sending a gift.' };
+    }
     const gift = GIFTS.find((g) => g.id === giftId);
     const live = state.liveStreams.find((l) => l.id === liveId);
-    if (!gift || !live) return false;
-    if (currentUser.coins < gift.coins) return false;
+    if (!gift || !live) {
+      return { ok: false, error: 'Gift or live room not found.' };
+    }
+    if (currentUser.coins < gift.coins) {
+      return { ok: false, error: `Not enough coins. You need ${gift.coins} Coins.` };
+    }
+
+    const res = await sendGiftInSupabase({
+      receiverId: live.creatorId,
+      liveId,
+      giftName: gift.name,
+      coins: gift.coins,
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error || 'Could not save gift in Supabase. Please try again.',
+      };
+    }
 
     const creatorShare = Math.floor(gift.coins / 2);
     const sparkShare = gift.coins - creatorShare;
+    const nextCoins =
+      typeof res.newCoins === 'number'
+        ? res.newCoins
+        : Math.max(0, currentUser.coins - gift.coins);
+    const nextTotalGifted =
+      typeof res.totalCoinsGifted === 'number'
+        ? res.totalCoinsGifted
+        : (currentUser.totalCoinsGifted || 0) + gift.coins;
+    const gifterLv = getGifterLevel(nextTotalGifted).level;
 
-    // Optimistic local feedback while server processes atomic balance deduction
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) => ({
         ...u,
-        coins: u.id === currentUser.id ? u.coins - gift.coins : u.coins,
+        coins: u.id === currentUser.id ? nextCoins : u.coins,
+        totalCoinsGifted: u.id === currentUser.id ? nextTotalGifted : u.totalCoinsGifted,
         diamonds: u.id === live.creatorId ? u.diamonds + creatorShare : u.diamonds,
         totalGiftsReceived:
           u.id === live.creatorId ? u.totalGiftsReceived + 1 : u.totalGiftsReceived,
@@ -3565,15 +3765,25 @@ export default function App() {
               diamondsEarned: l.diamondsEarned + creatorShare,
               sparkEarned: l.sparkEarned + sparkShare,
               giftsCount: l.giftsCount + 1,
+              roseGoalCount:
+                gift.id === 'rose' ? (l.roseGoalCount || 0) + 1 : l.roseGoalCount,
+              comments: [
+                ...l.comments,
+                {
+                  id: `lc-gift-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  userName: `Lv.${gifterLv} ${currentUser.name}`,
+                  text: `sent ${gift.emoji} ${gift.name} (${gift.coins.toLocaleString()} ${
+                    gift.coins === 1 ? 'Coin' : 'Coins'
+                  })`,
+                  isGift: true,
+                },
+              ],
             }
           : l
       ),
     }));
 
-    api.post('/api/payments/gift', { liveId, giftId }).catch(() => {
-      hydrateFromServer();
-    });
-    return true;
+    return { ok: true, giftId: res.gift?.id };
   };
 
   // Coin Wallet Purchase (Server Payment API)
@@ -3763,8 +3973,28 @@ export default function App() {
   const activeLive = activeLiveId
     ? state.liveStreams.find((l) => l.id === activeLiveId) || null
     : null;
-  const activeLiveCreator = activeLive
-    ? state.users.find((u) => u.id === activeLive.creatorId) || null
+  const activeLiveCreator: User | null = activeLive
+    ? state.users.find((u) => u.id === activeLive.creatorId) || {
+        id: activeLive.creatorId,
+        name: activeLive.creatorName || 'SPARK Creator',
+        handle: `@${(activeLive.creatorName || 'creator').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'creator'}`,
+        phone: '',
+        role: 'creator',
+        country: 'Uganda',
+        avatar: activeLive.creatorAvatar || activeLive.coverImage || '',
+        bio: '',
+        skills: [],
+        rating: 0,
+        reviewsCount: 0,
+        followersCount: 0,
+        followingIds: [],
+        savedVideoIds: [],
+        coins: 0,
+        diamonds: activeLive.diamondsEarned || 0,
+        totalGiftsReceived: activeLive.giftsCount || 0,
+        online: true,
+        lastSeen: 'Live now',
+      }
     : null;
 
   const boostVideo = boostVideoId
@@ -4088,6 +4318,7 @@ export default function App() {
         {activeTab === 'create' && studioOverlay === 'none' && (
           <CreateView
             currentUser={currentUser}
+            userVideos={publicVideos.filter((v) => v.creatorId === currentUser.id)}
             initialMode={createInitialMode}
             initialSoundId={createInitialSoundId}
             remixSource={remixDraft?.source || null}
@@ -4329,6 +4560,7 @@ export default function App() {
           creator={activeLiveCreator}
           currentUser={currentUser}
           users={publicUsers}
+          userVideos={publicVideos.filter((v) => v.creatorId === currentUser.id)}
           paymentReceipts={state.paymentReceipts || []}
           isHost={activeLive.creatorId === currentUser.id}
           onClose={() => setActiveLiveId(null)}
@@ -4341,6 +4573,8 @@ export default function App() {
           onRemoveGuest={handleRemoveLiveGuest}
           onSetGuestSpeaking={handleSetLiveGuestSpeaking}
           onSendGift={handleSendGiftToLive}
+          onToggleFollow={handleToggleFollow}
+          onUpdateLiveVideo={handleUpdateLiveVideo}
           onPaymentReceiptConfirmed={handlePaymentReceiptConfirmed}
           onOpenWallet={() => setShowWallet(true)}
           dataSaver={dataSaver}

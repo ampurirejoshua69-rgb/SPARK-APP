@@ -28,6 +28,7 @@ import {
   Send,
   ShieldAlert,
   SlidersHorizontal,
+  Smile,
   SmilePlus,
   Sparkles,
   Trash2,
@@ -232,6 +233,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [replyBusyId, setReplyBusyId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [draft, setDraft] = useState('');
+  const [showChatEmojiPicker, setShowChatEmojiPicker] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [previewMedia, setPreviewMedia] = useState<ChatAttachment | null>(null);
@@ -275,6 +277,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const unreadNotifCount = visibleNotifications.filter((n) => !n.read).length;
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messageInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const anyMediaInputRef = useRef<HTMLInputElement | null>(null);
@@ -395,6 +398,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
     setPendingAttachments([]);
     setShowAttachMenu(false);
+    setShowChatEmojiPicker(false);
     setShowQuoteModal(false);
     setActionMessage(null);
     setConfirmDeleteId(null);
@@ -522,6 +526,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setDraft('');
     setPendingAttachments([]);
     setShowAttachMenu(false);
+    setShowChatEmojiPicker(false);
   };
 
   const handleDraftChange = (value: string) => {
@@ -1614,6 +1619,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
               className="hidden"
             />
 
+            {/* Composer Emoji Picker Drawer */}
+            {!isMessagingBlocked && showChatEmojiPicker && (
+              <div className="px-3 py-2.5 bg-zinc-950 border-t border-zinc-900 shrink-0">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-bold text-zinc-400">
+                    Tap an emoji to insert
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowChatEmojiPicker(false)}
+                    aria-label="Close emoji picker"
+                    className="h-6 w-6 rounded-full bg-zinc-900 text-zinc-400 hover:text-white flex items-center justify-center"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-10 gap-1">
+                  {[
+                    '❤️', '🔥', '😂', '🙏', '🌹', '🌷', '👏', '🎉', '👑', '⭐',
+                    '😍', '🥳', '💯', '✨', '🙌', '😭', '🤝', '😎', '👀', '💎',
+                    '🚀', '🦁', '🎶', '🌍', '💃', '💪', '☕', '🎈', '👍', '🥹',
+                  ].map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        handleDraftChange(`${draft}${emoji}`);
+                        messageInputRef.current?.focus();
+                      }}
+                      className="h-9 rounded-xl bg-zinc-900 hover:bg-[#7C3AED]/30 active:scale-90 flex items-center justify-center text-lg transition-transform"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Message Input Bar or Blocked Notice */}
             {isMessagingBlocked ? (
               <div className="px-4 py-3.5 bg-zinc-950 border-t border-zinc-900 text-center text-xs text-zinc-400 shrink-0">
@@ -1670,19 +1713,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </>
                 )}
 
-                <input
-                  type="text"
-                  value={draft}
-                  onChange={(e) => handleDraftChange(e.target.value)}
-                  placeholder={
-                    editingMessage
-                      ? 'Edit your message...'
-                      : pendingAttachments.length > 0
-                      ? 'Add a caption (optional)...'
-                      : 'Type a message (free)...'
-                  }
-                  className="flex-1 min-h-[46px] bg-zinc-900 border border-zinc-800 rounded-full px-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-                />
+                <div className="flex-1 min-h-[46px] bg-zinc-900 border border-zinc-800 focus-within:border-[#7C3AED] rounded-full pl-4 pr-1.5 flex items-center gap-1">
+                  <input
+                    ref={messageInputRef}
+                    type="text"
+                    value={draft}
+                    onChange={(e) => handleDraftChange(e.target.value)}
+                    placeholder={
+                      editingMessage
+                        ? 'Edit your message...'
+                        : pendingAttachments.length > 0
+                        ? 'Add a caption (optional)...'
+                        : 'Type a message (free)...'
+                    }
+                    className="w-full bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowChatEmojiPicker((prev) => !prev)}
+                    aria-label="Insert emoji"
+                    title="Insert emoji"
+                    className={`h-9 w-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                      showChatEmojiPicker
+                        ? 'bg-[#7C3AED] text-white'
+                        : 'text-zinc-400 hover:text-white hover:bg-zinc-800'
+                    }`}
+                  >
+                    <Smile className="h-4 w-4" />
+                  </button>
+                </div>
                 <button
                   type="submit"
                   disabled={

@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  Check,
   Film,
+  Link2,
+  Loader2,
   Music2,
   Pause,
   Play,
@@ -17,12 +20,14 @@ import {
 } from 'lucide-react';
 import { CATEGORIES, LIVE_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getFilterClassName, NATURAL_BRIGHT_CLASS, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
+import { isValidRemoteVideoUrl, saveVideoToSupabase } from '../lib/supabase';
 import { LiveCategory, SoundTrack, User, VideoCategory, VideoFilterId, VideoPost, VideoQualityPreset } from '../types';
 import { MusicPickerPanel } from './MusicPickerPanel';
 import { UserAvatar } from './UserAvatar';
 
 interface CreateViewProps {
   currentUser: User;
+  userVideos?: VideoPost[];
   initialMode?: 'video' | 'live';
   initialSoundId?: string;
   remixSource?: VideoPost | null;
@@ -48,7 +53,11 @@ interface CreateViewProps {
     remixType?: 'duet' | 'stitch';
     remixSourceId?: string;
   }) => void;
-  onStartLive: (title: string, category: LiveCategory) => void;
+  onStartLive: (
+    title: string,
+    category: LiveCategory,
+    options?: { videoUrl?: string; coverImage?: string }
+  ) => void;
   dataSaver?: boolean;
 }
 
@@ -122,6 +131,7 @@ const STUDIO_SAMPLE_CLIPS: { label: string; url: string; category: VideoCategory
 
 export const CreateView: React.FC<CreateViewProps> = ({
   currentUser,
+  userVideos = [],
   initialMode = 'video',
   initialSoundId,
   remixSource,
@@ -197,8 +207,14 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [liveTitle, setLiveTitle] = useState('Chilling in Kampala');
   const [liveCategory, setLiveCategory] = useState<LiveCategory>('Chat');
   const [cameraReady, setCameraReady] = useState(false);
+  const [liveSourceType, setLiveSourceType] = useState<'camera' | 'video'>('camera');
+  const [livePostVideoUrl, setLivePostVideoUrl] = useState('');
+  const [livePostCoverUrl, setLivePostCoverUrl] = useState('');
+  const [liveVideoUploading, setLiveVideoUploading] = useState(false);
+  const [liveVideoError, setLiveVideoError] = useState<string | null>(null);
 
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
+  const liveVideoFileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
   // Cleanup audio on unmount
@@ -215,7 +231,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
 
   // Go Live Camera preview
   useEffect(() => {
-    if (mode !== 'live') {
+    if (mode !== 'live' || liveSourceType !== 'camera') {
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
       if (liveVideoRef.current) {
@@ -260,7 +276,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     };
-  }, [mode]);
+  }, [mode, liveSourceType, dataSaver]);
 
   // Video Camera Recording stream (Full HD / 4K studio constraints)
   useEffect(() => {
@@ -1338,38 +1354,65 @@ export const CreateView: React.FC<CreateViewProps> = ({
           <div className="space-y-5">
             <div className="grid sm:grid-cols-2 gap-5 items-center">
               <div className="aspect-[9/16] max-h-[360px] w-full mx-auto rounded-3xl overflow-hidden bg-zinc-950 border border-[#7C3AED]/40 relative">
-                <video
-                  ref={liveVideoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  className={`h-full w-full object-cover scale-x-[-1] ${NATURAL_BRIGHT_CLASS} ${
-                    cameraReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                  }`}
-                />
-                {!cameraReady && (
-                  <div className="absolute inset-0 flex items-center justify-center bg-zinc-950">
-                    {currentUser.avatar ? (
-                      <img
-                        src={currentUser.avatar}
-                        alt="Live camera preview"
-                        className={`h-full w-full object-cover ${NATURAL_BRIGHT_CLASS}`}
-                        referrerPolicy="no-referrer"
-                      />
-                    ) : (
-                      <UserAvatar
-                        src=""
-                        name={currentUser.name}
-                        email={currentUser.email}
-                        className="h-24 w-24 rounded-full"
-                      />
+                {liveSourceType === 'video' &&
+                livePostVideoUrl &&
+                isValidRemoteVideoUrl(livePostVideoUrl.trim()) ? (
+                  <video
+                    src={livePostVideoUrl.trim()}
+                    autoPlay
+                    muted
+                    loop
+                    playsInline
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <>
+                    <video
+                      ref={liveVideoRef}
+                      autoPlay
+                      muted
+                      playsInline
+                      className={`h-full w-full object-cover scale-x-[-1] ${NATURAL_BRIGHT_CLASS} ${
+                        cameraReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                      }`}
+                    />
+                    {!cameraReady && (
+                      <div className="absolute inset-0 flex items-center justify-center bg-zinc-950">
+                        {currentUser.avatar ? (
+                          <img
+                            src={currentUser.avatar}
+                            alt="Live camera preview"
+                            className={`h-full w-full object-cover ${NATURAL_BRIGHT_CLASS}`}
+                            referrerPolicy="no-referrer"
+                          />
+                        ) : (
+                          <UserAvatar
+                            src=""
+                            name={currentUser.name}
+                            email={currentUser.email}
+                            className="h-24 w-24 rounded-full"
+                          />
+                        )}
+                      </div>
                     )}
-                  </div>
+                  </>
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent pointer-events-none" />
                 <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/60 backdrop-blur-md border border-white/15 flex items-center gap-1.5 text-xs text-white">
-                  <Camera className="h-3.5 w-3.5 text-[#A78BFA]" />
-                  <span>{cameraReady ? 'Camera Live Preview' : 'Studio Preview Ready'}</span>
+                  {liveSourceType === 'video' ? (
+                    <Film className="h-3.5 w-3.5 text-[#A78BFA]" />
+                  ) : (
+                    <Camera className="h-3.5 w-3.5 text-[#A78BFA]" />
+                  )}
+                  <span>
+                    {liveSourceType === 'video'
+                      ? livePostVideoUrl
+                        ? 'Live Video Ready'
+                        : 'Select Video'
+                      : cameraReady
+                      ? 'Camera Live Preview'
+                      : 'Studio Preview Ready'}
+                  </span>
                 </div>
               </div>
 
@@ -1377,12 +1420,175 @@ export const CreateView: React.FC<CreateViewProps> = ({
                 <div className="rounded-2xl bg-[#7C3AED]/10 border border-[#7C3AED]/30 p-4 space-y-1.5">
                   <p className="text-xs font-bold text-[#C4B5FD] flex items-center gap-1.5">
                     <Sparkles className="h-3.5 w-3.5" />
-                    Earn Real Diamonds Live
+                    Post Videos on Live &amp; Earn Gifts
                   </p>
                   <p className="text-xs text-zinc-300 leading-relaxed">
-                    Viewers send Roses (10), Hearts (50), Diamonds (100), Cars (500), and Lions (1,000). Host gets 50% and SPARK gets 50%.
+                    Stream live with your camera or post a video on Live so viewers can watch, comment, and send gifts &amp; coins.
                   </p>
                 </div>
+
+                {/* Broadcast Source Switch */}
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-zinc-900 border border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLiveVideoError(null);
+                      setLiveSourceType('camera');
+                    }}
+                    className={`min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                      liveSourceType === 'camera'
+                        ? 'bg-[#7C3AED] text-white'
+                        : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    Camera Live
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLiveVideoError(null);
+                      setLiveSourceType('video');
+                    }}
+                    className={`min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                      liveSourceType === 'video'
+                        ? 'bg-[#7C3AED] text-white'
+                        : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    <Video className="h-3.5 w-3.5" />
+                    Post Video Live
+                  </button>
+                </div>
+
+                <input
+                  ref={liveVideoFileInputRef}
+                  type="file"
+                  accept="video/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setLiveVideoError(null);
+                    setLiveVideoUploading(true);
+                    try {
+                      const vidId = `vid-live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                      const res = await saveVideoToSupabase(
+                        {
+                          id: vidId,
+                          creatorId: currentUser.id,
+                          title: liveTitle.trim() || file.name.replace(/\.[^.]+$/, '') || 'Live Video',
+                          caption: liveTitle.trim() || 'Live Video',
+                          hashtags: ['#spark', '#live'],
+                          category: 'Dance',
+                          mediaUrl: URL.createObjectURL(file),
+                          soundName: 'Original Sound',
+                          isVideoFile: true,
+                          likesCount: 0,
+                          likedByMe: false,
+                          sharesCount: 0,
+                          comments: [],
+                          createdAt: new Date().toISOString(),
+                        },
+                        file
+                      );
+                      if (res.savedRemote && res.videoUrl) {
+                        setLivePostVideoUrl(res.videoUrl);
+                        if (res.coverUrl) setLivePostCoverUrl(res.coverUrl);
+                      } else {
+                        setLiveVideoError(res.error || 'Upload failed. Try pasting a direct video URL.');
+                      }
+                    } catch (err) {
+                      setLiveVideoError(err instanceof Error ? err.message : 'Failed to upload video.');
+                    } finally {
+                      setLiveVideoUploading(false);
+                    }
+                  }}
+                />
+
+                {liveSourceType === 'video' && (
+                  <div className="space-y-2.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-white">Video to stream</span>
+                      <button
+                        type="button"
+                        disabled={liveVideoUploading}
+                        onClick={() => liveVideoFileInputRef.current?.click()}
+                        className="px-3 py-1.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-[11px] font-bold flex items-center gap-1.5"
+                      >
+                        {liveVideoUploading ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            Uploading...
+                          </>
+                        ) : (
+                          <>
+                            <Upload className="h-3.5 w-3.5" />
+                            Upload Video
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <Link2 className="h-3.5 w-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="url"
+                        value={livePostVideoUrl}
+                        onChange={(e) => {
+                          setLiveVideoError(null);
+                          setLivePostVideoUrl(e.target.value);
+                        }}
+                        placeholder="Or paste video URL (https://...)"
+                        className="w-full h-10 rounded-xl bg-zinc-950 border border-zinc-800 pl-9 pr-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                      />
+                    </div>
+                    {userVideos.filter((v) => v.isVideoFile).length > 0 && (
+                      <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                        {userVideos
+                          .filter((v) => v.isVideoFile)
+                          .slice(0, 8)
+                          .map((v) => {
+                            const selected = livePostVideoUrl === v.mediaUrl;
+                            return (
+                              <button
+                                key={v.id}
+                                type="button"
+                                onClick={() => {
+                                  setLiveVideoError(null);
+                                  setLivePostVideoUrl(v.mediaUrl);
+                                  setLivePostCoverUrl(v.coverUrl || '');
+                                  if (!liveTitle.trim() || liveTitle === 'Chilling in Kampala') {
+                                    setLiveTitle(v.title || v.caption || 'Live Video');
+                                  }
+                                }}
+                                className={`relative w-14 h-20 rounded-xl overflow-hidden shrink-0 border-2 ${
+                                  selected ? 'border-[#7C3AED]' : 'border-zinc-800'
+                                }`}
+                              >
+                                <video
+                                  src={v.mediaUrl}
+                                  poster={v.coverUrl}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="h-full w-full object-cover"
+                                />
+                                {selected && (
+                                  <span className="absolute top-1 right-1 h-4 w-4 rounded-full bg-[#7C3AED] text-white flex items-center justify-center">
+                                    <Check className="h-2.5 w-2.5" />
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    )}
+                    {liveVideoError && (
+                      <p className="text-[11px] font-semibold text-red-300">{liveVideoError}</p>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-medium text-zinc-400 mb-1.5">
@@ -1421,16 +1627,30 @@ export const CreateView: React.FC<CreateViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={() =>
+                  disabled={liveVideoUploading}
+                  onClick={() => {
+                    if (liveSourceType === 'video') {
+                      const trimmed = livePostVideoUrl.trim();
+                      if (!trimmed || !isValidRemoteVideoUrl(trimmed)) {
+                        setLiveVideoError('Upload a video, pick one of your videos, or paste a valid video URL.');
+                        return;
+                      }
+                    }
                     onStartLive(
                       liveTitle.trim() || `${currentUser.name} Live`,
-                      liveCategory
-                    )
-                  }
-                  className="w-full min-h-[50px] rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#8000FF]/35 transition-colors"
+                      liveCategory,
+                      liveSourceType === 'video'
+                        ? {
+                            videoUrl: livePostVideoUrl.trim(),
+                            coverImage: livePostCoverUrl.trim() || undefined,
+                          }
+                        : undefined
+                    );
+                  }}
+                  className="w-full min-h-[50px] rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#8000FF]/35 transition-colors"
                 >
                   <Radio className="h-4 w-4" />
-                  Go Live Now
+                  {liveSourceType === 'video' ? 'Post Video on Live' : 'Go Live Now'}
                 </button>
               </div>
             </div>

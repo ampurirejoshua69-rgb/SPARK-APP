@@ -5,8 +5,10 @@ import {
   Check,
   Download,
   EyeOff,
+  Film,
   Flag,
   Heart,
+  Link2,
   Loader2,
   MessageCircle,
   MoreVertical,
@@ -17,6 +19,8 @@ import {
   Rocket,
   Share2,
   ThumbsDown,
+  Upload,
+  Video,
   X,
   Send,
   Briefcase,
@@ -35,6 +39,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { CATEGORIES, LIVE_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
+import { isValidRemoteVideoUrl, saveVideoToSupabase } from '../lib/supabase';
 import { UserAvatar } from './UserAvatar';
 import { getCloudinary480pFallbackUrl, isImageMediaUrl } from '../lib/cloudinary';
 import { getCountryFlag } from '../lib/currency';
@@ -107,7 +112,11 @@ interface HomeFeedProps {
   onHireCreator: (creatorId: string) => void;
   onOpenProfile: (creatorId: string) => void;
   onJoinLive: (liveId: string) => void;
-  onStartLive?: (title: string, category: LiveCategory) => void;
+  onStartLive?: (
+    title: string,
+    category: LiveCategory,
+    options?: { videoUrl?: string; coverImage?: string }
+  ) => void;
   onOpenBoost: (videoId: string) => void;
   onOpenNotifications: () => void;
   onHashtagClick: (tag: string) => void;
@@ -214,6 +223,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const [showGoLiveModal, setShowGoLiveModal] = useState(false);
   const [goLiveTitle, setGoLiveTitle] = useState('');
   const [goLiveCategory, setGoLiveCategory] = useState<LiveCategory>('Chat');
+  const [goLiveSourceType, setGoLiveSourceType] = useState<'camera' | 'video'>('camera');
+  const [goLiveVideoUrl, setGoLiveVideoUrl] = useState('');
+  const [goLiveCoverUrl, setGoLiveCoverUrl] = useState('');
+  const [goLiveUploading, setGoLiveUploading] = useState(false);
+  const [goLiveError, setGoLiveError] = useState<string | null>(null);
+  const goLiveFileInputRef = useRef<HTMLInputElement | null>(null);
   const [outroVideoId] = useState<string | null>(null);
   const [topSearchQuery, setTopSearchQuery] = useState('');
   const [topSearchOpen, setTopSearchOpen] = useState(false);
@@ -1704,12 +1719,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   }
                 : undefined
             }
-            className={`pointer-events-auto rounded-2xl bg-zinc-950/92 backdrop-blur-md border shadow-2xl p-1.5 flex items-center gap-2.5 max-w-[248px] ${
+            className={`pointer-events-auto rounded-2xl bg-zinc-950/92 backdrop-blur-md border shadow-2xl p-1.5 flex items-center gap-2.5 ${
               backgroundUpload.status === 'error'
-                ? 'border-rose-500/60 cursor-pointer hover:bg-zinc-900 active:scale-[0.98]'
+                ? 'max-w-[310px] border-rose-500/60 cursor-pointer hover:bg-zinc-900 active:scale-[0.98]'
                 : backgroundUpload.status === 'complete'
-                ? 'border-emerald-500/60'
-                : 'border-white/15'
+                ? 'max-w-[248px] border-emerald-500/60'
+                : 'max-w-[248px] border-white/15'
             }`}
           >
             {/* Small Uploading Video Thumbnail + Circular Progress Ring */}
@@ -1793,7 +1808,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   {backgroundUpload.status === 'complete'
                     ? 'Upload complete'
                     : backgroundUpload.status === 'error'
-                    ? `${backgroundUpload.progress}% · Tap to Resume`
+                    ? `${backgroundUpload.progress}% · Upload failed`
                     : `Uploading... ${backgroundUpload.progress}%`}
                 </p>
 
@@ -1826,6 +1841,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   }}
                 />
               </div>
+
+              {backgroundUpload.status === 'error' && backgroundUpload.errorMessage && (
+                <p className="mt-1.5 text-[10px] leading-snug text-rose-200 break-words">
+                  {backgroundUpload.errorMessage}
+                </p>
+              )}
             </div>
           </div>
         </div>
@@ -1907,8 +1928,27 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                 {activeLiveStreams.map((stream) => {
-                  const creator = getUserById(stream.creatorId);
-                  if (!creator) return null;
+                  const creator = getUserById(stream.creatorId) || {
+                    id: stream.creatorId,
+                    name: stream.creatorName || 'SPARK Creator',
+                    handle: '@creator',
+                    phone: '',
+                    role: 'creator' as const,
+                    country: 'Uganda' as const,
+                    avatar: stream.creatorAvatar || stream.coverImage || '',
+                    bio: '',
+                    skills: [],
+                    rating: 0,
+                    reviewsCount: 0,
+                    followersCount: 0,
+                    followingIds: [],
+                    savedVideoIds: [],
+                    coins: 0,
+                    diamonds: stream.diamondsEarned || 0,
+                    totalGiftsReceived: stream.giftsCount || 0,
+                    online: true,
+                    lastSeen: 'Live now',
+                  };
                   const viewerLabel = `${stream.viewersCount.toLocaleString()} ${
                     stream.viewersCount === 1 ? 'viewer' : 'viewers'
                   }`;
@@ -1919,22 +1959,42 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       onClick={() => onJoinLive(stream.id)}
                       className="group relative aspect-[3/4] w-full rounded-3xl overflow-hidden bg-zinc-950 border border-zinc-800 hover:border-[#7C3AED] text-left transition-all"
                     >
-                      <img
-                        src={stream.coverImage}
-                        alt={stream.title}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        referrerPolicy="no-referrer"
-                      />
+                      {stream.videoUrl ? (
+                        <video
+                          src={stream.videoUrl}
+                          poster={stream.coverImage}
+                          muted
+                          autoPlay
+                          loop
+                          playsInline
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <img
+                          src={stream.coverImage}
+                          alt={stream.title}
+                          loading="lazy"
+                          decoding="async"
+                          className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          referrerPolicy="no-referrer"
+                        />
+                      )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/25 to-black/35" />
 
                       {/* Top LIVE Badge + Viewers Count */}
                       <div className="absolute top-3.5 left-3.5 right-3.5 flex items-center justify-between gap-2">
-                        <span className="px-2.5 py-1 rounded-md bg-red-600 text-white text-[11px] font-extrabold flex items-center gap-1.5">
-                          <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
-                          LIVE
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-2.5 py-1 rounded-md bg-red-600 text-white text-[11px] font-extrabold flex items-center gap-1.5">
+                            <span className="h-1.5 w-1.5 rounded-full bg-white animate-pulse" />
+                            LIVE
+                          </span>
+                          {stream.videoUrl && (
+                            <span className="px-2 py-1 rounded-md bg-black/70 backdrop-blur-sm text-[10px] font-bold text-[#C4B5FD] flex items-center gap-1">
+                              <Film className="h-3 w-3" />
+                              Video
+                            </span>
+                          )}
+                        </div>
                         <span className="px-2.5 py-1 rounded-md bg-black/70 backdrop-blur-sm text-xs font-semibold text-white tabular-nums">
                           {viewerLabel}
                         </span>
@@ -3022,10 +3082,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           </div>
         </div>
       )}
-      {/* Go Live Setup Modal */}
+      {/* Go Live Setup Modal (Camera OR Post a Video on Live) */}
       {showGoLiveModal && onStartLive && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
-          <div className="w-full max-w-md rounded-3xl bg-zinc-950 border border-zinc-800 p-5 space-y-5">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-3xl bg-zinc-950 border border-zinc-800 p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <div className="h-9 w-9 rounded-xl bg-red-600/20 border border-red-500/40 flex items-center justify-center">
@@ -3036,7 +3096,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     Go Live on SPARK
                   </h3>
                   <p className="text-[11px] text-zinc-400">
-                    Start streaming &amp; receive 50% of all Live Gifts
+                    Stream camera or post a video live to earn gifts &amp; comments
                   </p>
                 </div>
               </div>
@@ -3050,16 +3110,225 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
               </button>
             </div>
 
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-zinc-900 border border-zinc-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setGoLiveError(null);
+                  setGoLiveSourceType('camera');
+                }}
+                className={`min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                  goLiveSourceType === 'camera'
+                    ? 'bg-[#7C3AED] text-white'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                Camera Live
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGoLiveError(null);
+                  setGoLiveSourceType('video');
+                }}
+                className={`min-h-[40px] rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                  goLiveSourceType === 'video'
+                    ? 'bg-[#7C3AED] text-white'
+                    : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                <Video className="h-3.5 w-3.5" />
+                Post Video Live
+              </button>
+            </div>
+
+            <input
+              ref={goLiveFileInputRef}
+              type="file"
+              accept="video/*"
+              className="hidden"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                setGoLiveError(null);
+                setGoLiveUploading(true);
+                try {
+                  const vidId = `vid-live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                  const res = await saveVideoToSupabase(
+                    {
+                      id: vidId,
+                      creatorId: currentUser.id,
+                      title: goLiveTitle.trim() || file.name.replace(/\.[^.]+$/, '') || 'Live Video',
+                      caption: goLiveTitle.trim() || 'Live Video',
+                      hashtags: ['#spark', '#live'],
+                      category: 'Dance',
+                      mediaUrl: URL.createObjectURL(file),
+                      soundName: 'Original Sound',
+                      isVideoFile: true,
+                      likesCount: 0,
+                      likedByMe: false,
+                      sharesCount: 0,
+                      comments: [],
+                      createdAt: new Date().toISOString(),
+                    },
+                    file
+                  );
+                  if (res.savedRemote && res.videoUrl) {
+                    setGoLiveVideoUrl(res.videoUrl);
+                    if (res.coverUrl) setGoLiveCoverUrl(res.coverUrl);
+                  } else {
+                    setGoLiveError(res.error || 'Could not upload live video. Try pasting a video URL.');
+                  }
+                } catch (err) {
+                  setGoLiveError(err instanceof Error ? err.message : 'Failed to upload video.');
+                } finally {
+                  setGoLiveUploading(false);
+                }
+              }}
+            />
+
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                if (goLiveSourceType === 'video') {
+                  const trimmedUrl = goLiveVideoUrl.trim();
+                  if (!trimmedUrl || !isValidRemoteVideoUrl(trimmedUrl)) {
+                    setGoLiveError('Upload a video, pick one of your videos, or paste an http(s) video URL.');
+                    return;
+                  }
+                }
                 const finalTitle = goLiveTitle.trim() || 'Chilling in Kampala';
+                const chosenVideoUrl =
+                  goLiveSourceType === 'video' ? goLiveVideoUrl.trim() : undefined;
+                const chosenCover =
+                  goLiveSourceType === 'video' && goLiveCoverUrl.trim()
+                    ? goLiveCoverUrl.trim()
+                    : undefined;
                 setShowGoLiveModal(false);
                 setGoLiveTitle('');
-                onStartLive(finalTitle, goLiveCategory);
+                setGoLiveVideoUrl('');
+                setGoLiveCoverUrl('');
+                setGoLiveError(null);
+                onStartLive(finalTitle, goLiveCategory, {
+                  videoUrl: chosenVideoUrl,
+                  coverImage: chosenCover,
+                });
               }}
               className="space-y-4"
             >
+              {goLiveSourceType === 'video' && (
+                <div className="space-y-3 rounded-2xl bg-zinc-900/70 border border-zinc-800 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Film className="h-3.5 w-3.5 text-[#A78BFA]" />
+                      Choose Video for Live
+                    </span>
+                    <button
+                      type="button"
+                      disabled={goLiveUploading}
+                      onClick={() => goLiveFileInputRef.current?.click()}
+                      className="px-3 py-1.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-[11px] font-bold flex items-center gap-1.5"
+                    >
+                      {goLiveUploading ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Uploading...
+                        </>
+                      ) : (
+                        <>
+                          <Upload className="h-3.5 w-3.5" />
+                          Upload Video
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <Link2 className="h-3.5 w-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="url"
+                      value={goLiveVideoUrl}
+                      onChange={(e) => {
+                        setGoLiveError(null);
+                        setGoLiveVideoUrl(e.target.value);
+                      }}
+                      placeholder="Or paste video link (https://...)"
+                      className="w-full h-10 rounded-xl bg-zinc-950 border border-zinc-800 pl-9 pr-3 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                    />
+                  </div>
+
+                  {videos.filter((v) => v.creatorId === currentUser.id && v.isVideoFile).length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-semibold text-zinc-400">
+                        Or pick from your videos:
+                      </p>
+                      <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                        {videos
+                          .filter((v) => v.creatorId === currentUser.id && v.isVideoFile)
+                          .slice(0, 10)
+                          .map((v) => {
+                            const selected = goLiveVideoUrl === v.mediaUrl;
+                            return (
+                              <button
+                                key={v.id}
+                                type="button"
+                                onClick={() => {
+                                  setGoLiveError(null);
+                                  setGoLiveVideoUrl(v.mediaUrl);
+                                  setGoLiveCoverUrl(v.coverUrl || '');
+                                  if (!goLiveTitle.trim()) {
+                                    setGoLiveTitle(v.title || v.caption || 'Live Video');
+                                  }
+                                }}
+                                className={`relative w-16 h-24 rounded-xl overflow-hidden shrink-0 border-2 transition-all ${
+                                  selected
+                                    ? 'border-[#7C3AED] ring-2 ring-[#7C3AED]/40'
+                                    : 'border-zinc-800 hover:border-zinc-600'
+                                }`}
+                              >
+                                <video
+                                  src={v.mediaUrl}
+                                  poster={v.coverUrl}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="h-full w-full object-cover"
+                                />
+                                {selected && (
+                                  <span className="absolute top-1 right-1 h-4 w-4 rounded-full bg-[#7C3AED] text-white flex items-center justify-center">
+                                    <Check className="h-2.5 w-2.5" />
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
+                  {goLiveVideoUrl && isValidRemoteVideoUrl(goLiveVideoUrl.trim()) && (
+                    <div className="rounded-xl overflow-hidden bg-black border border-zinc-800 aspect-video">
+                      <video
+                        src={goLiveVideoUrl.trim()}
+                        autoPlay
+                        muted
+                        loop
+                        playsInline
+                        className="h-full w-full object-contain"
+                      />
+                    </div>
+                  )}
+
+                  {goLiveError && (
+                    <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-[11px] font-semibold text-red-200">
+                      {goLiveError}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-zinc-300 mb-1.5">
                   Live Title
@@ -3101,10 +3370,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
               <button
                 type="submit"
-                className="w-full min-h-[48px] rounded-xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition-colors"
+                disabled={goLiveUploading}
+                className="w-full min-h-[48px] rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-60 text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg shadow-red-600/30 transition-colors"
               >
                 <Radio className="h-4 w-4" />
-                Go Live Now
+                {goLiveSourceType === 'video' ? 'Post Video on Live' : 'Go Live Now'}
               </button>
             </form>
           </div>

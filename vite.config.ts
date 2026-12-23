@@ -26,7 +26,7 @@ export default defineConfig(({mode}) => {
       __SPARK_SUPABASE_KEY__: JSON.stringify(supabaseKey),
     },
     plugins: [
-      react(),
+      react({ refreshExclude: [/./] }),
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
