@@ -8,33 +8,26 @@ import {
   Check,
   CheckCheck,
   CheckCircle2,
-  Coins,
   FileText,
   Flag,
-  Gift,
-  Heart,
   Image as ImageIcon,
   ImagePlus,
   Lock,
   MapPin,
   MessageCircle,
-  MessageSquare,
   MoreVertical,
   Paperclip,
   Pencil,
   Play,
-  Radio,
   Search,
   Send,
   ShieldAlert,
   SlidersHorizontal,
   Smile,
   SmilePlus,
-  Sparkles,
   Trash2,
   User as UserIcon,
   UserCheck,
-  UserPlus,
   Video,
   X,
 } from 'lucide-react';
@@ -43,6 +36,7 @@ import { UserAvatar } from './UserAvatar';
 import { getCountryConfig, getCountryFlag, localAmountToUgx } from '../lib/currency';
 import { sparkRealtime } from '../lib/realtime';
 import {
+  formatRelativeNotificationTime,
   sendSupabaseTypingBroadcast,
   subscribeToThreadPresenceAndTyping,
 } from '../lib/supabase';
@@ -58,7 +52,12 @@ import {
   NotificationPreferences,
   User,
 } from '../types';
-import { isNotificationAllowedByPrefs } from './NotificationsModal';
+import {
+  formatNotificationActionText,
+  isNotificationAllowedByPrefs,
+  NotificationActorAvatar,
+  resolveNotificationActor,
+} from './NotificationsModal';
 import { VerifiedBadge } from './VerifiedBadge';
 
 const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '🙏', '👍'] as const;
@@ -73,6 +72,7 @@ const REPORT_REASONS = [
 ] as const;
 
 const DEFAULT_NOTIF_PREFS: Required<NotificationPreferences> = {
+  masterEnabled: true,
   likes: true,
   comments: true,
   followers: true,
@@ -122,7 +122,7 @@ interface ChatViewProps {
   ) => Promise<boolean> | boolean;
   onUpdateNotificationPrefs?: (
     prefs: NotificationPreferences
-  ) => Promise<boolean> | boolean | void;
+  ) => Promise<boolean | { ok: boolean; error?: string; warning?: string }> | boolean | void;
   onSendBookingQuote?: (
     threadId: string,
     bookingQuote: Omit<BookingQuote, 'id' | 'status'>
@@ -138,6 +138,9 @@ interface ChatViewProps {
     status: 'pending' | 'replied' | 'completed'
   ) => Promise<boolean>;
   onMarkAllNotificationsRead?: () => void;
+  pushPermission?: NotificationPermission | 'unsupported';
+  pushEnabling?: boolean;
+  onEnablePush?: () => void;
   onClickNotification?: (item: NotificationItem) => void;
   onOpenProfile: (userId: string) => void;
 }
@@ -225,6 +228,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onReplyEnquiry,
   onUpdateEnquiryStatus,
   onMarkAllNotificationsRead,
+  pushPermission,
+  pushEnabling = false,
+  onEnablePush,
   onClickNotification,
   onOpenProfile,
 }) => {
@@ -258,6 +264,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showBlockedList, setShowBlockedList] = useState(false);
   const [showNotifPrefsModal, setShowNotifPrefsModal] = useState(false);
   const [notifPrefsSaving, setNotifPrefsSaving] = useState(false);
+  const [notifPrefsError, setNotifPrefsError] = useState<string | null>(null);
   const [chatNotice, setChatNotice] = useState<string | null>(null);
   const [threadOnlineUserIds, setThreadOnlineUserIds] = useState<string[]>([]);
   const [threadPeerTyping, setThreadPeerTyping] = useState(false);
@@ -271,9 +278,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const myEnquiries = enquiries.filter(
     (e) => e.creatorId === currentUser.id || e.senderId === currentUser.id
   );
-  const visibleNotifications = notifications.filter((n) =>
-    isNotificationAllowedByPrefs(n, currentUser.notificationPrefs)
-  );
+  const notifEntries =
+    currentUser.notificationPrefs?.masterEnabled === false
+      ? []
+      : notifications
+          .filter((n) => isNotificationAllowedByPrefs(n, currentUser.notificationPrefs))
+          .map((item) => ({
+            item,
+            actor: resolveNotificationActor(item, allUsers || users),
+          }))
+          .filter((entry) => Boolean(entry.actor.name));
+  const visibleNotifications = notifEntries.map((e) => e.item);
   const unreadNotifCount = visibleNotifications.filter((n) => !n.read).length;
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -647,6 +662,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onClick={() => {
                 setInboxSection('notifications');
                 onSelectThread(null);
+                if (unreadNotifCount > 0 && onMarkAllNotificationsRead) {
+                  onMarkAllNotificationsRead();
+                }
               }}
               className={`min-h-[36px] rounded-lg text-[11px] font-bold transition-colors ${
                 inboxSection === 'notifications'
@@ -934,70 +952,94 @@ export const ChatView: React.FC<ChatViewProps> = ({
             )
           ) : (
             <div className="divide-y divide-zinc-900/80">
-              {visibleNotifications.length > 0 && onMarkAllNotificationsRead && (
-                <div className="px-4 py-2 flex items-center justify-between bg-zinc-950">
-                  <span className="text-[11px] text-zinc-400">
-                    Real DB notifications ({visibleNotifications.length})
+              {pushPermission === 'default' && onEnablePush && (
+                <div className="px-4 py-3 bg-[#7C3AED]/12 flex items-center justify-between gap-3">
+                  <span className="text-xs text-zinc-200">
+                    Turn on browser push alerts
                   </span>
                   <button
                     type="button"
-                    onClick={onMarkAllNotificationsRead}
-                    className="text-[11px] font-bold text-[#A78BFA] hover:text-white"
+                    disabled={pushEnabling}
+                    onClick={onEnablePush}
+                    className="min-h-[34px] px-3 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition-colors"
                   >
-                    Mark all read
+                    <Bell className="h-3.5 w-3.5 shrink-0" />
+                    {pushEnabling ? 'Enabling...' : 'Enable notifications'}
                   </button>
                 </div>
               )}
-              {visibleNotifications.length === 0 ? (
+              {pushPermission === 'denied' && (
+                <div className="px-4 py-2 bg-zinc-950">
+                  <p className="text-[11px] text-zinc-400">
+                    Notifications blocked in browser settings
+                  </p>
+                </div>
+              )}
+              {currentUser.notificationPrefs?.masterEnabled === false ? (
+                <div className="p-8 text-center space-y-2">
+                  <Bell className="h-8 w-8 text-zinc-500 mx-auto" />
+                  <p className="text-xs font-semibold text-white">Notifications are turned off</p>
+                  <p className="text-[11px] text-zinc-500">
+                    Enable &ldquo;Allow Spark to send you notifications&rdquo; in Settings to view in-app alerts.
+                  </p>
+                </div>
+              ) : notifEntries.length === 0 ? (
                 <div className="p-8 text-center space-y-2">
                   <Bell className="h-8 w-8 text-[#A78BFA] mx-auto" />
                   <p className="text-xs font-semibold text-white">No notifications yet</p>
                   <p className="text-[11px] text-zinc-500">
-                    Real likes, comments, enquiries, milestones, and payments appear here.
+                    Likes, comments, follows, messages, live &amp; gifts appear here.
                   </p>
                 </div>
               ) : (
-                visibleNotifications.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => onClickNotification?.(item)}
-                    className={`w-full px-4 py-3.5 flex items-start gap-3 text-left hover:bg-zinc-900/70 transition-colors ${
-                      !item.read ? 'bg-[#8000FF]/10' : ''
-                    }`}
-                  >
-                    <div className="h-8 w-8 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0 mt-0.5">
-                      {item.type === 'like' ? (
-                        <Heart className="h-4 w-4 text-rose-400" />
-                      ) : item.type === 'comment' ? (
-                        <MessageSquare className="h-4 w-4 text-emerald-400" />
-                      ) : item.type === 'follower' ? (
-                        <UserPlus className="h-4 w-4 text-sky-400" />
-                      ) : item.type === 'enquiry' ? (
-                        <Briefcase className="h-4 w-4 text-[#FF8A00]" />
-                      ) : item.type === 'gift' ? (
-                        <Gift className="h-4 w-4 text-amber-400" />
-                      ) : item.type === 'live' ? (
-                        <Radio className="h-4 w-4 text-red-500" />
-                      ) : item.type === 'payment' ? (
-                        <Coins className="h-4 w-4 text-emerald-400" />
-                      ) : item.type === 'milestone' ? (
-                        <Sparkles className="h-4 w-4 text-[#C4B5FD]" />
-                      ) : (
-                        <MessageCircle className="h-4 w-4 text-[#A78BFA]" />
-                      )}
+                <>
+                  {onMarkAllNotificationsRead && (
+                    <div className="px-4 py-2 flex items-center justify-between bg-zinc-950">
+                      <span className="text-[11px] text-zinc-400">
+                        Notifications ({notifEntries.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onMarkAllNotificationsRead}
+                        className="text-[11px] font-bold text-[#A78BFA] hover:text-white"
+                      >
+                        Mark all as read
+                      </button>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-bold text-white truncate">{item.title}</p>
-                        <span className="text-[10px] text-zinc-500 shrink-0">{item.time}</span>
-                      </div>
-                      <p className="text-[11px] text-zinc-300 mt-0.5 leading-relaxed">
-                        {item.body}
-                      </p>
-                    </div>
-                  </button>
-                ))
+                  )}
+                  {notifEntries.map(({ item, actor }) => {
+                    const actionText = formatNotificationActionText(item, actor.name);
+                    const timeLabel = item.createdAt
+                      ? formatRelativeNotificationTime(item.createdAt)
+                      : item.time;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onClickNotification?.(item)}
+                        className={`w-full px-4 py-3.5 flex items-center gap-3 text-left hover:bg-zinc-900/70 transition-colors ${
+                          !item.read ? 'bg-[#7C3AED]/15 border-l-2 border-[#7C3AED]' : ''
+                        }`}
+                      >
+                        <NotificationActorAvatar
+                          name={actor.name}
+                          avatar={actor.avatar}
+                          type={item.type}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs leading-snug text-zinc-200 break-words">
+                            <span className="font-bold text-white">{actor.name}</span>{' '}
+                            <span>{actionText}</span>
+                          </p>
+                          <p className="text-[10px] text-zinc-500 mt-1">{timeLabel}</p>
+                        </div>
+                        {!item.read && (
+                          <span className="h-2 w-2 rounded-full bg-red-500 shrink-0" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </>
               )}
             </div>
           )}
@@ -1047,7 +1089,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <p className="font-display font-bold text-sm text-white truncate">
                         {activeParticipant.name}
                       </p>
-                      <VerifiedBadge followersCount={activeParticipant.followersCount} size="sm" />
+                      <VerifiedBadge
+                        followersCount={activeParticipant.followersCount}
+                        isVerified={activeParticipant.isVerified}
+                        size="sm"
+                      />
                     </div>
                     <p
                       className={`text-[11px] truncate ${
@@ -2156,25 +2202,82 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2">
+              <button
+                type="button"
+                disabled={notifPrefsSaving}
+                onClick={async () => {
+                  const nextPrefs: NotificationPreferences = {
+                    ...myNotifPrefs,
+                    masterEnabled: myNotifPrefs.masterEnabled === false,
+                  };
+                  setNotifPrefsSaving(true);
+                  setNotifPrefsError(null);
+                  try {
+                    const res = await onUpdateNotificationPrefs?.(nextPrefs);
+                    if (res && typeof res === 'object') {
+                      if (!res.ok) {
+                        setNotifPrefsError(
+                          res.error || 'Could not update push notifications.'
+                        );
+                      } else if (res.warning) {
+                        setNotifPrefsError(res.warning);
+                      }
+                    }
+                  } finally {
+                    setNotifPrefsSaving(false);
+                  }
+                }}
+                className="w-full min-h-[54px] px-3.5 py-2.5 rounded-xl bg-zinc-900/90 border border-zinc-700 flex items-center justify-between text-left"
+              >
+                <div>
+                  <span className="text-xs font-bold text-white block">
+                    Allow Spark to send you notifications
+                  </span>
+                  <span className="text-[10px] text-zinc-400">
+                    Controls in-app and Web Push notifications
+                  </span>
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+                    myNotifPrefs.masterEnabled !== false
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {notifPrefsSaving
+                    ? '...'
+                    : myNotifPrefs.masterEnabled !== false
+                      ? 'ON'
+                      : 'OFF'}
+                </span>
+              </button>
+
+              {notifPrefsError && (
+                <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30">
+                  <p className="text-[11px] text-rose-200 leading-relaxed">
+                    {notifPrefsError}
+                  </p>
+                </div>
+              )}
+
               {(
                 [
                   { key: 'messages', label: 'Direct & Business Chat Messages' },
                   { key: 'enquiries', label: 'BUSINESS Enquiries & Replies' },
                   { key: 'likes', label: 'Video Likes' },
-                  { key: 'comments', label: 'Video Comments' },
-                  { key: 'followers', label: 'New Followers' },
-                  { key: 'gifts', label: 'Live Gifts & Real Money' },
-                  { key: 'live', label: 'Creators Going Live' },
-                  { key: 'payments', label: 'Payments & Boost Receipts' },
-                  { key: 'milestones', label: 'View Milestones' },
+                  { key: 'comments', label: 'Video Comments & Replies' },
+                  { key: 'followers', label: 'New Followers & New Posts' },
+                  { key: 'gifts', label: 'Live Gifts' },
+                  { key: 'live', label: 'Accounts Going Live' },
                 ] as const
               ).map((item) => {
+                const allowAll = myNotifPrefs.masterEnabled !== false;
                 const enabled = myNotifPrefs[item.key] !== false;
                 return (
                   <button
                     key={item.key}
                     type="button"
-                    disabled={notifPrefsSaving}
+                    disabled={notifPrefsSaving || !allowAll}
                     onClick={async () => {
                       const nextPrefs: NotificationPreferences = {
                         ...myNotifPrefs,
@@ -2187,17 +2290,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         setNotifPrefsSaving(false);
                       }
                     }}
-                    className="w-full min-h-[48px] px-3.5 py-2.5 rounded-xl bg-zinc-900/70 border border-zinc-800 flex items-center justify-between text-left hover:border-zinc-700"
+                    className={`w-full min-h-[48px] px-3.5 py-2.5 rounded-xl bg-zinc-900/70 border border-zinc-800 flex items-center justify-between text-left hover:border-zinc-700 ${
+                      !allowAll ? 'opacity-45 cursor-not-allowed' : ''
+                    }`}
                   >
                     <span className="text-xs font-semibold text-white">{item.label}</span>
                     <span
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-                        enabled
+                        enabled && allowAll
                           ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                           : 'bg-zinc-800 text-zinc-400'
                       }`}
                     >
-                      {enabled ? 'ON' : 'OFF'}
+                      {enabled && allowAll ? 'ON' : 'OFF'}
                     </span>
                   </button>
                 );

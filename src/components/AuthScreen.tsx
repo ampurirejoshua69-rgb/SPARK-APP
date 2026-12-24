@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ImagePlus,
+  Loader2,
   Mail,
   Phone,
   RefreshCw,
@@ -29,6 +30,7 @@ import {
   sendSupabaseEmailOtp,
   signInWithSupabaseGoogle,
 } from '../lib/supabase';
+import { markPendingSignupPushPrompt } from '../lib/pushNotifications';
 import { CountryCode, UserRole } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -204,8 +206,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     setError(null);
     setInfoMessage(null);
 
-    if (name.trim().length < 2) {
-      setError('Please enter your name (at least 2 characters).');
+    const cleanName = name.trim();
+    if (cleanName.length < 2) {
+      setError(role === 'hirer' ? 'Enter your brand name' : 'Enter your name');
       return;
     }
     if (country.trim().length < 2) {
@@ -283,6 +286,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
   const persistSignupDraftIfPresent = () => {
     if (mode !== 'signup') return;
+    markPendingSignupPushPrompt();
     savePendingGoogleSignupDraft({
       name: name.trim(),
       country: country.trim() || 'Uganda',
@@ -488,19 +492,33 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
               <div>
                 <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-                  Name
+                  {role === 'hirer' ? 'Brand Name' : 'Name'}
                 </label>
                 <div className="relative">
-                  <UserIcon className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  {role === 'hirer' ? (
+                    <Briefcase className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  ) : (
+                    <UserIcon className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  )}
                   <input
                     type="text"
                     value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Your full name"
-                    autoComplete="name"
+                    onChange={(e) => {
+                      setName(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder={
+                      role === 'hirer' ? 'e.g. Kampala Styles' : 'e.g. Your full name'
+                    }
+                    autoComplete={role === 'hirer' ? 'organization' : 'name'}
                     className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
                   />
                 </div>
+                {role === 'hirer' && (
+                  <p className="text-[11px] text-zinc-400 mt-1.5">
+                    This is your account name on Spark. Customers will see this name.
+                  </p>
+                )}
               </div>
 
               <div ref={countryBoxRef} className="relative">
@@ -809,8 +827,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
               <button
                 type="submit"
                 disabled={sendingLink || !isSupabaseConfigured}
-                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-sm transition-all"
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
               >
+                {sendingLink && <Loader2 className="h-4 w-4 animate-spin" />}
                 {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}
               </button>
 
@@ -898,8 +917,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
               <button
                 type="submit"
                 disabled={sendingLink || !isSupabaseConfigured}
-                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-sm transition-all"
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
               >
+                {sendingLink && <Loader2 className="h-4 w-4 animate-spin" />}
                 {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}
               </button>
 

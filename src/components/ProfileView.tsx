@@ -57,7 +57,7 @@ import {
   getCountryFlag,
   localAmountToUgx,
 } from '../lib/currency';
-import { api, requestBrowserNotifications } from '../lib/realtime';
+import { api } from '../lib/realtime';
 import {
   getBlockedAndHiddenIds,
   loadRecommendationPreferences,
@@ -65,6 +65,7 @@ import {
   saveRecommendationPreferences,
   setPreferredCategories,
 } from '../lib/recommendationAlgorithm';
+import { getPushEnvironmentStatus } from '../lib/pushNotifications';
 import { getFilterClassName } from '../lib/soundPlayer';
 import {
   BusinessEnquiry,
@@ -75,12 +76,34 @@ import {
   PaymentReceipt,
   PrivacySetting,
   PrivacySettings,
+  StatusVideoItem,
   User,
   VideoCategory,
   VideoPost,
 } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VerifiedBadge } from './VerifiedBadge';
+
+const readStatusVideoDurationSec = (file: File): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const probe = document.createElement('video');
+    probe.preload = 'metadata';
+    probe.onloadedmetadata = () => {
+      const dur = probe.duration;
+      URL.revokeObjectURL(objectUrl);
+      if (!Number.isFinite(dur) || dur <= 0) {
+        reject(new Error('Could not read video duration. Please pick a valid video file.'));
+        return;
+      }
+      resolve(dur);
+    };
+    probe.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Could not load video metadata. Please choose an MP4 or WebM video under 1 minute.'));
+    };
+    probe.src = objectUrl;
+  });
 
 const MIN_CASHOUT_UGX = 5000;
 const MAX_BUSINESS_PHOTOS = 10;
@@ -174,6 +197,9 @@ interface ProfileViewProps {
     preferredInterests?: string[];
     appearanceTheme?: 'dark' | 'amoled' | 'purple';
   }) => void;
+  onToggleMasterNotifications?: (
+    enabled: boolean
+  ) => Promise<{ ok: boolean; error?: string; warning?: string }>;
   onChangePassword?: (oldPassword: string, newPassword: string) => Promise<string | null>;
   onDeleteAccount?: () => Promise<string | null>;
   onCashOut: (payload: {
@@ -187,15 +213,27 @@ interface ProfileViewProps {
   onWatchVideos: (videoId?: string) => void;
   videosLoading?: boolean;
   videosError?: string | null;
+  walletLoading?: boolean;
+  walletError?: string | null;
+  onRefreshWallet?: () => void;
   onRetryLoadVideos?: () => void;
   onOpenAddVideoUrl?: () => void;
   dataSaver?: boolean;
   tapToPlayVideos?: boolean;
   onToggleDataSaver?: () => void;
   onToggleTapToPlay?: () => void;
+  activeStatuses?: StatusVideoItem[];
+  activeStatusUserIds?: Set<string>;
+  onOpenStatus?: (userId: string) => void;
+  onUploadStatusVideo?: (
+    file: File,
+    durationSec: number,
+    caption: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const DEFAULT_NOTIF_PREFS: NotificationPreferences = {
+  masterEnabled: true,
   likes: true,
   comments: true,
   followers: true,
@@ -237,6 +275,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onToggleFollow,
   onOpenCreatorProfile,
   onUpdateProfile,
+  onToggleMasterNotifications,
   onChangePassword,
   onDeleteAccount,
   onCashOut,
@@ -244,12 +283,19 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onWatchVideos,
   videosLoading = false,
   videosError = null,
+  walletLoading = false,
+  walletError = null,
+  onRefreshWallet,
   onRetryLoadVideos,
   onOpenAddVideoUrl,
   dataSaver = true,
   tapToPlayVideos = false,
   onToggleDataSaver,
   onToggleTapToPlay,
+  activeStatuses = [],
+  activeStatusUserIds,
+  onOpenStatus,
+  onUploadStatusVideo,
 }) => {
   const [localTab, setLocalTab] = useState<ProfileSubTab>(activeSubTab || 'videos');
   const activeTab = activeSubTab ?? localTab;
@@ -257,6 +303,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setLocalTab(tab);
     onChangeSubTab?.(tab);
   };
+
+  useEffect(() => {
+    onRefreshWallet?.();
+  }, [currentUser.id, activeTab, onRefreshWallet]);
 
   // Business Editor State
   const [bizDescription, setBizDescription] = useState(
@@ -277,6 +327,51 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [bizNotice, setBizNotice] = useState<string | null>(null);
   const [bizError, setBizError] = useState<string | null>(null);
   const [previewBizPhoto, setPreviewBizPhoto] = useState<string | null>(null);
+  const [statusCaption, setStatusCaption] = useState('');
+  const [statusUploading, setStatusUploading] = useState(false);
+  const [statusUploadError, setStatusUploadError] = useState<string | null>(null);
+  const [statusUploadNotice, setStatusUploadNotice] = useState<string | null>(null);
+  const statusInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const handleStatusFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onUploadStatusVideo) return;
+    setStatusUploadError(null);
+    setStatusUploadNotice(null);
+
+    if (!file.type.startsWith('video/')) {
+      setStatusUploadError('Please select a video file (1 minute or below) for your status.');
+      return;
+    }
+
+    setStatusUploading(true);
+    try {
+      const durationSec = await readStatusVideoDurationSec(file);
+      if (durationSec > 60) {
+        setStatusUploadError(
+          `Status videos must be 1 minute (60 seconds) or below. This video is ${Math.ceil(durationSec)} seconds.`
+        );
+        return;
+      }
+      const res = await onUploadStatusVideo(file, durationSec, statusCaption.trim());
+      if (!res.ok) {
+        setStatusUploadError(res.error || 'Failed to upload status video to Supabase.');
+        return;
+      }
+      setStatusCaption('');
+      setStatusUploadNotice('Status video posted! Visible for 24 hours.');
+      setTimeout(() => setStatusUploadNotice(null), 3500);
+    } catch (err) {
+      setStatusUploadError(
+        err instanceof Error ? err.message : 'Unable to process status video.'
+      );
+    } finally {
+      setStatusUploading(false);
+    }
+  };
 
   useEffect(() => {
     setBizDescription(currentUser.businessDescription || '');
@@ -333,10 +428,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [showAdminPassword, setShowAdminPassword] = useState(false);
   const [adminLoginError, setAdminLoginError] = useState<string | null>(null);
   const [adminSubmitting, setAdminSubmitting] = useState(false);
-  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
-    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
-  );
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+  const [pushToggleBusy, setPushToggleBusy] = useState(false);
+  const [pushStatusError, setPushStatusError] = useState<string | null>(null);
   const [oldPasswordInput, setOldPasswordInput] = useState('');
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [passwordStatus, setPasswordStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -431,7 +525,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       })
     : followedUsersList;
   const savedVideos = uniqueProfileVideos.filter((v) => currentUser.savedVideoIds.includes(v.id));
-  const earningsUgx = currentUser.diamonds * UGX_PER_COIN;
+  const earnedCoins = currentUser.earnedCoins ?? 0;
+  const earningsUgx = earnedCoins * UGX_PER_COIN;
   const realEarningsUgx = currentUser.realEarningsUgx || 0;
   const totalCashedOutUgx = cashOuts
     .filter((item) => item.status !== 'Rejected')
@@ -716,6 +811,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             src={currentUser.avatar}
             name={currentUser.name}
             email={currentUser.email}
+            hasActiveStatus={activeStatuses.length > 0}
+            onStatusClick={
+              activeStatuses.length > 0 && onOpenStatus
+                ? () => onOpenStatus(currentUser.id)
+                : undefined
+            }
             className="h-24 w-24 rounded-full object-cover border-2 border-[#7C3AED] shrink-0"
           />
           <div className="flex-1 text-center sm:text-left space-y-2.5">
@@ -786,30 +887,149 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
 
-        {/* Install SPARK PWA Button */}
-        <PWAInstallButton />
-
-        {/* Coin Wallet Bar */}
-        <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="h-11 w-11 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
-              <Coins className="h-5 w-5 text-amber-400" />
-            </div>
-            <div>
-              <p className="text-xs text-zinc-400">My Coin Balance (Live Gifts Only)</p>
-              <p className="font-mono text-lg font-extrabold text-white tabular-nums">
-                {currentUser.coins.toLocaleString()} Coins
+        {/* 24-Hour Status Video Bar (Max 1 Minute) */}
+        <div className="rounded-2xl bg-zinc-950 border border-zinc-800/90 p-4 space-y-3">
+          <input
+            ref={statusInputRef}
+            type="file"
+            accept="video/*"
+            onChange={handleStatusFileSelected}
+            className="hidden"
+          />
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-white flex items-center gap-2">
+                <span className="h-2.5 w-2.5 rounded-full bg-[#8000FF]" />
+                Status Videos (24h · Max 1 min)
+              </p>
+              <p className="text-xs text-zinc-400">
+                {activeStatuses.length > 0
+                  ? `${activeStatuses.length} active status ${activeStatuses.length === 1 ? 'video' : 'videos'} · Tap your profile photo to watch`
+                  : 'Post a short status video (60s max). Disappears after 24 hours.'}
               </p>
             </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {activeStatuses.length > 0 && onOpenStatus && (
+                <button
+                  type="button"
+                  onClick={() => onOpenStatus(currentUser.id)}
+                  className="min-h-[38px] px-3 rounded-xl bg-zinc-900 border border-[#8000FF]/60 hover:bg-[#8000FF]/15 text-xs font-bold text-[#E9D5FF] flex items-center gap-1.5"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  View ({activeStatuses.length})
+                </button>
+              )}
+              {onUploadStatusVideo && (
+                <button
+                  type="button"
+                  disabled={statusUploading}
+                  onClick={() => statusInputRef.current?.click()}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5"
+                >
+                  {statusUploading ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Posting...
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="h-3.5 w-3.5" />
+                      Post Status Video
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={onOpenWallet}
-            className="min-h-[44px] px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
-          >
-            <Wallet className="h-4 w-4" />
-            Buy Coins
-          </button>
+
+          {onUploadStatusVideo && (
+            <input
+              type="text"
+              value={statusCaption}
+              onChange={(e) => setStatusCaption(e.target.value)}
+              disabled={statusUploading}
+              placeholder="Optional status caption before choosing a video (<= 60s)..."
+              className="w-full h-9 px-3 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+            />
+          )}
+
+          {statusUploadError && (
+            <div className="rounded-xl bg-red-950/80 border border-red-500/50 px-3 py-2 text-xs font-semibold text-red-200">
+              {statusUploadError}
+            </div>
+          )}
+          {statusUploadNotice && (
+            <div className="rounded-xl bg-emerald-950/80 border border-emerald-500/40 px-3 py-2 text-xs font-semibold text-emerald-300">
+              {statusUploadNotice}
+            </div>
+          )}
+        </div>
+
+        {/* Install Spark PWA Button */}
+        <PWAInstallButton showIosHint />
+
+        {/* Coin Wallet & Earnings Bar */}
+        <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="rounded-xl bg-zinc-900/70 border border-zinc-800 p-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-10 w-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center shrink-0">
+                  <Coins className="h-5 w-5 text-amber-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] text-zinc-400 truncate">My Coin Balance (Spendable)</p>
+                  <p className="font-mono text-base font-extrabold text-white tabular-nums">
+                    {walletLoading ? '...' : `${currentUser.coins.toLocaleString()} Coins`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenWallet}
+                className="min-h-[38px] px-3 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center gap-1.5 shrink-0"
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                Wallet
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('earnings')}
+              className="rounded-xl bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-500/30 p-3 flex items-center justify-between gap-3 text-left transition-colors"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="h-10 w-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                  <Gem className="h-5 w-5 text-emerald-400" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] text-emerald-300 font-semibold truncate">
+                    Earnings
+                  </p>
+                  <p className="font-mono text-base font-extrabold text-white tabular-nums">
+                    {walletLoading ? '...' : `${earnedCoins.toLocaleString()} Coins`}
+                  </p>
+                </div>
+              </div>
+              <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums shrink-0">
+                {formatMoneyFromUgx(earningsUgx, currentUser.country)}
+              </span>
+            </button>
+          </div>
+          {walletError && (
+            <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-xs font-semibold text-red-200 flex items-center justify-between gap-2 break-words">
+              <span className="min-w-0 flex-1">{walletError}</span>
+              {onRefreshWallet && (
+                <button
+                  type="button"
+                  onClick={onRefreshWallet}
+                  className="px-2.5 py-1 rounded-lg bg-red-500/25 hover:bg-red-500/35 text-white text-[11px] font-bold shrink-0"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Sub-Tabs: Videos vs Saved vs BUSINESS vs Earnings */}
@@ -1427,27 +1647,29 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <Receipt className="h-7 w-7 text-[#FF8A00] shrink-0" />
             </div>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4">
-                <div className="flex items-center justify-between text-xs text-zinc-400">
-                  <span>Total Diamonds</span>
-                  <Gem className="h-4 w-4 text-sky-400" />
+              <div className="rounded-2xl bg-zinc-950 border border-emerald-500/40 p-4">
+                <div className="flex items-center justify-between text-xs text-emerald-300 font-semibold">
+                  <span>Earnings</span>
+                  <Gem className="h-4 w-4 text-emerald-400" />
                 </div>
                 <p className="font-mono text-2xl font-extrabold text-white mt-1.5 tabular-nums">
-                  {currentUser.diamonds.toLocaleString()}
+                  {walletLoading ? '...' : `${earnedCoins.toLocaleString()} Coins`}
                 </p>
-                <p className="text-[11px] text-zinc-500 mt-0.5">From Live Gifts</p>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  From gifts received (separate from spendable coins)
+                </p>
               </div>
 
               <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4">
                 <div className="flex items-center justify-between text-xs text-zinc-400">
-                  <span>Total Earned</span>
+                  <span>Earnings Value</span>
                   <Wallet className="h-4 w-4 text-emerald-400" />
                 </div>
                 <p className="font-mono text-xl sm:text-2xl font-extrabold text-emerald-400 mt-1.5 tabular-nums">
                   {formatMoneyFromUgx(earningsUgx, currentUser.country)}
                 </p>
                 <p className="text-[11px] text-zinc-500 mt-0.5">
-                  1 Diamond = {formatMoneyFromUgx(UGX_PER_COIN, currentUser.country)}
+                  1 Coin = {formatMoneyFromUgx(UGX_PER_COIN, currentUser.country)}
                 </p>
               </div>
 
@@ -1466,14 +1688,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
               <div className="rounded-2xl bg-zinc-950 border border-zinc-800 p-4">
                 <div className="flex items-center justify-between text-xs text-zinc-400">
-                  <span>Gift Split</span>
-                  <Gift className="h-4 w-4 text-[#A78BFA]" />
+                  <span>Spendable Coins</span>
+                  <Gift className="h-4 w-4 text-amber-400" />
                 </div>
-                <p className="font-mono text-xl sm:text-2xl font-extrabold text-white mt-1.5 tabular-nums">
-                  50% / 50%
+                <p className="font-mono text-xl sm:text-2xl font-extrabold text-amber-300 mt-1.5 tabular-nums">
+                  {walletLoading ? '...' : currentUser.coins.toLocaleString()}
                 </p>
                 <p className="text-[11px] text-zinc-500 mt-0.5">
-                  Creator 50% · SPARK 50% ({currentUser.totalGiftsReceived} gifts)
+                  For sending live gifts ({currentUser.totalGiftsReceived} received)
                 </p>
               </div>
             </div>
@@ -2437,70 +2659,158 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </form>
             ) : settingsView === 'notifications' ? (
               <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const perm = await requestBrowserNotifications();
-                    setNotifPermission(perm);
-                  }}
-                  className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 flex items-center justify-between gap-3 text-left"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-white">Browser Push Alerts</p>
-                    <p className="text-xs text-zinc-400">Show alerts even when switching tabs</p>
-                  </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
-                      notifPermission === 'granted'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-[#7C3AED]/20 text-[#C4B5FD]'
-                    }`}
-                  >
-                    {notifPermission === 'granted' ? 'Enabled' : 'Enable'}
-                  </span>
-                </button>
-
-                {(
-                  [
-                    { key: 'messages', label: 'Direct & Business Chat Messages' },
-                    { key: 'likes', label: 'Video Likes' },
-                    { key: 'comments', label: 'Video Comments' },
-                    { key: 'followers', label: 'New Followers' },
-                    { key: 'enquiries', label: 'BUSINESS Enquiries & Replies' },
-                    { key: 'gifts', label: 'Live Gifts & Real Money' },
-                    { key: 'live', label: 'Creators Going Live' },
-                    { key: 'payments', label: 'Payments & Boost Receipts' },
-                    { key: 'milestones', label: 'View Milestones (e.g. 10, 50 views)' },
-                  ] as const
-                ).map((item) => {
-                  const enabled = notifPrefs[item.key] !== false;
+                {(() => {
+                  const allowNotifications = notifPrefs.masterEnabled !== false;
+                  const pushEnv = getPushEnvironmentStatus();
                   return (
-                    <button
-                      key={item.key}
-                      type="button"
-                      onClick={() =>
-                        onUpdateProfile({
-                          notificationPrefs: {
-                            ...notifPrefs,
-                            [item.key]: !enabled,
-                          },
-                        })
-                      }
-                      className="w-full p-3 rounded-xl bg-zinc-900/60 border border-zinc-800 flex items-center justify-between text-left"
-                    >
-                      <span className="text-xs font-semibold text-white">{item.label}</span>
-                      <span
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
-                          enabled
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                            : 'bg-zinc-800 text-zinc-400'
-                        }`}
+                    <>
+                      <button
+                        type="button"
+                        disabled={pushToggleBusy}
+                        onClick={async () => {
+                          const nextVal = !allowNotifications;
+                          setPushStatusError(null);
+                          setSettingsNotice(null);
+                          if (onToggleMasterNotifications) {
+                            setPushToggleBusy(true);
+                            try {
+                              const res = await onToggleMasterNotifications(nextVal);
+                              if (!res.ok) {
+                                setPushStatusError(
+                                  res.error || 'Could not update notification settings.'
+                                );
+                              } else if (res.warning) {
+                                setPushStatusError(res.warning);
+                                setSettingsNotice(
+                                  nextVal
+                                    ? 'In-app notifications saved ON.'
+                                    : 'Notifications turned OFF.'
+                                );
+                              } else {
+                                setSettingsNotice(
+                                  nextVal
+                                    ? 'Notifications and device push alerts enabled.'
+                                    : 'Notifications turned off and this device was unsubscribed.'
+                                );
+                              }
+                            } finally {
+                              setPushToggleBusy(false);
+                            }
+                          } else {
+                            onUpdateProfile({
+                              notificationPrefs: {
+                                ...notifPrefs,
+                                masterEnabled: nextVal,
+                              },
+                            });
+                          }
+                        }}
+                        className="w-full p-3.5 rounded-2xl bg-zinc-900/80 border border-zinc-700 disabled:opacity-60 flex items-center justify-between gap-3 text-left"
                       >
-                        {enabled ? 'ON' : 'OFF'}
-                      </span>
-                    </button>
+                        <div>
+                          <p className="text-sm font-bold text-white">
+                            Allow Spark to send you notifications
+                          </p>
+                          <p className="text-xs text-zinc-400 mt-0.5">
+                            Saves notifications_enabled and subscribes this device to Web Push
+                          </p>
+                        </div>
+                        <span
+                          className={`px-3 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+                            allowNotifications
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                              : 'bg-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          {pushToggleBusy ? '...' : allowNotifications ? 'ON' : 'OFF'}
+                        </span>
+                      </button>
+
+                      {pushStatusError && (
+                        <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30">
+                          <p className="text-[11px] text-rose-200 leading-relaxed">
+                            {pushStatusError}
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900/40 border border-zinc-800/80 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-zinc-300">
+                            Device Push Status
+                          </p>
+                          <p className="text-[11px] text-zinc-400 leading-snug mt-0.5">
+                            {pushEnv.supported
+                              ? pushEnv.permission === 'granted'
+                                ? 'Browser permission granted (/sw.js ready)'
+                                : pushEnv.permission === 'denied'
+                                  ? 'Blocked in browser site settings'
+                                  : 'Ready — turn the toggle ON to subscribe'
+                              : pushEnv.reason || 'Push is unavailable in this environment'}
+                          </p>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                            pushEnv.supported && pushEnv.permission === 'granted'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : pushEnv.supported
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : 'bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {pushEnv.supported && pushEnv.permission === 'granted'
+                            ? 'Ready'
+                            : pushEnv.supported
+                              ? 'Off'
+                              : 'Unavailable'}
+                        </span>
+                      </div>
+
+                      {(
+                        [
+                          { key: 'messages', label: 'Direct & Business Chat Messages' },
+                          { key: 'likes', label: 'Video Likes' },
+                          { key: 'comments', label: 'Video Comments & Replies' },
+                          { key: 'followers', label: 'New Followers & New Posts' },
+                          { key: 'enquiries', label: 'BUSINESS Enquiries & Replies' },
+                          { key: 'gifts', label: 'Live Gifts' },
+                          { key: 'live', label: 'Accounts Going Live' },
+                        ] as const
+                      ).map((item) => {
+                        const enabled = notifPrefs[item.key] !== false;
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            disabled={!allowNotifications}
+                            onClick={() =>
+                              onUpdateProfile({
+                                notificationPrefs: {
+                                  ...notifPrefs,
+                                  [item.key]: !enabled,
+                                },
+                              })
+                            }
+                            className={`w-full p-3 rounded-xl bg-zinc-900/60 border border-zinc-800 flex items-center justify-between text-left transition-opacity ${
+                              !allowNotifications ? 'opacity-45 cursor-not-allowed' : ''
+                            }`}
+                          >
+                            <span className="text-xs font-semibold text-white">{item.label}</span>
+                            <span
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                                enabled && allowNotifications
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                  : 'bg-zinc-800 text-zinc-400'
+                              }`}
+                            >
+                              {enabled && allowNotifications ? 'ON' : 'OFF'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </>
                   );
-                })}
+                })()}
               </div>
             ) : settingsView === 'interests' ? (
               <div className="space-y-4">
@@ -3021,6 +3331,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         src={usr.avatar}
                         name={usr.name}
                         email={usr.email}
+                        hasActiveStatus={Boolean(activeStatusUserIds?.has(usr.id))}
+                        onStatusClick={
+                          activeStatusUserIds?.has(usr.id) && onOpenStatus
+                            ? () => {
+                                setShowFollowingModal(false);
+                                onOpenStatus(usr.id);
+                              }
+                            : undefined
+                        }
                         className="h-11 w-11 rounded-full object-cover border border-zinc-700 shrink-0"
                       />
                       <div className="min-w-0">
@@ -3028,7 +3347,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           <span className="text-xs font-bold text-white truncate">
                             {usr.name}
                           </span>
-                          <VerifiedBadge followersCount={usr.followersCount} size="sm" />
+                          <VerifiedBadge
+                            followersCount={usr.followersCount}
+                            isVerified={usr.isVerified}
+                            size="sm"
+                          />
                         </div>
                         <p className="text-[11px] text-zinc-400 truncate">
                           {usr.handle} · {usr.followersCount.toLocaleString()} followers

@@ -38,7 +38,9 @@ export async function trimAndCompressVideo(
   const video = document.createElement('video');
   video.crossOrigin = 'anonymous';
   video.playsInline = true;
-  video.muted = false;
+  // Always keep hidden encoder video muted so mobile browsers never steal audio focus
+  // and pause the active feed video while uploading in the background.
+  video.muted = true;
   video.preload = 'auto';
   video.src = opts.mediaUrl;
   video.style.position = 'fixed';
@@ -95,18 +97,15 @@ export async function trimAndCompressVideo(
     const shortEdge = Math.min(srcW, srcH);
     const maxLongEdge = Math.max(srcW, srcH);
 
-    // Skip slow 1x client-side MediaRecorder when video is >25s without trim/HDR;
-    // 5MB chunked upload + server ffmpeg + Cloudinary eager 480p/720p process it much faster.
+    // Skip slow 1x client-side MediaRecorder when no trim or HDR tone-mapping is needed
+    // and we already have a source file; chunked upload + server ffmpeg handle transcoding
+    // without competing with active feed video playback.
     if (
       opts.target480p &&
       !needsTrim &&
       !detectedHdr.isHdr &&
       opts.sourceFile &&
-      opts.sourceFile.size > 0 &&
-      (clipDuration > 25 ||
-        (shortEdge <= 480 &&
-          opts.sourceFile.type.includes('mp4') &&
-          opts.sourceFile.size <= 6 * 1024 * 1024))
+      opts.sourceFile.size > 0
     ) {
       opts.onProgress?.(100);
       return {

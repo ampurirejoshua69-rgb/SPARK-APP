@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Bell,
   Camera,
   CheckCircle2,
@@ -42,7 +43,6 @@ import {
 } from './lib/uploadResilience';
 import {
   api,
-  fireBrowserNotification,
   getAdminToken,
   getAuthToken,
   setAdminToken,
@@ -52,16 +52,30 @@ import {
 import {
   blockUserInSupabase,
   broadcastLiveRoomEvent,
+  createNotificationInSupabase,
+  createStatusVideoInSupabase,
+  createVideoCommentInSupabase,
   decryptBusinessMessageEnvelope,
   decryptInboxNotificationPreview,
   deleteBusinessMessageForEveryoneInSupabase,
+  deleteLiveGuestsForLiveInSupabase,
+  deleteStatusVideoInSupabase,
+  deleteVideoCommentInSupabase,
   editEncryptedBusinessMessageInSupabase,
   encryptBusinessMessagePayload,
   ensureDeviceE2EKeys,
+  ensureProfileRowInSupabase,
+  fetchActiveStatusVideosFromSupabase,
+  fetchAllProfilesFromSupabase,
   fetchBlockedUserIdsFromSupabase,
+  fetchMyFollowingIdsFromSupabase,
   fetchNotificationPreferencesFromSupabase,
+  fetchNotificationsFromSupabase,
+  fetchProfileFromSupabase,
   fetchUserVideosFromSupabase,
   fetchUserWalletFromSupabase,
+  fetchVideoCommentsBatchFromSupabase,
+  fetchVideoCommentsFromSupabase,
   fetchVideosFromSupabaseWithStatus,
   formatChatClockTime,
   getSupabaseAuthSession,
@@ -71,7 +85,10 @@ import {
   loadEncryptedBusinessInboxFromSupabase,
   makeBusinessThreadId,
   mapSupabaseAuthUserToSparkUser,
+  markAllNotificationsReadInSupabase,
+  markNotificationReadInSupabase,
   markSupabaseInboxNotificationRead,
+  notifyFollowersInSupabase,
   onSupabaseAuthChange,
   removeMessageReactionInSupabase,
   reportBusinessMessageInSupabase,
@@ -83,9 +100,18 @@ import {
   sendGiftInSupabase,
   signOutSupabaseAuth,
   subscribeToLiveRoomsRealtime,
+  subscribeToNotificationsRealtime,
+  subscribeToProfilesRealtime,
+  subscribeToStatusVideosRealtime,
   subscribeToSupabaseBusinessRealtime,
+  supabase,
+  syncProfileMetadataToSupabase,
+  toggleFollowUserInSupabase,
+  toggleStatusVideoLikeInSupabase,
+  toggleVideoCommentLikeInSupabase,
   unblockUserInSupabase,
   updateSupabaseBusinessMessageStatus,
+  uploadMediaToSupabaseStorageWithError,
   uploadSignupProfilePicture,
   upsertMessageReactionInSupabase,
 } from './lib/supabase';
@@ -118,6 +144,7 @@ import {
   PostVideoPayload,
   PrivacySetting,
   PrivacySettings,
+  StatusVideoItem,
   StickerOverlayItem,
   TextOverlayItem,
   User,
@@ -146,7 +173,7 @@ import { ProfileView } from './components/ProfileView';
 import { CreatorProfileModal } from './components/CreatorProfileModal';
 import { LiveStreamView } from './components/LiveStreamView';
 import { WalletModal } from './components/WalletModal';
-import { NotificationsModal } from './components/NotificationsModal';
+import { isNotificationAllowedByPrefs, NotificationsModal } from './components/NotificationsModal';
 import { AdminDashboardModal } from './components/AdminDashboardModal';
 import { BoostModal } from './components/BoostModal';
 import { EnquiryModal } from './components/EnquiryModal';
@@ -154,10 +181,77 @@ import { FlutterwavePaymentResult } from './components/FlutterwavePaymentForm';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { ShareFriendTarget } from './components/ShareSheetModal';
 import { SharedVideoLanding } from './components/SharedVideoLanding';
+import { StatusViewerModal } from './components/StatusViewerModal';
 import { VerifiedBadge } from './components/VerifiedBadge';
+import { PushPromptModal } from './components/PushPromptModal';
+import { NamePromptModal } from './components/NamePromptModal';
+import { NotFoundPage } from './components/NotFoundPage';
+import {
+  clearPendingSignupPushPrompt,
+  disablePushNotificationsForUser,
+  enablePushNotificationsForUser,
+  hasPendingSignupPushPrompt,
+  isSignupPushPromptDismissed,
+  markSignupPushPromptDismissed,
+} from './lib/pushNotifications';
+import {
+  enablePushNotifications,
+  getPushPermission,
+  PushPermissionState,
+} from './lib/push';
 
 const MAX_INLINE_MEDIA_BYTES = 12 * 1024 * 1024;
 const LAST_ACCOUNT_HINT_KEY = 'spark_last_real_account_v1';
+const ACTIVE_TAB_STORAGE_KEY = 'spark_active_tab_v1';
+const NAME_PROMPT_DISMISSED_PREFIX = 'spark_name_prompt_dismissed_v1:';
+const VALID_NAV_TABS: NavTab[] = ['home', 'discover', 'create', 'chat', 'profile'];
+
+function isKnownAppRoute(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  if (clean === '/' || clean === '/index.html' || clean === '/notifications') {
+    return true;
+  }
+  return /^\/video\/[^/]+$/i.test(clean);
+}
+
+function readStoredActiveTab(): NavTab {
+  if (typeof window === 'undefined') return 'home';
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as NavTab | null;
+    if (raw && VALID_NAV_TABS.includes(raw)) return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'home';
+}
+
+function isNamePromptDismissed(userId: string): boolean {
+  if (typeof window === 'undefined' || !userId) return true;
+  try {
+    return window.localStorage.getItem(`${NAME_PROMPT_DISMISSED_PREFIX}${userId}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function markNamePromptDismissed(userId: string): void {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    window.localStorage.setItem(`${NAME_PROMPT_DISMISSED_PREFIX}${userId}`, '1');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function needsDisplayNamePrompt(user: User): boolean {
+  const name = (user.name || '').trim();
+  if (name.length < 2) return true;
+  const lower = name.toLowerCase();
+  if (user.email && lower === user.email.trim().toLowerCase()) return true;
+  if (user.phone && lower === user.phone.trim().toLowerCase()) return true;
+  if (lower === 'user' || lower === 'creator' || lower === 'spark creator') return true;
+  return false;
+}
 
 interface SavedAccountHint {
   name: string;
@@ -229,7 +323,10 @@ export default function App() {
       adminEmail: getAdminToken() ? local.adminEmail : null,
     };
   });
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [isUnknownRoute, setIsUnknownRoute] = useState(
+    () => typeof window !== 'undefined' && !isKnownAppRoute(window.location.pathname)
+  );
+  const [activeTab, setActiveTab] = useState<NavTab>(() => readStoredActiveTab());
   const [profileSubTab, setProfileSubTab] = useState<'videos' | 'saved' | 'business' | 'earnings'>('videos');
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [typingThreadId, setTypingThreadId] = useState<string | null>(null);
@@ -238,6 +335,8 @@ export default function App() {
   const [activeLiveId, setActiveLiveId] = useState<string | null>(null);
   const [showWallet, setShowWallet] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [showPushPrompt, setShowPushPrompt] = useState(false);
+  const [showNamePrompt, setShowNamePrompt] = useState(false);
   const [showAdminDashboard, setShowAdminDashboard] = useState(false);
   const [boostVideoId, setBoostVideoId] = useState<string | null>(null);
   const [enquiryCreatorId, setEnquiryCreatorId] = useState<string | null>(null);
@@ -260,9 +359,27 @@ export default function App() {
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [videosLoading, setVideosLoading] = useState(false);
   const [videosError, setVideosError] = useState<string | null>(null);
+  const [walletLoading, setWalletLoading] = useState(false);
+  const [walletError, setWalletError] = useState<string | null>(null);
+  const [statusVideos, setStatusVideos] = useState<StatusVideoItem[]>([]);
+  const [statusViewerUserId, setStatusViewerUserId] = useState<string | null>(null);
+  const [notificationsError, setNotificationsError] = useState<string | null>(null);
+  const [supabaseActionError, setSupabaseActionError] = useState<string | null>(null);
   const [postBannerToast, setPostBannerToast] = useState<string | null>(null);
+  const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
+    getPushPermission()
+  );
+  const [pushEnabling, setPushEnabling] = useState(false);
+  const [pushToast, setPushToast] = useState<{
+    type: 'ok' | 'error';
+    message: string;
+  } | null>(null);
   const [backgroundUpload, setBackgroundUpload] = useState<BackgroundUploadJob | null>(null);
   const [pinnedPostedVideoSignal, setPinnedPostedVideoSignal] = useState<{
+    videoId: string;
+    nonce: number;
+  } | null>(null);
+  const [openCommentsSignal, setOpenCommentsSignal] = useState<{
     videoId: string;
     nonce: number;
   } | null>(null);
@@ -295,6 +412,12 @@ export default function App() {
   const currentUserIdRef = useRef<string | null>(null);
   const usersRef = useRef<User[]>([]);
   const sessionLoggedRef = useRef(false);
+  const walletSyncedRef = useRef<{
+    userId: string;
+    coins: number;
+    earnedCoins: number;
+    totalCoinsGifted: number;
+  } | null>(null);
   activeThreadIdRef.current = activeThreadId;
   activeTabRef.current = activeTab;
   currentUserIdRef.current = state.currentUserId;
@@ -313,7 +436,17 @@ export default function App() {
   }, [state]);
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
     const handlePop = () => {
+      const unknown = !isKnownAppRoute(window.location.pathname);
+      setIsUnknownRoute(unknown);
       const id = extractDeepLinkedVideoId();
       setDeepLinkedVideoId(id);
       if (id) setActiveTab('home');
@@ -361,11 +494,32 @@ export default function App() {
         setAuthToken(null);
       }
       const seenUserIds = new Set<string>();
-      const uniqueUsers = (serverState.users || []).filter((u) => {
-        if (!u?.id || seenUserIds.has(u.id)) return false;
-        seenUserIds.add(u.id);
-        return true;
-      });
+      const uniqueUsers = (serverState.users || [])
+        .filter((u) => {
+          if (!u?.id || seenUserIds.has(u.id)) return false;
+          seenUserIds.add(u.id);
+          return true;
+        })
+        .map((u) => {
+          const synced = walletSyncedRef.current;
+          if (synced && synced.userId === u.id) {
+            return {
+              ...u,
+              coins: synced.coins,
+              earnedCoins: synced.earnedCoins,
+              totalCoinsGifted: synced.totalCoinsGifted,
+            };
+          }
+          if (u.id === serverState.currentUserId) {
+            return {
+              ...u,
+              coins: 0,
+              earnedCoins: 0,
+              totalCoinsGifted: 0,
+            };
+          }
+          return u;
+        });
       const seenVideoIds = new Set<string>();
       const uniqueVideos = (serverState.videos || []).filter((v) => {
         if (!v?.id || seenVideoIds.has(v.id)) return false;
@@ -382,20 +536,81 @@ export default function App() {
             mergedById.set(v.id, v);
           }
         }
+        const prevById = new Map(prev.users.map((pu) => [pu.id, pu]));
+        const mergedUsersMap = new Map<string, User>();
+        for (const u of uniqueUsers) {
+          const prevUser = prevById.get(u.id);
+          mergedUsersMap.set(
+            u.id,
+            prevUser
+              ? {
+                  ...u,
+                  followersCount: Math.max(u.followersCount ?? 0, prevUser.followersCount ?? 0),
+                  isVerified: Boolean(u.isVerified) || Boolean(prevUser.isVerified),
+                  followingIds:
+                    prevUser.followingIds.length > 0 ? prevUser.followingIds : u.followingIds,
+                }
+              : u
+          );
+        }
+        for (const prevUser of prev.users) {
+          if (!mergedUsersMap.has(prevUser.id)) {
+            mergedUsersMap.set(prevUser.id, prevUser);
+          }
+        }
         return {
           ...serverState,
-          users: uniqueUsers,
+          users: Array.from(mergedUsersMap.values()),
           videos: Array.from(mergedById.values()),
           dataSaver: prev.dataSaver ?? serverState.dataSaver ?? false,
           tapToPlayVideos: prev.tapToPlayVideos ?? serverState.tapToPlayVideos ?? false,
         };
       });
+      if (serverState.currentUserId && serverState.currentUserId !== 'user-demo') {
+        void loadSupabaseProfilesAndFollows(serverState.currentUserId);
+      }
     } catch {
       // Offline / sandbox fallback retains cached feed
     } finally {
       setAuthHydrating(false);
     }
   };
+
+  const refreshUserWallet = useCallback(async (uidOverride?: string) => {
+    const uid = uidOverride || currentUserIdRef.current;
+    if (!uid || uid === 'user-demo') return;
+    setWalletLoading(true);
+    try {
+      const { wallet, error } = await fetchUserWalletFromSupabase(uid);
+      if (error) {
+        setWalletError(error);
+        return;
+      }
+      setWalletError(null);
+      if (!wallet) return;
+      walletSyncedRef.current = {
+        userId: uid,
+        coins: wallet.coins,
+        earnedCoins: wallet.earnedCoins,
+        totalCoinsGifted: wallet.totalCoinsGifted,
+      };
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === uid
+            ? {
+                ...u,
+                coins: wallet.coins,
+                earnedCoins: wallet.earnedCoins,
+                totalCoinsGifted: wallet.totalCoinsGifted,
+              }
+            : u
+        ),
+      }));
+    } finally {
+      setWalletLoading(false);
+    }
+  }, []);
 
   const loadRemoteVideosFromSupabase = useCallback(async (userId?: string | null) => {
     if (!isSupabaseConfigured) return;
@@ -418,6 +633,9 @@ export default function App() {
         mergedRemote.push(rv);
       }
       if (mergedRemote.length > 0) {
+        const videoIds = mergedRemote.map((rv) => rv.id).filter(Boolean);
+        const batchRes = await fetchVideoCommentsBatchFromSupabase(videoIds, userId);
+        const commentsByVideoId = batchRes.error ? null : batchRes.byVideoId;
         setState((prev) => {
           const remoteById = new Map(mergedRemote.map((rv) => [rv.id, rv]));
           const updatedExisting = prev.videos.map((ev) => {
@@ -433,9 +651,13 @@ export default function App() {
               createdAt: rv.createdAt || ev.createdAt,
               likesCount: Math.max(ev.likesCount || 0, rv.likesCount || 0),
               viewsCount: Math.max(ev.viewsCount || 0, rv.viewsCount || 0),
+              comments: commentsByVideoId ? commentsByVideoId[ev.id] || [] : ev.comments,
             };
           });
-          const freshRemote = Array.from(remoteById.values());
+          const freshRemote = Array.from(remoteById.values()).map((rv) => ({
+            ...rv,
+            comments: commentsByVideoId ? commentsByVideoId[rv.id] || [] : rv.comments,
+          }));
           return {
             ...prev,
             videos: [...freshRemote, ...updatedExisting],
@@ -449,27 +671,242 @@ export default function App() {
     }
   }, []);
 
-  // Re-fetch the signed-in user's videos and Supabase coin wallet after login / session restore
+  const handleLoadVideoComments = useCallback(
+    async (videoId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!videoId) return { ok: false, error: 'Missing video ID.' };
+      const res = await fetchVideoCommentsFromSupabase(videoId, currentUserIdRef.current);
+      if (res.error) {
+        return { ok: false, error: res.error };
+      }
+      setState((prev) => ({
+        ...prev,
+        videos: prev.videos.map((v) =>
+          v.id === videoId ? { ...v, comments: res.comments } : v
+        ),
+      }));
+      return { ok: true };
+    },
+    []
+  );
+
+  const loadSupabaseProfilesAndFollows = useCallback(async (uid?: string | null) => {
+    if (!isSupabaseConfigured) return;
+    if (uid) {
+      const me = usersRef.current.find((u) => u.id === uid);
+      if (me) {
+        await ensureProfileRowInSupabase({
+          id: uid,
+          name: me.name,
+          avatarUrl: me.avatar,
+          country: me.country,
+          phone: me.phone,
+          email: me.email,
+        });
+      }
+    }
+    const [profilesRes, followingRes] = await Promise.all([
+      fetchAllProfilesFromSupabase(200),
+      uid ? fetchMyFollowingIdsFromSupabase(uid) : Promise.resolve({ followingIds: [], error: null }),
+    ]);
+
+    if (profilesRes.error) {
+      setSupabaseActionError(profilesRes.error);
+    } else if (followingRes.error) {
+      setSupabaseActionError(followingRes.error);
+    }
+
+    if (profilesRes.profiles.length > 0 || (uid && !followingRes.error)) {
+      setState((prev) => {
+        const profileMap = new Map(profilesRes.profiles.map((p) => [p.id!, p]));
+        const nextUsers = prev.users.map((u) => {
+          const remote = profileMap.get(u.id);
+          profileMap.delete(u.id);
+          const patched: User = {
+            ...u,
+            ...(remote
+              ? {
+                  name: remote.name || u.name,
+                  avatar: remote.avatar || u.avatar,
+                  country: remote.country || u.country,
+                  followersCount:
+                    typeof remote.followersCount === 'number'
+                      ? remote.followersCount
+                      : u.followersCount,
+                  isVerified:
+                    typeof remote.isVerified === 'boolean'
+                      ? remote.isVerified
+                      : u.isVerified,
+                }
+              : {}),
+            ...(uid && u.id === uid && !followingRes.error
+              ? { followingIds: followingRes.followingIds }
+              : {}),
+          };
+          return patched;
+        });
+
+        for (const remote of profileMap.values()) {
+          if (!remote.id) continue;
+          const displayName = remote.name || 'SPARK User';
+          const handleSlug =
+            displayName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'user';
+          nextUsers.push({
+            id: remote.id,
+            name: displayName,
+            handle: `@${handleSlug}`,
+            phone: remote.phone || '',
+            email: remote.email,
+            role: 'creator',
+            country: remote.country || 'Uganda',
+            avatar: remote.avatar || '',
+            bio: '',
+            skills: [],
+            rating: 0,
+            reviewsCount: 0,
+            verifiedJobsCount: 0,
+            followersCount: remote.followersCount ?? 0,
+            followingIds: uid && remote.id === uid && !followingRes.error ? followingRes.followingIds : [],
+            savedVideoIds: [],
+            coins: 0,
+            earnedCoins: 0,
+            diamonds: 0,
+            totalGiftsReceived: 0,
+            online: false,
+            lastSeen: 'Recently',
+            isVerified: Boolean(remote.isVerified) || (remote.followersCount ?? 0) >= 1_000_000,
+          });
+        }
+
+        return { ...prev, users: nextUsers };
+      });
+    }
+  }, []);
+
+  const loadSupabaseStatuses = useCallback(async (uid?: string | null) => {
+    if (!isSupabaseConfigured) return;
+    const res = await fetchActiveStatusVideosFromSupabase(uid);
+    if (res.error) {
+      setSupabaseActionError(res.error);
+      return;
+    }
+    setStatusVideos(res.statuses.filter((s) => s.expiresAt > Date.now()));
+  }, []);
+
+  const loadSupabaseNotifications = useCallback(async (uid?: string | null) => {
+    if (!isSupabaseConfigured || !uid || uid === 'user-demo') return;
+    const res = await fetchNotificationsFromSupabase(uid, 100);
+    if (res.error) {
+      setNotificationsError(res.error);
+      return;
+    }
+    setNotificationsError(null);
+    setState((prev) => {
+      const mergedById = new Map<string, NotificationItem>();
+      for (const n of res.notifications) {
+        if (n?.id && n.actorId !== uid) {
+          mergedById.set(n.id, n);
+        }
+      }
+      for (const existing of prev.notifications) {
+        if (existing?.id && !mergedById.has(existing.id) && existing.actorId !== uid) {
+          mergedById.set(existing.id, existing);
+        }
+      }
+      const list = Array.from(mergedById.values());
+      list.sort((a, b) => {
+        const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+        const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+        return tb - ta;
+      });
+      return { ...prev, notifications: list };
+    });
+  }, []);
+
+  // Re-fetch the signed-in user's videos, Supabase coin wallet, real follower counts, active statuses, and notifications
   useEffect(() => {
     if (!state.currentUserId || state.currentUserId === 'user-demo') return;
     const uid = state.currentUserId;
     void loadRemoteVideosFromSupabase(uid);
-    void fetchUserWalletFromSupabase(uid).then(({ wallet }) => {
-      if (!wallet) return;
+    void refreshUserWallet(uid);
+    void loadSupabaseProfilesAndFollows(uid);
+    void loadSupabaseStatuses(uid);
+    void loadSupabaseNotifications(uid);
+
+    const unsubNotifications = subscribeToNotificationsRealtime(uid, {
+      onInsert: (incoming) => {
+        if (!incoming?.id || incoming.actorId === uid) return;
+        setState((prev) => {
+          const me = prev.users.find((u) => u.id === uid);
+          if (incoming.actorId && me?.blockedUserIds?.includes(incoming.actorId)) {
+            return prev;
+          }
+          if (prev.notifications.some((n) => n.id === incoming.id)) {
+            return prev;
+          }
+          return {
+            ...prev,
+            notifications: [incoming, ...prev.notifications],
+          };
+        });
+      },
+      onUpdate: (updated) => {
+        if (!updated?.id) return;
+        setState((prev) => ({
+          ...prev,
+          notifications: prev.notifications.map((n) =>
+            n.id === updated.id ? { ...n, ...updated } : n
+          ),
+        }));
+      },
+    });
+
+    const unsubProfiles = subscribeToProfilesRealtime((remote) => {
+      if (!remote.id) return;
       setState((prev) => ({
         ...prev,
         users: prev.users.map((u) =>
-          u.id === uid
+          u.id === remote.id
             ? {
                 ...u,
-                coins: wallet.coins,
-                totalCoinsGifted: wallet.totalCoinsGifted,
+                name: remote.name || u.name,
+                avatar: remote.avatar || u.avatar,
+                country: remote.country || u.country,
+                followersCount:
+                  typeof remote.followersCount === 'number'
+                    ? remote.followersCount
+                    : u.followersCount,
+                isVerified:
+                  typeof remote.isVerified === 'boolean' ? remote.isVerified : u.isVerified,
               }
             : u
         ),
       }));
     });
-  }, [state.currentUserId, loadRemoteVideosFromSupabase]);
+    const unsubStatuses = subscribeToStatusVideosRealtime(() => {
+      void loadSupabaseStatuses(currentUserIdRef.current);
+    });
+    const expireTimer = window.setInterval(() => {
+      const now = Date.now();
+      setStatusVideos((prev) => {
+        const active = prev.filter((s) => s.expiresAt > now);
+        return active.length === prev.length ? prev : active;
+      });
+    }, 15_000);
+
+    return () => {
+      unsubNotifications();
+      unsubProfiles();
+      unsubStatuses();
+      window.clearInterval(expireTimer);
+    };
+  }, [
+    state.currentUserId,
+    loadRemoteVideosFromSupabase,
+    refreshUserWallet,
+    loadSupabaseProfilesAndFollows,
+    loadSupabaseStatuses,
+    loadSupabaseNotifications,
+  ]);
 
   // Bootstrap multi-user server state, Supabase Auth session & Supabase `videos` on mount
   useEffect(() => {
@@ -902,7 +1339,8 @@ export default function App() {
       if (event === 'notification:new') {
         const notif = payload as unknown as NotificationItem;
         if (!notif?.id) return;
-        fireBrowserNotification(notif.title, notif.body);
+        const uid = currentUserIdRef.current;
+        if (notif.actorId && uid && notif.actorId === uid) return;
         setState((prev) =>
           prev.notifications.some((n) => n.id === notif.id)
             ? prev
@@ -1355,8 +1793,10 @@ export default function App() {
             targetThreadId: row.thread_id,
             senderName: row.sender_name,
             senderAvatar: row.sender_avatar || undefined,
+            actorId: row.sender_id,
+            actorName: row.sender_name,
+            actorAvatar: row.sender_avatar || undefined,
           };
-          fireBrowserNotification(notif.title, notif.body);
           setState((prev) =>
             prev.notifications.some((n) => n.id === notif.id)
               ? prev
@@ -1408,6 +1848,41 @@ export default function App() {
       ? state.users.find((u) => u.id === state.currentUserId) || null
       : null;
 
+  const currentBlockedUserIds = currentUser?.blockedUserIds;
+  const publicVideos = useMemo(() => {
+    const blocked = new Set(currentBlockedUserIds || []);
+    const bannedIds = new Set(state.users.filter((u) => u.isBanned).map((u) => u.id));
+    return state.videos.filter(
+      (v) => !v.isHidden && !blocked.has(v.creatorId) && !bannedIds.has(v.creatorId)
+    );
+  }, [state.videos, state.users, currentBlockedUserIds]);
+
+  const publicUsers = useMemo(() => {
+    const blocked = new Set(currentBlockedUserIds || []);
+    return state.users.filter((u) => !u.isBanned && !blocked.has(u.id));
+  }, [state.users, currentBlockedUserIds]);
+
+  const publicLiveStreams = useMemo(() => {
+    const blocked = new Set(currentBlockedUserIds || []);
+    return state.liveStreams.filter((l) => !blocked.has(l.creatorId));
+  }, [state.liveStreams, currentBlockedUserIds]);
+
+  const publicStories = useMemo(() => {
+    const blocked = new Set(currentBlockedUserIds || []);
+    return state.stories.filter((s) => !blocked.has(s.creatorId));
+  }, [state.stories, currentBlockedUserIds]);
+
+  const activeStatusVideos = useMemo(() => {
+    const blocked = new Set(currentBlockedUserIds || []);
+    const now = Date.now();
+    return statusVideos.filter((s) => s.expiresAt > now && !blocked.has(s.userId));
+  }, [statusVideos, currentBlockedUserIds]);
+
+  const activeStatusUserIds = useMemo(
+    () => new Set(activeStatusVideos.map((s) => s.userId)),
+    [activeStatusVideos]
+  );
+
   const handleAnalyticsEvent = useCallback((
     eventType:
       | 'session'
@@ -1441,14 +1916,23 @@ export default function App() {
     return () => window.removeEventListener('error', onErr);
   }, []);
 
-  const unreadMessageNotifsCount = state.notifications.filter(
-    (n) => !n.read && n.type === 'message'
-  ).length;
+  const unreadMessageNotifsCount =
+    currentUser?.notificationPrefs?.masterEnabled === false
+      ? 0
+      : state.notifications.filter((n) => !n.read && n.type === 'message').length;
   const unreadChatsCount = Math.max(
     state.chats.reduce((sum, c) => sum + c.unreadCount, 0),
     unreadMessageNotifsCount
   );
-  const unreadNotificationsCount = state.notifications.filter((n) => !n.read).length;
+  const unreadNotificationsCount =
+    currentUser?.notificationPrefs?.masterEnabled === false
+      ? 0
+      : state.notifications.filter(
+          (n) =>
+            !n.read &&
+            n.actorId !== currentUser?.id &&
+            isNotificationAllowedByPrefs(n, currentUser?.notificationPrefs)
+        ).length;
 
   const applySupabaseSession = async (
     session: { access_token: string; user: Parameters<typeof mapSupabaseAuthUserToSparkUser>[0] },
@@ -1507,13 +1991,46 @@ export default function App() {
             mergedById.set(v.id, v);
           }
         }
+        const synced = walletSyncedRef.current;
+        const sanitizedUsers = (res.state.users || []).map((u) => {
+          if (synced && synced.userId === u.id) {
+            return {
+              ...u,
+              coins: synced.coins,
+              earnedCoins: synced.earnedCoins,
+              totalCoinsGifted: synced.totalCoinsGifted,
+            };
+          }
+          if (u.id === res.user.id) {
+            return {
+              ...u,
+              coins: 0,
+              earnedCoins: 0,
+              totalCoinsGifted: 0,
+            };
+          }
+          return u;
+        });
         return {
           ...res.state,
+          users: sanitizedUsers,
           videos: Array.from(mergedById.values()),
           dataSaver: prev.dataSaver ?? true,
           tapToPlayVideos: prev.tapToPlayVideos ?? false,
         };
       });
+      void refreshUserWallet(res.user.id);
+      void loadSupabaseProfilesAndFollows(res.user.id);
+      if (!isSignupPushPromptDismissed(res.user.id)) {
+        const createdAtMs = session.user.created_at ? Date.parse(session.user.created_at) : 0;
+        const isFreshSignup =
+          hasPendingSignupPushPrompt() ||
+          (createdAtMs > 0 && Date.now() - createdAtMs < 15 * 60 * 1000);
+        if (isFreshSignup) {
+          clearPendingSignupPushPrompt();
+          setShowPushPrompt(true);
+        }
+      }
       if (redirectHome) {
         setActiveTab('home');
         setActiveThreadId(null);
@@ -1542,9 +2059,14 @@ export default function App() {
             u.id === mapped.id ||
             (mapped.email && u.email?.toLowerCase() === mapped.email.toLowerCase())
         );
+        const synced = walletSyncedRef.current;
         const resolvedUser = existing
           ? {
               ...existing,
+              coins: synced && synced.userId === existing.id ? synced.coins : 0,
+              earnedCoins: synced && synced.userId === existing.id ? synced.earnedCoins : 0,
+              totalCoinsGifted:
+                synced && synced.userId === existing.id ? synced.totalCoinsGifted : 0,
               name: resolvedMeta?.name?.trim() || mapped.name || existing.name,
               phone: resolvedMeta?.phone?.trim() || existing.phone,
               email: mapped.email || existing.email,
@@ -1562,6 +2084,18 @@ export default function App() {
             : [resolvedUser, ...prev.users],
         };
       });
+      void refreshUserWallet(session.user.id);
+      void loadSupabaseProfilesAndFollows(session.user.id);
+      if (!isSignupPushPromptDismissed(session.user.id)) {
+        const createdAtMs = session.user.created_at ? Date.parse(session.user.created_at) : 0;
+        const isFreshSignup =
+          hasPendingSignupPushPrompt() ||
+          (createdAtMs > 0 && Date.now() - createdAtMs < 15 * 60 * 1000);
+        if (isFreshSignup) {
+          clearPendingSignupPushPrompt();
+          setShowPushPrompt(true);
+        }
+      }
       if (redirectHome) {
         setActiveTab('home');
         setActiveThreadId(null);
@@ -1582,6 +2116,11 @@ export default function App() {
       currentUserId: null,
       adminEmail: null,
     }));
+    try {
+      window.localStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     setActiveTab('home');
     setActiveThreadId(null);
   };
@@ -1783,8 +2322,23 @@ export default function App() {
   };
 
   // Feed Actions & Creator Moderation
+  const getActorIdentity = () => {
+    const actorName =
+      currentUser?.name?.trim() ||
+      currentUser?.handle?.replace(/^@/, '').trim() ||
+      currentUser?.email?.split('@')[0] ||
+      'User';
+    return {
+      actorId: currentUser?.id || '',
+      actorName,
+      actorAvatar: currentUser?.avatar || '',
+    };
+  };
+
   const handleToggleLike = (videoId: string) => {
     if (!currentUser) return;
+    const targetVideo = state.videos.find((v) => v.id === videoId);
+    const wasLiked = Boolean(targetVideo?.likedByMe);
     setState((prev) => ({
       ...prev,
       videos: prev.videos.map((v) =>
@@ -1798,39 +2352,228 @@ export default function App() {
       ),
     }));
     api.post(`/api/videos/${videoId}/like`).catch(() => {});
+    if (targetVideo && !wasLiked && targetVideo.creatorId !== currentUser.id) {
+      const actor = getActorIdentity();
+      void createNotificationInSupabase({
+        userId: targetVideo.creatorId,
+        actorId: actor.actorId,
+        actorName: actor.actorName,
+        actorAvatar: actor.actorAvatar,
+        type: 'like',
+        title: 'New Like',
+        body: `${actor.actorName} liked your video`,
+        entityType: 'video',
+        entityId: videoId,
+      }).then((r) => {
+        if (!r.ok && r.error) setNotificationsError(r.error);
+      });
+    }
   };
 
-  const handleAddComment = (videoId: string, text: string) => {
-    if (!currentUser || !text.trim()) return;
-    api
-      .post<{ comment: VideoPost['comments'][number] }>(
-        `/api/videos/${videoId}/comments`,
-        { text }
-      )
-      .then((res) => {
-        setState((prev) => ({
-          ...prev,
-          videos: prev.videos.map((v) =>
-            v.id === videoId && !v.comments.some((c) => c.id === res.comment.id)
-              ? { ...v, comments: [...v.comments, res.comment] }
-              : v
-          ),
-        }));
-      })
-      .catch(() => {});
+  const handleAddComment = async (
+    videoId: string,
+    text: string,
+    replyOptions?: {
+      parentId: string;
+      replyToUserId: string;
+      replyToUsername: string;
+      targetCommentId: string;
+    }
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const cleanText = text.trim();
+    if (!currentUser) {
+      return { ok: false, error: 'Please sign in to post a comment.' };
+    }
+    if (!cleanText) {
+      return { ok: false, error: 'Comment text cannot be empty.' };
+    }
+    const targetVideo = state.videos.find((v) => v.id === videoId);
+    const actor = getActorIdentity();
+    const res = await createVideoCommentInSupabase({
+      videoId,
+      userId: currentUser.id,
+      userName: actor.actorName,
+      userHandle: currentUser.handle,
+      userAvatar: actor.actorAvatar,
+      text: cleanText,
+      parentId: replyOptions?.parentId || null,
+      replyToUserId: replyOptions?.replyToUserId || null,
+      replyToUsername: replyOptions?.replyToUsername || null,
+    });
+    if (!res.ok || !res.comment) {
+      const errorMsg = res.error || 'Could not save comment in Supabase.';
+      setSupabaseActionError(errorMsg);
+      return { ok: false, error: errorMsg };
+    }
+
+    const savedComment = res.comment;
+    setState((prev) => ({
+      ...prev,
+      videos: prev.videos.map((v) =>
+        v.id === videoId && !v.comments.some((c) => c.id === savedComment.id)
+          ? { ...v, comments: [...v.comments, savedComment] }
+          : v
+      ),
+    }));
+
+    if (replyOptions) {
+      if (replyOptions.replyToUserId && replyOptions.replyToUserId !== currentUser.id) {
+        void createNotificationInSupabase({
+          userId: replyOptions.replyToUserId,
+          actorId: actor.actorId,
+          actorName: actor.actorName,
+          actorAvatar: actor.actorAvatar,
+          type: 'reply',
+          title: 'New Reply',
+          body: `${actor.actorName} replied to your comment`,
+          entityType: 'video',
+          entityId: videoId,
+          dedupKey: savedComment.id,
+        }).then((r) => {
+          if (!r.ok && r.error) setNotificationsError(r.error);
+        });
+      }
+    } else if (targetVideo && targetVideo.creatorId !== currentUser.id) {
+      const snippet = cleanText.length > 80 ? `${cleanText.slice(0, 77)}...` : cleanText;
+      void createNotificationInSupabase({
+        userId: targetVideo.creatorId,
+        actorId: actor.actorId,
+        actorName: actor.actorName,
+        actorAvatar: actor.actorAvatar,
+        type: 'comment',
+        title: 'New Comment',
+        body: `${actor.actorName} commented: ${snippet}`,
+        entityType: 'video',
+        entityId: videoId,
+        dedupKey: savedComment.id,
+      }).then((r) => {
+        if (!r.ok && r.error) setNotificationsError(r.error);
+      });
+    }
+
+    return { ok: true };
   };
 
-  const handleDeleteComment = (videoId: string, commentId: string) => {
-    if (!currentUser) return;
+  const handleToggleCommentLike = async (
+    videoId: string,
+    commentId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) {
+      return { ok: false, error: 'Please sign in to like comments.' };
+    }
+    const targetVideo = state.videos.find((v) => v.id === videoId);
+    const targetComment = targetVideo?.comments.find((c) => c.id === commentId);
+    if (!targetComment) {
+      return { ok: false, error: 'Comment not found.' };
+    }
+    const prevLiked = Boolean(targetComment.likedByMe);
+    const prevCount = Math.max(0, targetComment.likesCount || 0);
+    const nextLiked = !prevLiked;
+    const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+
     setState((prev) => ({
       ...prev,
       videos: prev.videos.map((v) =>
         v.id === videoId
-          ? { ...v, comments: v.comments.filter((c) => c.id !== commentId) }
+          ? {
+              ...v,
+              comments: v.comments.map((c) =>
+                c.id === commentId
+                  ? { ...c, likedByMe: nextLiked, likesCount: nextCount }
+                  : c
+              ),
+            }
           : v
       ),
     }));
-    api.del(`/api/videos/${videoId}/comments/${commentId}`).catch(() => {});
+
+    const res = await toggleVideoCommentLikeInSupabase(commentId);
+    if (!res.ok) {
+      setState((prev) => ({
+        ...prev,
+        videos: prev.videos.map((v) =>
+          v.id === videoId
+            ? {
+                ...v,
+                comments: v.comments.map((c) =>
+                  c.id === commentId
+                    ? { ...c, likedByMe: prevLiked, likesCount: prevCount }
+                    : c
+                ),
+              }
+            : v
+        ),
+      }));
+      return { ok: false, error: res.error || 'Failed to update comment like.' };
+    }
+
+    setState((prev) => ({
+      ...prev,
+      videos: prev.videos.map((v) =>
+        v.id === videoId
+          ? {
+              ...v,
+              comments: v.comments.map((c) =>
+                c.id === commentId
+                  ? {
+                      ...c,
+                      likedByMe: typeof res.liked === 'boolean' ? res.liked : nextLiked,
+                      likesCount:
+                        typeof res.likesCount === 'number' ? res.likesCount : nextCount,
+                    }
+                  : c
+              ),
+            }
+          : v
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const handleDeleteComment = async (
+    videoId: string,
+    commentId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) {
+      return { ok: false, error: 'Please sign in to delete comments.' };
+    }
+    const targetVideo = state.videos.find((v) => v.id === videoId);
+    const hasReplies = Boolean(
+      targetVideo?.comments.some((c) => c.parentId === commentId)
+    );
+    const res = await deleteVideoCommentInSupabase(commentId, hasReplies);
+    if (!res.ok) {
+      const errorMsg = res.error || 'Could not delete comment in Supabase.';
+      setSupabaseActionError(errorMsg);
+      return { ok: false, error: errorMsg };
+    }
+    setState((prev) => ({
+      ...prev,
+      videos: prev.videos.map((v) => {
+        if (v.id !== videoId) return v;
+        if (res.softDeleted) {
+          return {
+            ...v,
+            comments: v.comments.map((c) =>
+              c.id === commentId
+                ? {
+                    ...c,
+                    isDeleted: true,
+                    userName: 'Deleted',
+                    userAvatar: '',
+                    text: 'Comment deleted',
+                  }
+                : c
+            ),
+          };
+        }
+        return {
+          ...v,
+          comments: v.comments.filter((c) => c.id !== commentId),
+        };
+      }),
+    }));
+    return { ok: true };
   };
 
   const handleEditVideo = async (
@@ -2137,7 +2880,31 @@ export default function App() {
       ),
     }));
     if (updates.notificationPrefs) {
-      void saveNotificationPreferencesToSupabase(currentUser.id, updates.notificationPrefs);
+      void saveNotificationPreferencesToSupabase(currentUser.id, updates.notificationPrefs).then(
+        (res) => {
+          if (!res.ok && res.error) {
+            setNotificationsError(res.error);
+            setSupabaseActionError(res.error);
+          } else {
+            setNotificationsError(null);
+          }
+        }
+      );
+    }
+    if (
+      updates.name !== undefined ||
+      updates.avatar !== undefined ||
+      updates.country !== undefined
+    ) {
+      void syncProfileMetadataToSupabase(currentUser.id, {
+        name: updates.name,
+        avatarUrl: updates.avatar,
+        country: updates.country,
+      }).then((res) => {
+        if (!res.ok && res.error) {
+          setSupabaseActionError(res.error);
+        }
+      });
     }
     api.patch('/api/profile', updates).catch(() => {});
   };
@@ -2174,7 +2941,7 @@ export default function App() {
   };
 
   const handleOpenBusinessTab = (creatorId: string) => {
-    if (!currentUser) return;
+    if (!currentUser || !creatorId) return;
     handleAnalyticsEvent('business_visit', creatorId);
     if (creatorId === currentUser.id) {
       setProfileModalUserId(null);
@@ -2184,6 +2951,38 @@ export default function App() {
     }
     setProfileModalTab('business');
     setProfileModalUserId(creatorId);
+    if (!state.users.some((u) => u.id === creatorId)) {
+      void fetchProfileFromSupabase(creatorId).then((remoteProfile) => {
+        if (!remoteProfile) return;
+        setState((prev) => {
+          if (prev.users.some((u) => u.id === creatorId)) return prev;
+          const hydrated: User = {
+            id: creatorId,
+            name: remoteProfile.name || 'SPARK Creator',
+            handle: remoteProfile.handle || '@creator',
+            phone: remoteProfile.phone || '',
+            email: remoteProfile.email,
+            role: 'creator',
+            country: remoteProfile.country || currentUser.country || 'Uganda',
+            avatar: remoteProfile.avatar || '',
+            bio: '',
+            skills: [],
+            rating: 0,
+            reviewsCount: 0,
+            verifiedJobsCount: 0,
+            followersCount: 0,
+            followingIds: [],
+            savedVideoIds: [],
+            coins: 0,
+            diamonds: 0,
+            totalGiftsReceived: 0,
+            online: false,
+            lastSeen: 'Recently',
+          };
+          return { ...prev, users: [...prev.users, hydrated] };
+        });
+      });
+    }
   };
 
   const handleSubmitEnquiry = async (payload: {
@@ -2212,11 +3011,12 @@ export default function App() {
   };
 
   const handleReplyEnquiry = async (enquiryId: string, text: string): Promise<boolean> => {
-    if (!currentUser || !text.trim()) return false;
+    const cleanReply = text.trim();
+    if (!currentUser || !cleanReply) return false;
     try {
       const res = await api.post<{ enquiry: BusinessEnquiry }>(
         `/api/enquiries/${enquiryId}/reply`,
-        { text: text.trim() }
+        { text: cleanReply }
       );
       setState((prev) => ({
         ...prev,
@@ -2224,6 +3024,26 @@ export default function App() {
           eq.id === enquiryId ? res.enquiry : eq
         ),
       }));
+      const receiverId =
+        res.enquiry.creatorId === currentUser.id ? res.enquiry.senderId : res.enquiry.creatorId;
+      if (receiverId && receiverId !== currentUser.id) {
+        const actor = getActorIdentity();
+        const snippet = cleanReply.length > 80 ? `${cleanReply.slice(0, 77)}...` : cleanReply;
+        void createNotificationInSupabase({
+          userId: receiverId,
+          actorId: actor.actorId,
+          actorName: actor.actorName,
+          actorAvatar: actor.actorAvatar,
+          type: 'reply',
+          title: 'New Reply',
+          body: `${actor.actorName} replied: ${snippet}`,
+          entityType: 'enquiry',
+          entityId: enquiryId,
+          dedupKey: cleanReply,
+        }).then((r) => {
+          if (!r.ok && r.error) setNotificationsError(r.error);
+        });
+      }
       return true;
     } catch {
       return false;
@@ -2282,6 +3102,10 @@ export default function App() {
 
   const handleToggleFollow = (creatorId: string) => {
     if (!currentUser || creatorId === currentUser.id) return;
+    const meNow = usersRef.current.find((u) => u.id === currentUser.id);
+    const wasFollowing = Boolean(meNow?.followingIds.includes(creatorId));
+    setSupabaseActionError(null);
+
     setState((prev) => {
       const me = prev.users.find((u) => u.id === currentUser.id);
       if (!me) return prev;
@@ -2298,18 +3122,174 @@ export default function App() {
             };
           }
           if (u.id === creatorId) {
+            const nextCount = isFollowing
+              ? Math.max(0, u.followersCount - 1)
+              : u.followersCount + 1;
             return {
               ...u,
-              followersCount: isFollowing
-                ? Math.max(0, u.followersCount - 1)
-                : u.followersCount + 1,
+              followersCount: nextCount,
+              isVerified: nextCount >= 1_000_000 ? true : u.isVerified,
             };
           }
           return u;
         }),
       };
     });
+
+    void (async () => {
+      const res = await toggleFollowUserInSupabase(creatorId);
+      if (!res.ok) {
+        setSupabaseActionError(res.error || 'Failed to update follow status in Supabase.');
+        // Revert optimistic toggle when Supabase rejects
+        setState((prev) => ({
+          ...prev,
+          users: prev.users.map((u) => {
+            if (u.id === currentUser.id) {
+              return {
+                ...u,
+                followingIds: wasFollowing
+                  ? Array.from(new Set([...u.followingIds, creatorId]))
+                  : u.followingIds.filter((id) => id !== creatorId),
+              };
+            }
+            if (u.id === creatorId) {
+              const reverted = wasFollowing
+                ? u.followersCount + 1
+                : Math.max(0, u.followersCount - 1);
+              return {
+                ...u,
+                followersCount: reverted,
+              };
+            }
+            return u;
+          }),
+        }));
+        return;
+      }
+
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => {
+          if (u.id === currentUser.id) {
+            return {
+              ...u,
+              followingIds: res.following
+                ? Array.from(new Set([...u.followingIds, creatorId]))
+                : u.followingIds.filter((id) => id !== creatorId),
+            };
+          }
+          if (u.id === creatorId) {
+            return {
+              ...u,
+              followersCount:
+                typeof res.followersCount === 'number' ? res.followersCount : u.followersCount,
+              isVerified:
+                typeof res.isVerified === 'boolean' ? res.isVerified : u.isVerified,
+            };
+          }
+          return u;
+        }),
+      }));
+
+      if (res.following && creatorId !== currentUser.id) {
+        const actor = getActorIdentity();
+        void createNotificationInSupabase({
+          userId: creatorId,
+          actorId: actor.actorId,
+          actorName: actor.actorName,
+          actorAvatar: actor.actorAvatar,
+          type: 'follow',
+          title: 'New Follower',
+          body: `${actor.actorName} started following you`,
+          entityType: 'profile',
+          entityId: currentUser.id,
+        }).then((r) => {
+          if (!r.ok && r.error) setNotificationsError(r.error);
+        });
+      }
+    })();
     api.post(`/api/users/${creatorId}/follow`).catch(() => {});
+  };
+
+  const handleUploadStatusVideo = async (
+    file: File,
+    durationSec: number,
+    caption: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Please log in first.' };
+    if (!Number.isFinite(durationSec) || durationSec <= 0) {
+      return { ok: false, error: 'Could not read video duration.' };
+    }
+    if (durationSec > 60) {
+      return {
+        ok: false,
+        error: `Status videos must be 1 minute (60s) or below. This video is ${Math.ceil(durationSec)}s.`,
+      };
+    }
+
+    const uploaded = await uploadMediaToSupabaseStorageWithError(file, currentUser.id, 'videos');
+    if (!uploaded.url) {
+      const errMsg = uploaded.error || 'Failed to upload status video to Supabase storage.';
+      setSupabaseActionError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    const created = await createStatusVideoInSupabase({
+      userId: currentUser.id,
+      videoUrl: uploaded.url,
+      caption,
+      durationSec,
+    });
+    if (!created.ok || !created.status) {
+      const errMsg = created.error || 'Failed to save status video in Supabase.';
+      setSupabaseActionError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    setStatusVideos((prev) => [
+      created.status!,
+      ...prev.filter((s) => s.id !== created.status!.id),
+    ]);
+    setPostBannerToast('Status video posted (expires in 24h)');
+    window.setTimeout(() => setPostBannerToast(null), 2600);
+    return { ok: true };
+  };
+
+  const handleToggleStatusLike = async (
+    statusId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Please log in first.' };
+    const res = await toggleStatusVideoLikeInSupabase(statusId);
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to like status video in Supabase.';
+      setSupabaseActionError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+    setStatusVideos((prev) =>
+      prev.map((s) =>
+        s.id === statusId
+          ? {
+              ...s,
+              likedByMe: Boolean(res.liked),
+              likesCount: typeof res.likesCount === 'number' ? res.likesCount : s.likesCount,
+            }
+          : s
+      )
+    );
+    return { ok: true };
+  };
+
+  const handleDeleteStatusVideo = async (
+    statusId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await deleteStatusVideoInSupabase(statusId);
+    if (!res.ok) {
+      const errMsg = res.error || 'Failed to delete status video from Supabase.';
+      setSupabaseActionError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+    setStatusVideos((prev) => prev.filter((s) => s.id !== statusId));
+    return { ok: true };
   };
 
   const handleToggleBlockUser = async (targetId: string, reason?: string) => {
@@ -2579,6 +3559,24 @@ export default function App() {
       });
     }
 
+    if (peerId && peerId !== currentUser.id) {
+      const actor = getActorIdentity();
+      void createNotificationInSupabase({
+        userId: peerId,
+        actorId: actor.actorId,
+        actorName: actor.actorName,
+        actorAvatar: actor.actorAvatar,
+        type: 'message',
+        title: 'New Message',
+        body: `${actor.actorName} sent you a message`,
+        entityType: 'chat',
+        entityId: threadId,
+        dedupKey: messageId,
+      }).then((r) => {
+        if (!r.ok && r.error) setNotificationsError(r.error);
+      });
+    }
+
     // 2) Also sync ciphertext-only envelope via Express server when running full-stack
     try {
       const res = await api.post<{ message: ChatMessage }>(
@@ -2843,14 +3841,345 @@ export default function App() {
     return res.ok;
   };
 
+  const handleToggleMasterNotifications = useCallback(
+    async (
+      enabled: boolean
+    ): Promise<{ ok: boolean; error?: string; warning?: string }> => {
+      if (!currentUser) {
+        return { ok: false, error: 'Please sign in to change notification settings.' };
+      }
+      const existingPrefs: NotificationPreferences = currentUser.notificationPrefs || {
+        masterEnabled: true,
+        likes: true,
+        comments: true,
+        followers: true,
+        enquiries: true,
+        messages: true,
+        gifts: true,
+        live: true,
+        payments: true,
+        milestones: true,
+      };
+      const nextPrefs: NotificationPreferences = {
+        ...existingPrefs,
+        masterEnabled: enabled,
+      };
+
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === currentUser.id ? { ...u, notificationPrefs: nextPrefs } : u
+        ),
+      }));
+
+      const prefRes = await saveNotificationPreferencesToSupabase(currentUser.id, nextPrefs);
+      if (!prefRes.ok) {
+        const msg = prefRes.error || 'Could not save notifications_enabled in Supabase.';
+        setNotificationsError(msg);
+        setSupabaseActionError(msg);
+        return { ok: false, error: msg };
+      }
+      setNotificationsError(null);
+
+      if (enabled) {
+        const pushRes = await enablePushNotificationsForUser(currentUser.id);
+        setPushPermission(getPushPermission());
+        if (!pushRes.ok) {
+          return {
+            ok: true,
+            warning: pushRes.error || 'Push notifications could not be enabled on this device.',
+          };
+        }
+        return { ok: true };
+      } else {
+        const pushRes = await disablePushNotificationsForUser(currentUser.id);
+        setPushPermission(getPushPermission());
+        if (!pushRes.ok) {
+          return {
+            ok: true,
+            warning:
+              pushRes.error ||
+              'Turned off in Supabase, but could not remove this device subscription.',
+          };
+        }
+        return { ok: true };
+      }
+    },
+    [currentUser]
+  );
+
   const handleUpdateNotificationPrefs = async (
     prefs: NotificationPreferences
-  ): Promise<boolean> => {
-    if (!currentUser) return false;
-    handleUpdateProfile({ notificationPrefs: prefs });
+  ): Promise<{ ok: boolean; error?: string; warning?: string }> => {
+    if (!currentUser) {
+      return { ok: false, error: 'Please sign in to update notification preferences.' };
+    }
+    const prevMaster = currentUser.notificationPrefs?.masterEnabled !== false;
+    const nextMaster = prefs.masterEnabled !== false;
+
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id ? { ...u, notificationPrefs: prefs } : u
+      ),
+    }));
     const res = await saveNotificationPreferencesToSupabase(currentUser.id, prefs);
-    return res.ok;
+    if (!res.ok) {
+      const msg = res.error || 'Could not save notification preferences.';
+      setNotificationsError(msg);
+      setSupabaseActionError(msg);
+      return { ok: false, error: msg };
+    }
+    setNotificationsError(null);
+
+    if (prevMaster !== nextMaster) {
+      const pushRes = nextMaster
+        ? await enablePushNotificationsForUser(currentUser.id)
+        : await disablePushNotificationsForUser(currentUser.id);
+      setPushPermission(getPushPermission());
+      if (!pushRes.ok) {
+        return {
+          ok: true,
+          warning: pushRes.error || 'Could not update device push subscription.',
+        };
+      }
+    }
+    return { ok: true };
   };
+
+  // Handle navigation when a push notification is tapped (both fresh open & already-open tab)
+  const navigateFromPushData = useCallback(
+    (payload: {
+      url?: string;
+      type?: string;
+      entity_type?: string;
+      entity_id?: string;
+      actor_id?: string;
+      open_comments?: boolean | string;
+    }) => {
+      let videoId = '';
+      let openComments = false;
+      let liveId = '';
+      let profileId = '';
+      let tab = '';
+      let threadId = '';
+      let peerId = '';
+
+      if (payload.url) {
+        try {
+          const parsed = new URL(payload.url, window.location.origin);
+          if (parsed.origin === window.location.origin) {
+            videoId = parsed.searchParams.get('video') || '';
+            openComments = parsed.searchParams.get('openComments') === '1';
+            liveId = parsed.searchParams.get('live') || '';
+            profileId = parsed.searchParams.get('profile') || '';
+            tab = parsed.searchParams.get('tab') || '';
+            threadId = parsed.searchParams.get('thread') || '';
+            peerId = parsed.searchParams.get('peer') || '';
+          }
+        } catch {
+          // Ignore malformed URL
+        }
+      }
+
+      const type = String(payload.type || '').toLowerCase();
+      const entityType = String(payload.entity_type || '').toLowerCase();
+      const entityId = String(payload.entity_id || '').trim();
+      const actorId = String(payload.actor_id || '').trim();
+
+      if (!videoId && entityId && (entityType === 'video' || type === 'like' || type === 'comment' || type === 'new_post')) {
+        videoId = entityId;
+        openComments =
+          openComments ||
+          Boolean(payload.open_comments) ||
+          type === 'reply' ||
+          type === 'comment';
+      }
+      if (!liveId && entityId && (entityType === 'live' || type === 'live' || type === 'gift')) {
+        liveId = entityId;
+      }
+      if (!tab && (type === 'message' || entityType === 'chat' || type === 'enquiry' || entityType === 'enquiry')) {
+        tab = 'chat';
+        if (!threadId && entityId && entityType === 'chat') threadId = entityId;
+        if (!peerId && actorId) peerId = actorId;
+      }
+      if (!profileId && (entityType === 'profile' || type === 'follow')) {
+        profileId = entityId || actorId;
+      }
+
+      if (videoId) {
+        setDeepLinkedVideoId(videoId);
+        if (openComments) {
+          setOpenCommentsSignal({ videoId, nonce: Date.now() });
+        }
+        setActiveTab('home');
+        return;
+      }
+
+      if (liveId) {
+        const live = state.liveStreams.find((l) => l.id === liveId);
+        if (live && live.isLive) {
+          setActiveLiveId(live.id);
+          return;
+        }
+        if (profileId || actorId) {
+          setProfileModalTab('profile');
+          setProfileModalUserId(profileId || actorId);
+        }
+        return;
+      }
+
+      if (tab === 'chat') {
+        const existingThread = threadId
+          ? state.chats.find((c) => c.id === threadId)
+          : undefined;
+        if (existingThread) {
+          setActiveTab('chat');
+          setActiveThreadId(existingThread.id);
+        } else if (peerId && peerId !== currentUser?.id) {
+          void openChatWithUser(peerId, false);
+        } else {
+          setActiveTab('chat');
+        }
+        return;
+      }
+
+      if (tab === 'notifications') {
+        setShowNotifications(true);
+        return;
+      }
+
+      if (profileId) {
+        setProfileModalTab('profile');
+        setProfileModalUserId(profileId);
+      }
+    },
+    [currentUser?.id, state.chats, state.liveStreams]
+  );
+
+  const showPushToastMessage = useCallback(
+    (type: 'ok' | 'error', message: string) => {
+      setPushToast({ type, message });
+      window.setTimeout(() => {
+        setPushToast((prev) => (prev?.message === message ? null : prev));
+      }, 4000);
+    },
+    []
+  );
+
+  const handleEnablePushClick = useCallback(async () => {
+    if (!currentUser || pushEnabling) return;
+    setPushEnabling(true);
+    try {
+      const res = await enablePushNotifications(supabase, currentUser.id);
+      setPushPermission(getPushPermission());
+      if (res.ok) {
+        const existingPrefs: NotificationPreferences = currentUser.notificationPrefs || {
+          masterEnabled: true,
+          likes: true,
+          comments: true,
+          followers: true,
+          enquiries: true,
+          messages: true,
+          gifts: true,
+          live: true,
+          payments: true,
+          milestones: true,
+        };
+        if (existingPrefs.masterEnabled === false) {
+          const updatedPrefs: NotificationPreferences = {
+            ...existingPrefs,
+            masterEnabled: true,
+          };
+          setState((prev) => ({
+            ...prev,
+            users: prev.users.map((u) =>
+              u.id === currentUser.id ? { ...u, notificationPrefs: updatedPrefs } : u
+            ),
+          }));
+          void saveNotificationPreferencesToSupabase(currentUser.id, updatedPrefs);
+        }
+        showPushToastMessage('ok', 'Notifications enabled');
+      } else if (res.reason === 'unsupported') {
+        showPushToastMessage(
+          'error',
+          'Push notifications are not supported in this browser.'
+        );
+      } else if (res.reason === 'denied') {
+        showPushToastMessage(
+          'error',
+          res.error || 'Notifications blocked in browser settings'
+        );
+      } else {
+        showPushToastMessage(
+          'error',
+          res.error || 'Could not enable push notifications.'
+        );
+      }
+    } finally {
+      setPushEnabling(false);
+    }
+  }, [currentUser, pushEnabling, showPushToastMessage]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncPermission = () => setPushPermission(getPushPermission());
+    window.addEventListener('focus', syncPermission);
+    return () => window.removeEventListener('focus', syncPermission);
+  }, []);
+
+  const pushDeepLinkHandledRef = useRef(false);
+  useEffect(() => {
+    if (!currentUser || pushDeepLinkHandledRef.current) return;
+    if (typeof window === 'undefined') return;
+    const isNotificationsPath =
+      window.location.pathname.replace(/\/+$/, '') === '/notifications';
+    const params = new URLSearchParams(window.location.search);
+    const hasPushParams =
+      isNotificationsPath ||
+      params.has('video') ||
+      params.has('live') ||
+      params.has('profile') ||
+      params.has('tab') ||
+      params.has('thread') ||
+      params.has('peer');
+    if (!hasPushParams) return;
+    pushDeepLinkHandledRef.current = true;
+    if (isNotificationsPath) {
+      setShowNotifications(true);
+      try {
+        window.history.replaceState({}, '', '/');
+      } catch {
+        // Ignore history API errors
+      }
+      return;
+    }
+    navigateFromPushData({ url: `${window.location.pathname}${window.location.search}` });
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch {
+      // Ignore history API errors
+    }
+  }, [currentUser, navigateFromPushData]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const msg = event.data as { type?: string; payload?: Record<string, unknown> } | null;
+      if (msg?.type === 'SPARK_PUSH_NAVIGATE' && msg.payload) {
+        const navPayload = msg.payload as Parameters<typeof navigateFromPushData>[0];
+        if (navPayload.url && navPayload.url.replace(/\/+$/, '') === '/notifications') {
+          setShowNotifications(true);
+          return;
+        }
+        navigateFromPushData(navPayload);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, [navigateFromPushData]);
 
   const handleSendBookingQuote = async (
     threadId: string,
@@ -2928,8 +4257,11 @@ export default function App() {
 
     const probe = document.createElement('video');
     probe.preload = 'metadata';
+    probe.muted = true;
     probe.onloadedmetadata = () => {
-      if (Number.isFinite(probe.duration) && probe.duration > 360) {
+      const dur = probe.duration;
+      probe.src = '';
+      if (Number.isFinite(dur) && dur > 360) {
         URL.revokeObjectURL(url);
         setPlusUploadError('Video is longer than 6 minutes. Please choose a video up to 6:00.');
         return;
@@ -2937,6 +4269,7 @@ export default function App() {
       openPreviewAndPost();
     };
     probe.onerror = () => {
+      probe.src = '';
       openPreviewAndPost();
     };
     probe.src = url;
@@ -3204,15 +4537,15 @@ export default function App() {
       const remoteRes = await saveVideoToSupabase(baseVideo, normalizedSourceFile);
       if (uploadRunIdRef.current !== jobId) return;
 
+      if (isSupabaseConfigured && !remoteRes.savedRemote) {
+        failJob(remoteRes.error || 'Could not save this video to Supabase. Please try again.');
+        return;
+      }
+
       // A server-local /uploads path is temporary on serverless hosts. Never publish it
       // unless the storage layer has replaced it with a durable public URL.
       if (remoteRes.videoUrl.startsWith('/uploads/')) {
         failJob('SPARK could not save this video to permanent storage. Please try again.');
-        return;
-      }
-
-      if (isSupabaseConfigured && !remoteRes.savedRemote) {
-        failJob(remoteRes.error || 'Could not save this video to Supabase. Please try again.');
         return;
       }
 
@@ -3256,6 +4589,20 @@ export default function App() {
       clearPendingUpload();
       setPendingUploadDraft(null);
       handleAnalyticsEvent('upload_success', finalVideo.id);
+
+      const uploadActor = getActorIdentity();
+      void notifyFollowersInSupabase({
+        actorId: uploaderUserId,
+        actorName: uploadActor.actorName,
+        actorAvatar: uploadActor.actorAvatar,
+        type: 'new_post',
+        title: 'New Video',
+        body: `${uploadActor.actorName} who you follow posted a new video. Tap to watch.`,
+        entityType: 'video',
+        entityId: finalVideo.id,
+      }).then((r) => {
+        if (!r.ok && r.error) setNotificationsError(r.error);
+      });
 
       updateJob({
         progress: 100,
@@ -3350,6 +4697,20 @@ export default function App() {
 
       // Best-effort sync to backend API only after permanent Supabase save succeeds
       api.post('/api/videos', persistedVideo).catch(() => {});
+
+      const pasteActor = getActorIdentity();
+      void notifyFollowersInSupabase({
+        actorId: currentUser.id,
+        actorName: pasteActor.actorName,
+        actorAvatar: pasteActor.actorAvatar,
+        type: 'new_post',
+        title: 'New Video',
+        body: `${pasteActor.actorName} who you follow posted a new video. Tap to watch.`,
+        entityType: 'video',
+        entityId: persistedVideo.id,
+      }).then((r) => {
+        if (!r.ok && r.error) setNotificationsError(r.error);
+      });
 
       setPasteTitle('');
       setPasteVideoUrl('');
@@ -3543,6 +4904,19 @@ export default function App() {
           : [createdLive, ...prev.liveStreams],
       }));
       void broadcastLiveRoomEvent({ action: 'start', stream: createdLive });
+      const liveActor = getActorIdentity();
+      void notifyFollowersInSupabase({
+        actorId: currentUser.id,
+        actorName: liveActor.actorName,
+        actorAvatar: liveActor.actorAvatar,
+        type: 'live',
+        title: 'Live Now',
+        body: `${liveActor.actorName} is live now. Tap to watch.`,
+        entityType: 'live',
+        entityId: createdLive.id,
+      }).then((r) => {
+        if (!r.ok && r.error) setNotificationsError(r.error);
+      });
       setActiveLiveId(createdLive.id);
     } catch {
       const fallbackLive: LiveStream = {
@@ -3571,6 +4945,19 @@ export default function App() {
         liveStreams: [fallbackLive, ...prev.liveStreams],
       }));
       void broadcastLiveRoomEvent({ action: 'start', stream: fallbackLive });
+      const liveActor = getActorIdentity();
+      void notifyFollowersInSupabase({
+        actorId: currentUser.id,
+        actorName: liveActor.actorName,
+        actorAvatar: liveActor.actorAvatar,
+        type: 'live',
+        title: 'Live Now',
+        body: `${liveActor.actorName} is live now. Tap to watch.`,
+        entityType: 'live',
+        entityId: fallbackLive.id,
+      }).then((r) => {
+        if (!r.ok && r.error) setNotificationsError(r.error);
+      });
       setActiveLiveId(fallbackLive.id);
     }
   };
@@ -3608,6 +4995,7 @@ export default function App() {
       ),
     }));
     void broadcastLiveRoomEvent({ action: 'end', liveId });
+    void deleteLiveGuestsForLiveInSupabase(liveId);
     api.post(`/api/live/${liveId}/end`).catch(() => {});
   };
 
@@ -3718,9 +5106,6 @@ export default function App() {
     if (!gift || !live) {
       return { ok: false, error: 'Gift or live room not found.' };
     }
-    if (currentUser.coins < gift.coins) {
-      return { ok: false, error: `Not enough coins. You need ${gift.coins} Coins.` };
-    }
 
     const res = await sendGiftInSupabase({
       receiverId: live.creatorId,
@@ -3732,29 +5117,36 @@ export default function App() {
     if (!res.ok) {
       return {
         ok: false,
-        error: res.error || 'Could not save gift in Supabase. Please try again.',
+        error: res.error || 'send_spark_gift failed in Supabase.',
       };
     }
 
-    const creatorShare = Math.floor(gift.coins / 2);
-    const sparkShare = gift.coins - creatorShare;
     const nextCoins =
-      typeof res.newCoins === 'number'
-        ? res.newCoins
-        : Math.max(0, currentUser.coins - gift.coins);
+      typeof res.newCoins === 'number' ? res.newCoins : currentUser.coins;
+    const nextEarnedCoins =
+      typeof res.newEarnedCoins === 'number'
+        ? res.newEarnedCoins
+        : (currentUser.earnedCoins ?? 0);
     const nextTotalGifted =
       typeof res.totalCoinsGifted === 'number'
         ? res.totalCoinsGifted
         : (currentUser.totalCoinsGifted || 0) + gift.coins;
     const gifterLv = getGifterLevel(nextTotalGifted).level;
 
+    walletSyncedRef.current = {
+      userId: currentUser.id,
+      coins: nextCoins,
+      earnedCoins: nextEarnedCoins,
+      totalCoinsGifted: nextTotalGifted,
+    };
+
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) => ({
         ...u,
         coins: u.id === currentUser.id ? nextCoins : u.coins,
+        earnedCoins: u.id === currentUser.id ? nextEarnedCoins : u.earnedCoins,
         totalCoinsGifted: u.id === currentUser.id ? nextTotalGifted : u.totalCoinsGifted,
-        diamonds: u.id === live.creatorId ? u.diamonds + creatorShare : u.diamonds,
         totalGiftsReceived:
           u.id === live.creatorId ? u.totalGiftsReceived + 1 : u.totalGiftsReceived,
       })),
@@ -3762,8 +5154,6 @@ export default function App() {
         l.id === liveId
           ? {
               ...l,
-              diamondsEarned: l.diamondsEarned + creatorShare,
-              sparkEarned: l.sparkEarned + sparkShare,
               giftsCount: l.giftsCount + 1,
               roseGoalCount:
                 gift.id === 'rose' ? (l.roseGoalCount || 0) + 1 : l.roseGoalCount,
@@ -3783,6 +5173,25 @@ export default function App() {
       ),
     }));
 
+    if (live.creatorId !== currentUser.id) {
+      const giftActor = getActorIdentity();
+      void createNotificationInSupabase({
+        userId: live.creatorId,
+        actorId: giftActor.actorId,
+        actorName: giftActor.actorName,
+        actorAvatar: giftActor.actorAvatar,
+        type: 'gift',
+        title: 'Gift Received',
+        body: `${giftActor.actorName} sent you ${gift.emoji} ${gift.name}`,
+        entityType: 'live',
+        entityId: liveId,
+        dedupKey: res.gift?.id || `${giftId}-${Date.now()}`,
+      }).then((r) => {
+        if (!r.ok && r.error) setNotificationsError(r.error);
+      });
+    }
+
+    void refreshUserWallet(currentUser.id);
     return { ok: true, giftId: res.gift?.id };
   };
 
@@ -3905,14 +5314,71 @@ export default function App() {
 
   // Notifications
   const handleMarkAllNotificationsRead = () => {
+    if (currentUser) {
+      void markAllNotificationsReadInSupabase(currentUser.id).then((res) => {
+        if (!res.ok && res.error) setNotificationsError(res.error);
+      });
+    }
     setState((prev) => ({
       ...prev,
       notifications: prev.notifications.map((n) => ({ ...n, read: true })),
     }));
   };
 
+  useEffect(() => {
+    if (!showNotifications || unreadNotificationsCount === 0) return;
+    handleMarkAllNotificationsRead();
+  }, [showNotifications]);
+
+  useEffect(() => {
+    if (authHydrating || !currentUser || showPushPrompt) return;
+    if (isNamePromptDismissed(currentUser.id)) return;
+    if (needsDisplayNamePrompt(currentUser)) {
+      setShowNamePrompt(true);
+    }
+  }, [authHydrating, currentUser?.id, currentUser?.name, showPushPrompt]);
+
+  const handleSavePromptedName = async (
+    trimmedName: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!currentUser) return { ok: false, error: 'Please sign in first.' };
+    const syncRes = await syncProfileMetadataToSupabase(currentUser.id, {
+      name: trimmedName,
+    });
+    if (!syncRes.ok && syncRes.error) {
+      return { ok: false, error: syncRes.error };
+    }
+    if (supabase) {
+      try {
+        await supabase.auth.updateUser({
+          data: { name: trimmedName, full_name: trimmedName },
+        });
+      } catch {
+        // Non-blocking metadata sync
+      }
+    }
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id ? { ...u, name: trimmedName } : u
+      ),
+    }));
+    writeSavedAccountHint({
+      ...currentUser,
+      name: trimmedName,
+      phone: currentUser.email || currentUser.phone,
+    });
+    void api.patch('/api/profile', { name: trimmedName }).catch(() => {});
+    markNamePromptDismissed(currentUser.id);
+    setShowNamePrompt(false);
+    return { ok: true };
+  };
+
   const handleClickNotification = (item: NotificationItem) => {
     if (currentUser) {
+      void markNotificationReadInSupabase(item.id, currentUser.id).then((res) => {
+        if (!res.ok && res.error) setNotificationsError(res.error);
+      });
       void markSupabaseInboxNotificationRead(item.id, currentUser.id);
     }
     setState((prev) => ({
@@ -3922,28 +5388,89 @@ export default function App() {
       ),
     }));
     setShowNotifications(false);
-    if (item.targetLiveId) {
-      const live = state.liveStreams.find((l) => l.id === item.targetLiveId && l.isLive);
-      if (live) setActiveLiveId(live.id);
-    } else if (item.type === 'enquiry' || item.targetEnquiryId) {
+
+    const videoTargetId =
+      item.entityType === 'video'
+        ? item.entityId || item.targetVideoId
+        : item.targetVideoId;
+    const liveTargetId =
+      item.entityType === 'live'
+        ? item.entityId || item.targetLiveId
+        : item.targetLiveId;
+    const threadTargetId =
+      item.entityType === 'chat'
+        ? item.entityId || item.targetThreadId
+        : item.targetThreadId;
+    const profileTargetId =
+      item.entityType === 'profile'
+        ? item.entityId || item.actorId || item.targetUserId
+        : item.actorId || item.targetUserId;
+
+    if (videoTargetId && (item.entityType === 'video' || item.type === 'like' || item.type === 'comment' || item.type === 'new_post')) {
+      setDeepLinkedVideoId(videoTargetId);
+      if (item.type === 'reply' || item.type === 'comment') {
+        setOpenCommentsSignal({ videoId: videoTargetId, nonce: Date.now() });
+      }
+      setActiveTab('home');
+      return;
+    }
+
+    if (liveTargetId && (item.entityType === 'live' || item.type === 'live' || item.type === 'gift')) {
+      const live = state.liveStreams.find((l) => l.id === liveTargetId);
+      if (live && live.isLive) {
+        setActiveLiveId(live.id);
+        return;
+      }
+      if (profileTargetId) {
+        setProfileModalTab('profile');
+        setProfileModalUserId(profileTargetId);
+      }
+      return;
+    }
+
+    if (item.type === 'enquiry' || item.type === 'reply' || item.entityType === 'enquiry' || item.targetEnquiryId) {
       setActiveTab('chat');
-    } else if (item.type === 'message') {
-      const existingByThread = item.targetThreadId
-        ? state.chats.find((c) => c.id === item.targetThreadId)
+      return;
+    }
+
+    if (item.type === 'message' || item.entityType === 'chat') {
+      const existingByThread = threadTargetId
+        ? state.chats.find((c) => c.id === threadTargetId)
         : undefined;
       if (existingByThread) {
         markThreadMessagesAsRead(existingByThread);
         setActiveTab('chat');
         setActiveThreadId(existingByThread.id);
-      } else if (item.targetUserId && item.targetUserId !== currentUser?.id) {
-        void openChatWithUser(item.targetUserId, false);
+      } else if (profileTargetId && profileTargetId !== currentUser?.id) {
+        void openChatWithUser(profileTargetId, false);
       } else {
         setActiveTab('chat');
       }
-    } else if (item.targetUserId) {
-      setProfileModalUserId(item.targetUserId);
+      return;
+    }
+
+    if (profileTargetId) {
+      setProfileModalTab('profile');
+      setProfileModalUserId(profileTargetId);
     }
   };
+
+  if (isUnknownRoute) {
+    return (
+      <NotFoundPage
+        onGoHome={() => {
+          try {
+            window.history.pushState({}, '', '/');
+          } catch {
+            // Ignore history API errors
+          }
+          setIsUnknownRoute(false);
+          setDeepLinkedVideoId(null);
+          setActiveTab('home');
+        }}
+      />
+    );
+  }
 
   if (!currentUser && (showSplash || (authHydrating && !deepLinkedVideoId))) {
     return <SplashScreen onFinish={() => setShowSplash(false)} />;
@@ -3963,8 +5490,40 @@ export default function App() {
     return <AuthScreen savedAccountHint={readSavedAccountHint()} />;
   }
 
+  const buildFallbackUser = (userId: string): User => {
+    const matchedLive = state.liveStreams.find((l) => l.creatorId === userId);
+    const name = matchedLive?.creatorName || 'SPARK Creator';
+    const handleSlug =
+      name
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '')
+        .slice(0, 14) || 'creator';
+    return {
+      id: userId,
+      name,
+      handle: `@${handleSlug}`,
+      phone: '',
+      role: 'creator',
+      country: currentUser.country || 'Uganda',
+      avatar: matchedLive?.creatorAvatar || matchedLive?.coverImage || '',
+      bio: '',
+      skills: [],
+      rating: 0,
+      reviewsCount: 0,
+      verifiedJobsCount: 0,
+      followersCount: 0,
+      followingIds: [],
+      savedVideoIds: [],
+      coins: 0,
+      diamonds: matchedLive?.diamondsEarned || 0,
+      totalGiftsReceived: matchedLive?.giftsCount || 0,
+      online: Boolean(matchedLive?.isLive),
+      lastSeen: matchedLive?.isLive ? 'Live now' : 'Recently',
+    };
+  };
+
   const modalCreator = profileModalUserId
-    ? state.users.find((u) => u.id === profileModalUserId) || null
+    ? state.users.find((u) => u.id === profileModalUserId) || buildFallbackUser(profileModalUserId)
     : null;
   const modalCreatorLive = modalCreator
     ? state.liveStreams.find((l) => l.creatorId === modalCreator.id && l.isLive)
@@ -4001,24 +5560,8 @@ export default function App() {
     ? state.videos.find((v) => v.id === boostVideoId) || null
     : null;
 
-  // Filter out hidden videos, banned creators, and blocked users from public feeds
-  const blockedSet = new Set(currentUser.blockedUserIds || []);
-  const publicVideos = state.videos.filter((v) => {
-    if (v.isHidden) return false;
-    if (blockedSet.has(v.creatorId)) return false;
-    const creator = state.users.find((u) => u.id === v.creatorId);
-    return !creator?.isBanned;
-  });
-
-  const publicUsers = state.users.filter(
-    (u) => !u.isBanned && !blockedSet.has(u.id)
-  );
-  const publicLiveStreams = state.liveStreams.filter(
-    (l) => !blockedSet.has(l.creatorId)
-  );
-
   const enquiryCreator = enquiryCreatorId
-    ? state.users.find((u) => u.id === enquiryCreatorId) || null
+    ? state.users.find((u) => u.id === enquiryCreatorId) || buildFallbackUser(enquiryCreatorId)
     : null;
 
   const themeClass =
@@ -4112,11 +5655,29 @@ export default function App() {
                 Notifications
               </span>
               {unreadNotificationsCount > 0 && (
-                <span className="px-2 py-0.5 rounded-full bg-[#7C3AED] text-white text-[11px] font-bold tabular-nums">
+                <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[11px] font-bold tabular-nums">
                   {unreadNotificationsCount}
                 </span>
               )}
             </button>
+
+            {currentUser && pushPermission === 'default' && (
+              <button
+                type="button"
+                disabled={pushEnabling}
+                onClick={() => void handleEnablePushClick()}
+                className="w-full min-h-[40px] px-3.5 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 flex items-center gap-2.5 text-xs font-bold text-white transition-colors"
+              >
+                <Bell className="h-4 w-4 shrink-0" />
+                {pushEnabling ? 'Enabling...' : 'Enable notifications'}
+              </button>
+            )}
+
+            {currentUser && pushPermission === 'denied' && (
+              <p className="px-3.5 text-[11px] text-zinc-500">
+                Notifications blocked in browser settings
+              </p>
+            )}
 
             {activeTab !== 'home' && (
               <button
@@ -4161,6 +5722,12 @@ export default function App() {
             src={currentUser.avatar}
             name={currentUser.name}
             email={currentUser.email}
+            hasActiveStatus={activeStatusUserIds.has(currentUser.id)}
+            onStatusClick={
+              activeStatusUserIds.has(currentUser.id)
+                ? () => setStatusViewerUserId(currentUser.id)
+                : undefined
+            }
             className="h-10 w-10 rounded-full object-cover"
           />
           <div className="min-w-0">
@@ -4179,6 +5746,21 @@ export default function App() {
 
       {/* Main Content Stage */}
       <main className="flex-1 min-h-0 relative overflow-hidden">
+        {supabaseActionError && (
+          <div className="absolute top-3 left-3 right-3 z-50 rounded-2xl bg-red-950/95 border border-red-500/60 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-2xl">
+            <p className="text-xs font-semibold text-red-200 break-words">
+              {supabaseActionError}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSupabaseActionError(null)}
+              aria-label="Dismiss error"
+              className="h-7 w-7 rounded-lg bg-red-900/60 text-red-200 hover:text-white flex items-center justify-center shrink-0"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         {pendingUploadDraft && !backgroundUpload && activeTab !== 'create' && studioOverlay === 'none' && (
           <div className="absolute top-3 left-3 right-3 z-30 rounded-2xl bg-zinc-950/95 border border-[#FF8A00]/50 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-xl">
             <div className="min-w-0">
@@ -4221,7 +5803,7 @@ export default function App() {
             users={publicUsers}
             videos={publicVideos}
             uploadedSounds={state.uploadedSounds || []}
-            stories={state.stories.filter((s) => !blockedSet.has(s.creatorId))}
+            stories={publicStories}
             liveStreams={publicLiveStreams}
             unreadNotificationsCount={unreadNotificationsCount}
             activeVideoId={deepLinkedVideoId}
@@ -4229,10 +5811,13 @@ export default function App() {
             onRetryBackgroundUpload={handleRetryBackgroundUpload}
             onDismissBackgroundUpload={handleDismissBackgroundUpload}
             pinnedPostedVideoSignal={pinnedPostedVideoSignal}
+            openCommentsSignal={openCommentsSignal}
             onToggleLike={handleToggleLike}
             onToggleSave={handleToggleSaveVideo}
             onAddComment={handleAddComment}
+            onToggleCommentLike={handleToggleCommentLike}
             onDeleteComment={handleDeleteComment}
+            onLoadVideoComments={handleLoadVideoComments}
             onEditVideo={handleEditVideo}
             onDeleteOwnVideo={handleDeleteOwnVideo}
             onTrackVideoView={handleTrackVideoView}
@@ -4248,6 +5833,9 @@ export default function App() {
             onStartLive={handleStartLive}
             onOpenBoost={(videoId) => setBoostVideoId(videoId)}
             onOpenNotifications={() => setShowNotifications(true)}
+            pushPermission={pushPermission}
+            pushEnabling={pushEnabling}
+            onEnablePush={() => void handleEnablePushClick()}
             onHashtagClick={(tag) => {
               setDiscoverInitialQuery(tag);
               setActiveTab('discover');
@@ -4275,6 +5863,8 @@ export default function App() {
             videosLoading={videosLoading}
             videosError={videosError}
             onRetryLoadVideos={() => void loadRemoteVideosFromSupabase(currentUser.id)}
+            activeStatusUserIds={activeStatusUserIds}
+            onOpenStatus={(uid) => setStatusViewerUserId(uid)}
             dataSaver={dataSaver}
             tapToPlayVideos={tapToPlayVideos}
             isSplashVisible={showSplash}
@@ -4311,6 +5901,8 @@ export default function App() {
               setCreateInitialSoundId(undefined);
               setActiveTab('create');
             }}
+            activeStatusUserIds={activeStatusUserIds}
+            onOpenStatus={(uid) => setStatusViewerUserId(uid)}
             dataSaver={dataSaver}
           />
         )}
@@ -4353,6 +5945,9 @@ export default function App() {
             onReplyEnquiry={handleReplyEnquiry}
             onUpdateEnquiryStatus={handleUpdateEnquiryStatus}
             onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+            pushPermission={pushPermission}
+            pushEnabling={pushEnabling}
+            onEnablePush={() => void handleEnablePushClick()}
             onClickNotification={handleClickNotification}
             onOpenProfile={(userId) => {
               setProfileModalTab('profile');
@@ -4388,6 +5983,7 @@ export default function App() {
               setProfileModalUserId(userId);
             }}
             onUpdateProfile={handleUpdateProfile}
+            onToggleMasterNotifications={handleToggleMasterNotifications}
             onChangePassword={handleChangePassword}
             onDeleteAccount={handleDeleteAccount}
             onCashOut={handleCashOut}
@@ -4398,6 +5994,9 @@ export default function App() {
             }}
             videosLoading={videosLoading}
             videosError={videosError}
+            walletLoading={walletLoading}
+            walletError={walletError}
+            onRefreshWallet={() => void refreshUserWallet(currentUser.id)}
             onRetryLoadVideos={() => void loadRemoteVideosFromSupabase(currentUser.id)}
             onOpenAddVideoUrl={() => {
               setPlusUploadError(null);
@@ -4419,6 +6018,10 @@ export default function App() {
                 tapToPlayVideos: !prev.tapToPlayVideos,
               }))
             }
+            activeStatuses={activeStatusVideos}
+            activeStatusUserIds={activeStatusUserIds}
+            onOpenStatus={(uid) => setStatusViewerUserId(uid)}
+            onUploadStatusVideo={handleUploadStatusVideo}
           />
         )}
       </main>
@@ -4501,6 +6104,7 @@ export default function App() {
             src={currentUser.avatar}
             name={currentUser.name}
             email={currentUser.email}
+            hasActiveStatus={activeStatusUserIds.has(currentUser.id)}
             className={`h-6 w-6 rounded-full object-cover ${
               activeTab === 'profile' ? 'ring-2 ring-white' : 'opacity-85'
             }`}
@@ -4520,6 +6124,8 @@ export default function App() {
           chats={state.chats}
           activeLive={modalCreatorLive}
           initialTab={profileModalTab}
+          hasActiveStatus={activeStatusUserIds.has(modalCreator.id)}
+          onOpenStatus={(uid) => setStatusViewerUserId(uid)}
           onClose={() => setProfileModalUserId(null)}
           onHireMe={(creatorId) => openChatWithUser(creatorId, true)}
           onSendEnquiry={(creatorId) => {
@@ -4563,6 +6169,8 @@ export default function App() {
           userVideos={publicVideos.filter((v) => v.creatorId === currentUser.id)}
           paymentReceipts={state.paymentReceipts || []}
           isHost={activeLive.creatorId === currentUser.id}
+          activeStatusUserIds={activeStatusUserIds}
+          onOpenStatus={(uid) => setStatusViewerUserId(uid)}
           onClose={() => setActiveLiveId(null)}
           onEndLive={handleEndLive}
           onSendHeart={handleLiveHeart}
@@ -4577,13 +6185,39 @@ export default function App() {
           onUpdateLiveVideo={handleUpdateLiveVideo}
           onPaymentReceiptConfirmed={handlePaymentReceiptConfirmed}
           onOpenWallet={() => setShowWallet(true)}
+          walletLoading={walletLoading}
+          walletError={walletError}
+          onRefreshWallet={() => void refreshUserWallet(currentUser.id)}
           dataSaver={dataSaver}
         />
       )}
 
+      {statusViewerUserId && (() => {
+        const userStatuses = activeStatusVideos.filter((s) => s.userId === statusViewerUserId);
+        if (userStatuses.length === 0) return null;
+        const statusOwner =
+          state.users.find((u) => u.id === statusViewerUserId) ||
+          buildFallbackUser(statusViewerUserId);
+        return (
+          <StatusViewerModal
+            user={statusOwner}
+            statuses={userStatuses}
+            currentUserId={currentUser.id}
+            onClose={() => setStatusViewerUserId(null)}
+            onToggleLike={handleToggleStatusLike}
+            onDeleteStatus={
+              statusOwner.id === currentUser.id ? handleDeleteStatusVideo : undefined
+            }
+          />
+        );
+      })()}
+
       {showWallet && (
         <WalletModal
           currentUser={currentUser}
+          walletLoading={walletLoading}
+          walletError={walletError}
+          onRefreshWallet={() => void refreshUserWallet(currentUser.id)}
           paymentReceipts={state.paymentReceipts || []}
           onClose={() => setShowWallet(false)}
           onBuyCoins={handleBuyCoins}
@@ -4594,10 +6228,46 @@ export default function App() {
       {showNotifications && (
         <NotificationsModal
           notifications={state.notifications}
+          users={state.users}
           notificationPrefs={currentUser.notificationPrefs}
+          errorMessage={notificationsError}
           onClose={() => setShowNotifications(false)}
           onMarkAllRead={handleMarkAllNotificationsRead}
           onClickNotification={handleClickNotification}
+          pushPermission={pushPermission}
+          pushEnabling={pushEnabling}
+          onEnablePush={() => void handleEnablePushClick()}
+        />
+      )}
+
+      {showPushPrompt && currentUser && (
+        <PushPromptModal
+          onAllow={async () => {
+            const res = await handleToggleMasterNotifications(true);
+            markSignupPushPromptDismissed(currentUser.id);
+            if (res.ok && !res.warning) {
+              setShowPushPrompt(false);
+            }
+            return res;
+          }}
+          onSkip={() => {
+            markSignupPushPromptDismissed(currentUser.id);
+            setShowPushPrompt(false);
+          }}
+        />
+      )}
+
+      {showNamePrompt && currentUser && !showPushPrompt && (
+        <NamePromptModal
+          role={currentUser.role}
+          initialName={
+            needsDisplayNamePrompt(currentUser) ? '' : currentUser.name
+          }
+          onSave={handleSavePromptedName}
+          onDismiss={() => {
+            markNamePromptDismissed(currentUser.id);
+            setShowNamePrompt(false);
+          }}
         />
       )}
 
@@ -4894,6 +6564,24 @@ export default function App() {
         <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-full bg-emerald-600 text-white text-xs font-bold shadow-2xl flex items-center gap-2 pointer-events-none animate-slide-up">
           <CheckCircle2 className="h-4 w-4" />
           <span>{postBannerToast}</span>
+        </div>
+      )}
+
+      {pushToast && (
+        <div
+          role="status"
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-[130] max-w-[calc(100%-32px)] px-4 py-2.5 rounded-full text-white text-xs font-bold shadow-2xl flex items-center gap-2 ${
+            pushToast.type === 'ok'
+              ? 'bg-emerald-600 border border-emerald-400/40'
+              : 'bg-rose-600 border border-rose-400/40'
+          }`}
+        >
+          {pushToast.type === 'ok' ? (
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+          ) : (
+            <AlertCircle className="h-4 w-4 shrink-0" />
+          )}
+          <span className="truncate">{pushToast.message}</span>
         </div>
       )}
 

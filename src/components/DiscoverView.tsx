@@ -38,6 +38,8 @@ interface DiscoverViewProps {
   onSelectVideo: (videoId?: string) => void;
   onUseSound: (soundId: string) => void;
   onRemixVideo: (video: VideoPost, type: 'duet' | 'stitch') => void;
+  activeStatusUserIds?: Set<string>;
+  onOpenStatus?: (userId: string) => void;
   dataSaver?: boolean;
 }
 
@@ -54,6 +56,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   onSelectVideo,
   onUseSound,
   onRemixVideo,
+  activeStatusUserIds,
+  onOpenStatus,
   dataSaver = true,
 }) => {
   const [query, setQuery] = useState(initialSearch);
@@ -202,6 +206,12 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             src={creator.avatar}
             name={creator.name}
             email={creator.email}
+            hasActiveStatus={Boolean(activeStatusUserIds?.has(creator.id))}
+            onStatusClick={
+              activeStatusUserIds?.has(creator.id) && onOpenStatus
+                ? () => onOpenStatus(creator.id)
+                : undefined
+            }
             className="h-14 w-14 rounded-2xl object-cover border border-zinc-800 shrink-0"
           />
           <div className="min-w-0">
@@ -417,6 +427,12 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                         src={creator.avatar}
                         name={creator.name}
                         email={creator.email}
+                        hasActiveStatus={Boolean(activeStatusUserIds?.has(creator.id))}
+                        onStatusClick={
+                          activeStatusUserIds?.has(creator.id) && onOpenStatus
+                            ? () => onOpenStatus(creator.id)
+                            : undefined
+                        }
                         className="h-10 w-10 rounded-full object-cover border border-[#8000FF]"
                       />
                       <div className="min-w-0">
@@ -646,9 +662,17 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       <p className="text-xs font-semibold text-white line-clamp-1">
                         {vid.caption}
                       </p>
-                      <p className="text-[10px] text-zinc-300 truncate">
-                        {creator?.name} · {vid.category}
-                      </p>
+                      <div className="flex items-center gap-1 text-[10px] text-zinc-300 truncate">
+                        <span className="truncate">{creator?.name}</span>
+                        {creator && (
+                          <VerifiedBadge
+                            followersCount={creator.followersCount}
+                            isVerified={creator.isVerified}
+                            size="sm"
+                          />
+                        )}
+                        <span className="shrink-0">· {vid.category}</span>
+                      </div>
                     </div>
                   </button>
                 );
@@ -730,9 +754,18 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                         <p className="text-xs font-semibold text-white line-clamp-2">
                           {vid.caption}
                         </p>
-                        <div className="flex items-center justify-between text-[11px] text-zinc-300">
-                          <span className="truncate">
-                            {creator?.name} {creator ? getCountryFlag(creator.country) : ''}
+                        <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-300">
+                          <span className="flex items-center gap-1 min-w-0">
+                            <span className="truncate">
+                              {creator?.name} {creator ? getCountryFlag(creator.country) : ''}
+                            </span>
+                            {creator && (
+                              <VerifiedBadge
+                                followersCount={creator.followersCount}
+                                isVerified={creator.isVerified}
+                                size="sm"
+                              />
+                            )}
                           </span>
                           <span className="flex items-center gap-1 tabular-nums shrink-0">
                             <Heart className="h-3 w-3" />

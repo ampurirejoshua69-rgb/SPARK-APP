@@ -13,7 +13,7 @@ export const VerifiedBadge: React.FC<VerifiedBadgeProps> = ({
 }) => {
   const gradientId = useId();
   const isGold = followersCount >= 1_000_000;
-  if (isVerified === false && !isGold) {
+  if (!isVerified && !isGold) {
     return null;
   }
   const dim = size === 'md' ? 'h-5 w-5' : 'h-4 w-4';

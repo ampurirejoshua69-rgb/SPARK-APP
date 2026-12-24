@@ -582,7 +582,11 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
                     <span className="font-display font-bold text-sm text-white truncate">
                       {creatorName}
                     </span>
-                    <VerifiedBadge followersCount={creator?.followersCount || 0} size="sm" />
+                    <VerifiedBadge
+                      followersCount={creator?.followersCount || 0}
+                      isVerified={creator?.isVerified}
+                      size="sm"
+                    />
                   </div>
                   <p className="text-[11px] text-zinc-300 truncate">{creatorHandle}</p>
                 </div>

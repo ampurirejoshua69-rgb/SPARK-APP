@@ -44,6 +44,8 @@ interface CreatorProfileModalProps {
   onAddReview: (creatorId: string, rating: number, comment: string) => void;
   onReportCreator?: (creatorId: string, reason: string) => void;
   onSelectVideo?: (videoId: string) => void;
+  hasActiveStatus?: boolean;
+  onOpenStatus?: (userId: string) => void;
   dataSaver?: boolean;
 }
 
@@ -66,6 +68,8 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
   onAddReview,
   onReportCreator,
   onSelectVideo,
+  hasActiveStatus = false,
+  onOpenStatus,
   dataSaver = true,
 }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'business'>(initialTab);
@@ -286,6 +290,12 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                   src={creator.avatar}
                   name={creator.name}
                   email={creator.email}
+                  hasActiveStatus={hasActiveStatus}
+                  onStatusClick={
+                    hasActiveStatus && onOpenStatus
+                      ? () => onOpenStatus(creator.id)
+                      : undefined
+                  }
                   className="h-14 w-14 rounded-full object-cover border-2 border-[#8000FF] shrink-0"
                 />
                 <div className="min-w-0 flex-1">
@@ -450,6 +460,12 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                     src={creator.avatar}
                     name={creator.name}
                     email={creator.email}
+                    hasActiveStatus={hasActiveStatus}
+                    onStatusClick={
+                      hasActiveStatus && onOpenStatus
+                        ? () => onOpenStatus(creator.id)
+                        : undefined
+                    }
                     className="h-24 w-24 rounded-full object-cover border-2 border-[#8000FF]"
                   />
                   {creator.online && (

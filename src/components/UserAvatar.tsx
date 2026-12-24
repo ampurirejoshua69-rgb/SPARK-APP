@@ -23,6 +23,9 @@ export function resolveSupabaseDisplayName(
   if (fullName) return fullName;
   const metaName = typeof meta.name === 'string' ? meta.name.trim() : '';
   if (metaName) return metaName;
+  const displayName =
+    typeof meta.display_name === 'string' ? meta.display_name.trim() : '';
+  if (displayName) return displayName;
   const email = (user?.email || '').trim();
   if (email.includes('@')) {
     const prefix = email.split('@')[0].trim();
@@ -53,6 +56,8 @@ interface UserAvatarProps {
   alt?: string;
   className?: string;
   textClassName?: string;
+  hasActiveStatus?: boolean;
+  onStatusClick?: () => void;
 }
 
 export const UserAvatar: React.FC<UserAvatarProps> = ({
@@ -62,6 +67,8 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   alt,
   className = 'h-10 w-10 rounded-full object-cover',
   textClassName,
+  hasActiveStatus = false,
+  onStatusClick,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const trimmedSrc = (src || '').trim();
@@ -70,12 +77,44 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
     setImgFailed(false);
   }, [trimmedSrc]);
 
-  if (trimmedSrc && !imgFailed) {
+  const statusRingClass = hasActiveStatus
+    ? 'ring-[3px] ring-[#8000FF] ring-offset-2 ring-offset-black'
+    : '';
+  const combinedClassName = `${className} ${statusRingClass}${
+    hasActiveStatus && onStatusClick ? ' cursor-pointer' : ''
+  }`.trim();
+
+  const wrapStatusClick = (node: React.ReactNode) => {
+    if (!hasActiveStatus || !onStatusClick) return node;
     return (
+      <span
+        role="button"
+        tabIndex={0}
+        aria-label={`View ${name || 'user'} status videos`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onStatusClick();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            onStatusClick();
+          }
+        }}
+        className="inline-flex shrink-0 rounded-full cursor-pointer"
+      >
+        {node}
+      </span>
+    );
+  };
+
+  if (trimmedSrc && !imgFailed) {
+    return wrapStatusClick(
       <img
         src={trimmedSrc}
         alt={alt || name || 'User avatar'}
-        className={className}
+        className={combinedClassName}
         referrerPolicy="no-referrer"
         onError={() => setImgFailed(true)}
       />
@@ -95,11 +134,11 @@ export const UserAvatar: React.FC<UserAvatarProps> = ({
   const resolvedTextClass =
     textClassName || (isSmall ? 'text-[10px]' : isLarge ? 'text-2xl' : 'text-xs');
 
-  return (
+  return wrapStatusClick(
     <div
       role="img"
       aria-label={alt || name || 'User initials'}
-      className={`${className} flex items-center justify-center bg-[#7C3AED]/25 text-[#E9D5FF] font-bold select-none shrink-0 ${resolvedTextClass}`}
+      className={`${combinedClassName} flex items-center justify-center bg-[#7C3AED]/25 text-[#E9D5FF] font-bold select-none shrink-0 ${resolvedTextClass}`}
     >
       {initials}
     </div>

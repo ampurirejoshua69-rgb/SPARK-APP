@@ -5,14 +5,20 @@ import {
   ChatAttachment,
   ChatMessage,
   ChatThread,
+  CommentItem,
   CountryCode,
   EncryptedChatAttachment,
   EncryptedChatEnvelope,
+  LiveGuest,
+  LiveGuestMode,
+  LiveGuestStatus,
   LiveStream,
   MessageReaction,
   NotificationItem,
   NotificationPreferences,
+  NotificationType,
   SoundTrack,
+  StatusVideoItem,
   User,
   UserRole,
   VideoCategory,
@@ -83,12 +89,12 @@ export function isValidRemoteVideoUrl(url: string): boolean {
   }
 }
 
-export async function uploadMediaToSupabaseStorage(
+export async function uploadMediaToSupabaseStorageWithError(
   fileOrBlobUrl: File | string,
   userId: string,
   folder: 'videos' | 'covers'
-): Promise<string | null> {
-  if (!supabase) return null;
+): Promise<{ url: string | null; error?: string }> {
+  if (!supabase) return { url: null, error: 'Supabase is not configured.' };
   try {
     let blob: Blob;
     let ext = folder === 'covers' ? 'jpg' : 'mp4';
@@ -99,13 +105,15 @@ export async function uploadMediaToSupabaseStorage(
         !fileOrBlobUrl.startsWith('data:') &&
         !fileOrBlobUrl.startsWith('/uploads/')
       ) {
-        return fileOrBlobUrl;
+        return { url: fileOrBlobUrl };
       }
       const sourceUrl = fileOrBlobUrl.startsWith('/uploads/')
         ? new URL(fileOrBlobUrl, window.location.origin).toString()
         : fileOrBlobUrl;
       const res = await fetch(sourceUrl);
-      if (!res.ok) return null;
+      if (!res.ok) {
+        return { url: null, error: `Could not read temporary media file (${res.status}).` };
+      }
       blob = await res.blob();
       if (blob.type.includes('webm')) ext = 'webm';
       else if (blob.type.includes('quicktime')) ext = 'mov';
@@ -121,13 +129,30 @@ export async function uploadMediaToSupabaseStorage(
       .from('videos')
       .upload(filePath, blob, { upsert: false, contentType: blob.type || undefined });
 
-    if (error) return null;
+    if (error) {
+      return { url: null, error: error.message || 'Storage upload denied.' };
+    }
 
     const { data } = supabase.storage.from('videos').getPublicUrl(filePath);
-    return data?.publicUrl || null;
-  } catch {
-    return null;
+    return {
+      url: data?.publicUrl || null,
+      error: data?.publicUrl ? undefined : 'Storage public URL was not returned.',
+    };
+  } catch (err) {
+    return {
+      url: null,
+      error: err instanceof Error ? err.message : 'Storage upload failed.',
+    };
   }
+}
+
+export async function uploadMediaToSupabaseStorage(
+  fileOrBlobUrl: File | string,
+  userId: string,
+  folder: 'videos' | 'covers'
+): Promise<string | null> {
+  const res = await uploadMediaToSupabaseStorageWithError(fileOrBlobUrl, userId, folder);
+  return res.url;
 }
 
 export async function uploadAndNormalizeVideoToServer(
@@ -300,17 +325,20 @@ export async function saveVideoToSupabase(
       isCloudinaryUrl(finalVideoUrl) ||
       (isValidRemoteVideoUrl(finalVideoUrl) && !finalVideoUrl.startsWith('blob:'));
 
+    let storageUploadError: string | undefined;
     if (!hasPermanentUrl) {
       if (sourceFile) {
-        const uploadedUrl = await uploadMediaToSupabaseStorage(sourceFile, authedUserId, 'videos');
-        if (uploadedUrl) finalVideoUrl = uploadedUrl;
+        const uploaded = await uploadMediaToSupabaseStorageWithError(sourceFile, authedUserId, 'videos');
+        if (uploaded.url) finalVideoUrl = uploaded.url;
+        else if (uploaded.error) storageUploadError = uploaded.error;
       } else if (
         finalVideoUrl.startsWith('blob:') ||
         finalVideoUrl.startsWith('data:') ||
         finalVideoUrl.startsWith('/uploads/')
       ) {
-        const uploadedUrl = await uploadMediaToSupabaseStorage(finalVideoUrl, authedUserId, 'videos');
-        if (uploadedUrl) finalVideoUrl = uploadedUrl;
+        const uploaded = await uploadMediaToSupabaseStorageWithError(finalVideoUrl, authedUserId, 'videos');
+        if (uploaded.url) finalVideoUrl = uploaded.url;
+        else if (uploaded.error) storageUploadError = uploaded.error;
       }
     }
 
@@ -333,7 +361,9 @@ export async function saveVideoToSupabase(
         savedRemote: false,
         videoUrl: finalVideoUrl,
         coverUrl: finalCoverUrl,
-        error: 'Enter a valid http(s) video URL or wait for upload to complete.',
+        error: storageUploadError
+          ? `Video storage upload failed: ${storageUploadError}`
+          : 'Enter a valid http(s) video URL or wait for upload to complete.',
       };
     }
 
@@ -370,14 +400,26 @@ export async function saveVideoToSupabase(
     };
 
     // Match the public.videos schema (id, user_id, title, video_url, thumbnail_url, created_at) first.
+    // Use INSERT (not UPSERT) so Postgres does not require UPDATE privileges for new video uploads.
     let { error } = await supabase
       .from('videos')
-      .upsert(canonicalPayload, { onConflict: 'id' });
+      .insert(canonicalPayload);
     if (error && /(title|thumbnail_url)/i.test(error.message) && /column|schema cache|does not exist/i.test(error.message)) {
       const retryLegacy = await supabase
         .from('videos')
-        .upsert(legacyBasePayload, { onConflict: 'id' });
+        .insert(legacyBasePayload);
       error = retryLegacy.error;
+    } else if (error?.code === '23505') {
+      const retryUpdate = await supabase
+        .from('videos')
+        .update({
+          title: cleanTitle,
+          video_url: persistableUrl,
+          thumbnail_url: persistableThumb,
+        })
+        .eq('id', video.id)
+        .eq('user_id', authedUserId);
+      error = retryUpdate.error;
     }
 
     if (error) {
@@ -676,6 +718,9 @@ export function loadAppState(): AppState {
         const seedMatch = INITIAL_APP_STATE.users.find((su) => su.id === u.id);
         return {
           ...u,
+          coins: 0,
+          earnedCoins: 0,
+          totalCoinsGifted: 0,
           country: u.country || 'Uganda',
           savedVideoIds: Array.isArray(u.savedVideoIds) ? u.savedVideoIds : [],
           isBanned: Boolean(u.isBanned),
@@ -701,11 +746,6 @@ export function loadAppState(): AppState {
         repostedByIds: Array.isArray(v.repostedByIds) ? v.repostedByIds : [],
       }));
 
-    const now = Date.now();
-    const activeStories = Array.isArray(parsed.stories)
-      ? parsed.stories.filter((s) => s.expiresAt > now)
-      : [];
-
     const normalizedLiveStreams = Array.isArray(parsed.liveStreams)
       ? parsed.liveStreams.map((l) => ({
           ...l,
@@ -724,7 +764,7 @@ export function loadAppState(): AppState {
       tapToPlayVideos: Boolean(parsed.tapToPlayVideos),
       users: normalizedUsers,
       videos: normalizedVideos,
-      stories: activeStories,
+      stories: [],
       liveStreams: normalizedLiveStreams,
       cashOuts: Array.isArray(parsed.cashOuts) ? parsed.cashOuts : INITIAL_APP_STATE.cashOuts,
       reviews: Array.isArray(parsed.reviews) ? parsed.reviews : INITIAL_APP_STATE.reviews,
@@ -740,7 +780,17 @@ export function loadAppState(): AppState {
 
 export function saveAppState(state: AppState): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const sanitizedState: AppState = {
+      ...state,
+      stories: [],
+      users: state.users.map((u) => ({
+        ...u,
+        coins: 0,
+        earnedCoins: 0,
+        totalCoinsGifted: 0,
+      })),
+    };
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitizedState));
   } catch {
     // Ignore storage quota errors cleanly
   }
@@ -796,7 +846,8 @@ export function registerUserInDb(
     followersCount: 1,
     followingIds: ['creator-zara'],
     savedVideoIds: [],
-    coins: 100,
+    coins: 0,
+    earnedCoins: 0,
     diamonds: 0,
     realEarningsUgx: 0,
     totalGiftsReceived: 0,
@@ -901,11 +952,12 @@ export function mapSupabaseAuthUserToSparkUser(
     rating: 0,
     reviewsCount: 0,
     verifiedJobsCount: 0,
-    followersCount: 1,
-    followingIds: ['creator-zara'],
+    followersCount: 0,
+    followingIds: [],
     savedVideoIds: [],
     blockedUserIds: [],
-    coins: 100,
+    coins: 0,
+    earnedCoins: 0,
     diamonds: 0,
     realEarningsUgx: 0,
     totalGiftsReceived: 0,
@@ -916,6 +968,21 @@ export function mapSupabaseAuthUserToSparkUser(
     businessLocation: country,
     businessPhotos: [],
     services: [],
+    notificationPrefs:
+      typeof meta.allow_spark_notifications === 'boolean'
+        ? {
+            masterEnabled: meta.allow_spark_notifications,
+            likes: true,
+            comments: true,
+            followers: true,
+            enquiries: true,
+            messages: true,
+            gifts: true,
+            live: true,
+            payments: true,
+            milestones: true,
+          }
+        : undefined,
   };
 }
 
@@ -2782,15 +2849,52 @@ export async function fetchNotificationPreferencesFromSupabase(
   try {
     const { data: sessData } = await supabase.auth.getSession();
     if (sessData.session?.user?.id !== userId) return null;
+    const metaAllow = (sessData.session.user.user_metadata || {}).allow_spark_notifications;
+    let masterEnabled = metaAllow !== false;
+
+    // Prefer profiles.notifications_enabled as the authoritative backend flag
+    try {
+      const { data: profileRow, error: profileErr } = await supabase
+        .from('profiles')
+        .select('notifications_enabled')
+        .eq('id', userId)
+        .maybeSingle();
+      if (
+        !profileErr &&
+        profileRow &&
+        typeof (profileRow as { notifications_enabled?: unknown }).notifications_enabled === 'boolean'
+      ) {
+        masterEnabled = Boolean(
+          (profileRow as { notifications_enabled: boolean }).notifications_enabled
+        );
+      }
+    } catch {
+      // Fall back to auth user metadata if column isn't reachable
+    }
+
     const { data, error } = await supabase
       .from('notification_preferences')
       .select('likes, comments, followers, enquiries, messages, gifts, live, payments, milestones')
       .eq('user_id', userId)
       .maybeSingle();
 
-    if (error || !data) return null;
+    if (error || !data) {
+      return {
+        masterEnabled,
+        likes: true,
+        comments: true,
+        followers: true,
+        enquiries: true,
+        messages: true,
+        gifts: true,
+        live: true,
+        payments: true,
+        milestones: true,
+      };
+    }
     const row = data as Partial<NotificationPreferences>;
     return {
+      masterEnabled,
       likes: row.likes !== false,
       comments: row.comments !== false,
       followers: row.followers !== false,
@@ -2814,6 +2918,25 @@ export async function saveNotificationPreferencesToSupabase(
   try {
     const { data: sessData } = await supabase.auth.getSession();
     if (sessData.session?.user?.id !== userId) return { ok: true };
+
+    if (typeof prefs.masterEnabled === 'boolean') {
+      const { error: authErr } = await supabase.auth.updateUser({
+        data: { allow_spark_notifications: prefs.masterEnabled },
+      });
+      if (authErr) return { ok: false, error: formatSupabaseError(authErr) };
+
+      const { error: profileErr } = await supabase
+        .from('profiles')
+        .update({
+          notifications_enabled: prefs.masterEnabled,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', userId);
+      if (profileErr) {
+        return { ok: false, error: formatSupabaseError(profileErr) };
+      }
+    }
+
     const { error } = await supabase.from('notification_preferences').upsert(
       {
         user_id: userId,
@@ -2830,12 +2953,74 @@ export async function saveNotificationPreferencesToSupabase(
       },
       { onConflict: 'user_id' }
     );
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: formatSupabaseError(error) };
     return { ok: true };
   } catch (err) {
     return {
       ok: false,
       error: err instanceof Error ? err.message : 'Unable to save notification preferences.',
+    };
+  }
+}
+
+export async function savePushSubscriptionToSupabase(payload: {
+  userId: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userAgent?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  const userId = payload.userId.trim();
+  const endpoint = payload.endpoint.trim();
+  const p256dh = payload.p256dh.trim();
+  const auth = payload.auth.trim();
+  if (!userId || !endpoint || !p256dh || !auth) {
+    return { ok: false, error: 'Missing required push subscription fields.' };
+  }
+  try {
+    const { error } = await supabase.from('push_subscriptions').upsert(
+      {
+        user_id: userId,
+        endpoint,
+        p256dh,
+        auth,
+        user_agent: (payload.userAgent || '').slice(0, 500),
+      },
+      { onConflict: 'endpoint' }
+    );
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save push subscription in Supabase.',
+    };
+  }
+}
+
+export async function deletePushSubscriptionFromSupabase(
+  userId: string,
+  endpoint?: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  if (!userId) return { ok: false, error: 'Missing user ID.' };
+  try {
+    let query = supabase.from('push_subscriptions').delete().eq('user_id', userId);
+    if (endpoint && endpoint.trim()) {
+      query = query.eq('endpoint', endpoint.trim());
+    }
+    const { error } = await query;
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete push subscription from Supabase.',
     };
   }
 }
@@ -2852,6 +3037,7 @@ export interface SupabaseGiftRow {
 
 export interface SupabaseWalletState {
   coins: number;
+  earnedCoins: number;
   totalCoinsGifted: number;
 }
 
@@ -2876,13 +3062,18 @@ export async function fetchUserWalletFromSupabase(
 ): Promise<{ wallet: SupabaseWalletState | null; error: string | null }> {
   if (!supabase) return { wallet: null, error: 'Supabase is not configured.' };
   try {
-    const { data: authData } = await supabase.auth.getUser();
-    const resolvedUserId = userId || authData?.user?.id || '';
-    if (!resolvedUserId) return { wallet: null, error: null };
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError && !userId) {
+      return { wallet: null, error: formatSupabaseError(authError) };
+    }
+    const resolvedUserId = authData?.user?.id || userId || '';
+    if (!resolvedUserId) {
+      return { wallet: null, error: 'Please sign in with Supabase to view your coin balance.' };
+    }
 
     const { data, error } = await supabase
       .from('user_wallets')
-      .select('user_id, coins, total_coins_gifted')
+      .select('user_id, coins, earned_coins, total_coins_gifted')
       .eq('user_id', resolvedUserId)
       .maybeSingle();
 
@@ -2891,27 +3082,11 @@ export async function fetchUserWalletFromSupabase(
     }
 
     if (!data) {
-      // Provision starter balance for this user if row does not exist yet
-      const { data: inserted, error: insertErr } = await supabase
-        .from('user_wallets')
-        .upsert(
-          {
-            user_id: resolvedUserId,
-            coins: 100,
-            total_coins_gifted: 0,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'user_id' }
-        )
-        .select('user_id, coins, total_coins_gifted')
-        .single();
-      if (insertErr) {
-        return { wallet: null, error: formatSupabaseError(insertErr) };
-      }
       return {
         wallet: {
-          coins: Number(inserted?.coins ?? 100),
-          totalCoinsGifted: Number(inserted?.total_coins_gifted ?? 0),
+          coins: 0,
+          earnedCoins: 0,
+          totalCoinsGifted: 0,
         },
         error: null,
       };
@@ -2920,6 +3095,7 @@ export async function fetchUserWalletFromSupabase(
     return {
       wallet: {
         coins: Number((data as { coins?: number }).coins ?? 0),
+        earnedCoins: Number((data as { earned_coins?: number }).earned_coins ?? 0),
         totalCoinsGifted: Number((data as { total_coins_gifted?: number }).total_coins_gifted ?? 0),
       },
       error: null,
@@ -2940,6 +3116,7 @@ export async function sendGiftInSupabase(params: {
 }): Promise<{
   ok: boolean;
   newCoins?: number;
+  newEarnedCoins?: number;
   totalCoinsGifted?: number;
   gift?: SupabaseGiftRow;
   error?: string;
@@ -2951,7 +3128,12 @@ export async function sendGiftInSupabase(params: {
     const { data: authData, error: authError } = await supabase.auth.getUser();
     const senderId = authData?.user?.id || '';
     if (authError || !senderId) {
-      return { ok: false, error: 'Please log in with Supabase before sending a gift.' };
+      return {
+        ok: false,
+        error: authError
+          ? formatSupabaseError(authError)
+          : 'Please log in with Supabase before sending a gift.',
+      };
     }
 
     const coinCost = Math.floor(params.coins);
@@ -2970,19 +3152,70 @@ export async function sendGiftInSupabase(params: {
       return { ok: false, error: formatSupabaseError(error) };
     }
 
-    const row = Array.isArray(data) ? data[0] : data;
-    const newCoins = Number((row as { new_coins?: number } | null)?.new_coins ?? 0);
-    const totalCoinsGifted = Number(
-      (row as { new_total_gifted?: number } | null)?.new_total_gifted ?? 0
-    );
+    const row = (Array.isArray(data) ? data[0] : data) as
+      | {
+          ok?: boolean;
+          error?: string;
+          new_coins?: number;
+          new_earned_coins?: number;
+          new_total_gifted?: number;
+          gift_id?: string;
+        }
+      | null
+      | undefined;
+
+    if (row && typeof row === 'object' && (row.ok === false || row.error)) {
+      return {
+        ok: false,
+        error: String(row.error || 'send_spark_gift failed.'),
+      };
+    }
+
+    const hasNewCoins =
+      row !== null &&
+      row !== undefined &&
+      typeof row === 'object' &&
+      row.new_coins !== undefined &&
+      row.new_coins !== null &&
+      Number.isFinite(Number(row.new_coins));
+    const hasNewEarnedCoins =
+      row !== null &&
+      row !== undefined &&
+      typeof row === 'object' &&
+      row.new_earned_coins !== undefined &&
+      row.new_earned_coins !== null &&
+      Number.isFinite(Number(row.new_earned_coins));
+    const hasTotalGifted =
+      row !== null &&
+      row !== undefined &&
+      typeof row === 'object' &&
+      row.new_total_gifted !== undefined &&
+      row.new_total_gifted !== null &&
+      Number.isFinite(Number(row.new_total_gifted));
+
+    let newCoins = hasNewCoins ? Number(row!.new_coins) : undefined;
+    let newEarnedCoins = hasNewEarnedCoins ? Number(row!.new_earned_coins) : undefined;
+    let totalCoinsGifted = hasTotalGifted ? Number(row!.new_total_gifted) : undefined;
+
+    // Always verify against user_wallets if the RPC did not return explicit balance columns
+    if (newCoins === undefined || newEarnedCoins === undefined || totalCoinsGifted === undefined) {
+      const refreshed = await fetchUserWalletFromSupabase(senderId);
+      if (refreshed.wallet) {
+        if (newCoins === undefined) newCoins = refreshed.wallet.coins;
+        if (newEarnedCoins === undefined) newEarnedCoins = refreshed.wallet.earnedCoins;
+        if (totalCoinsGifted === undefined) totalCoinsGifted = refreshed.wallet.totalCoinsGifted;
+      }
+    }
+
     const giftId = String(
-      (row as { gift_id?: string } | null)?.gift_id ||
+      (row && typeof row === 'object' ? row.gift_id : undefined) ||
         `gift-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     );
 
     return {
       ok: true,
       newCoins,
+      newEarnedCoins,
       totalCoinsGifted,
       gift: {
         id: giftId,
@@ -3186,4 +3419,1404 @@ export function subscribeToLiveRoomsRealtime(
     void client.removeChannel(channel);
   };
 }
+
+interface SupabaseProfileRow {
+  id?: string;
+  name?: string | null;
+  avatar_url?: string | null;
+  country?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  followers_count?: number | string | null;
+  is_verified?: boolean | null;
+}
+
+function mapSupabaseProfileRow(row: SupabaseProfileRow, fallbackId = ''): Partial<User> {
+  const id = row.id || fallbackId;
+  const name = row.name?.trim() || 'SPARK Creator';
+  const handleSlug =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 16) || 'creator';
+  const followersCount = Math.max(0, Number(row.followers_count ?? 0) || 0);
+  const isVerified = Boolean(row.is_verified) || followersCount >= 1_000_000;
+  return {
+    id,
+    name,
+    handle: `@${handleSlug}`,
+    avatar: row.avatar_url || '',
+    country: (row.country as CountryCode) || 'Uganda',
+    phone: row.phone || '',
+    email: row.email || undefined,
+    followersCount,
+    isVerified,
+  };
+}
+
+export async function fetchProfileFromSupabase(
+  userId: string
+): Promise<Partial<User> | null> {
+  if (!supabase || !userId) return null;
+  try {
+    let res = await supabase
+      .from('profiles')
+      .select('id, name, avatar_url, country, phone, email, followers_count, is_verified')
+      .eq('id', userId)
+      .maybeSingle();
+    if (res.error && /(followers_count|is_verified)/i.test(res.error.message)) {
+      res = await supabase
+        .from('profiles')
+        .select('id, name, avatar_url, country, phone, email')
+        .eq('id', userId)
+        .maybeSingle();
+    }
+    if (res.error || !res.data) return null;
+    return mapSupabaseProfileRow(res.data as SupabaseProfileRow, userId);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAllProfilesFromSupabase(
+  limitCount = 200
+): Promise<{ profiles: Partial<User>[]; error: string | null }> {
+  if (!supabase) return { profiles: [], error: 'Supabase is not configured.' };
+  try {
+    let rows: SupabaseProfileRow[] = [];
+    let queryError: { message?: string; code?: string; hint?: string; details?: string } | null = null;
+    const primaryRes = await supabase
+      .from('profiles')
+      .select('id, name, avatar_url, country, phone, email, followers_count, is_verified')
+      .order('followers_count', { ascending: false })
+      .limit(limitCount);
+    if (primaryRes.error && /(followers_count|is_verified)/i.test(primaryRes.error.message)) {
+      const fallbackRes = await supabase
+        .from('profiles')
+        .select('id, name, avatar_url, country, phone, email')
+        .limit(limitCount);
+      queryError = fallbackRes.error;
+      rows = Array.isArray(fallbackRes.data) ? (fallbackRes.data as SupabaseProfileRow[]) : [];
+    } else {
+      queryError = primaryRes.error;
+      rows = Array.isArray(primaryRes.data) ? (primaryRes.data as SupabaseProfileRow[]) : [];
+    }
+    if (queryError) {
+      return { profiles: [], error: formatSupabaseError(queryError) };
+    }
+    return {
+      profiles: rows
+        .filter((r) => Boolean(r?.id))
+        .map((r) => mapSupabaseProfileRow(r)),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      profiles: [],
+      error: err instanceof Error ? err.message : 'Unable to load profiles from Supabase.',
+    };
+  }
+}
+
+export function subscribeToProfilesRealtime(
+  onProfileUpdate: (profile: Partial<User>) => void
+): () => void {
+  if (!supabase) return () => {};
+  const client = supabase;
+  const channel = client
+    .channel('spark-profiles-realtime')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'profiles' },
+      (payload) => {
+        const row = (payload.new || null) as SupabaseProfileRow | null;
+        if (row?.id) {
+          onProfileUpdate(mapSupabaseProfileRow(row));
+        }
+      }
+    )
+    .subscribe();
+  return () => {
+    void client.removeChannel(channel);
+  };
+}
+
+export async function fetchMyFollowingIdsFromSupabase(
+  userId: string
+): Promise<{ followingIds: string[]; error: string | null }> {
+  if (!supabase || !userId) return { followingIds: [], error: null };
+  try {
+    const { data, error } = await supabase
+      .from('user_follows')
+      .select('following_id')
+      .eq('follower_id', userId);
+    if (error) {
+      return { followingIds: [], error: formatSupabaseError(error) };
+    }
+    const ids = Array.isArray(data)
+      ? data
+          .map((r) => String((r as { following_id?: string }).following_id || ''))
+          .filter(Boolean)
+      : [];
+    return { followingIds: ids, error: null };
+  } catch (err) {
+    return {
+      followingIds: [],
+      error: err instanceof Error ? err.message : 'Unable to load following list from Supabase.',
+    };
+  }
+}
+
+export async function toggleFollowUserInSupabase(followingId: string): Promise<{
+  ok: boolean;
+  following?: boolean;
+  followersCount?: number;
+  isVerified?: boolean;
+  error?: string;
+}> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  if (!followingId) return { ok: false, error: 'Missing target user ID.' };
+  try {
+    const { data, error } = await supabase.rpc('toggle_spark_follow', {
+      p_following_id: followingId,
+    });
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    const row = Array.isArray(data)
+      ? (data[0] as {
+          following?: boolean;
+          followers_count?: number | string;
+          is_verified?: boolean;
+        } | null)
+      : (data as {
+          following?: boolean;
+          followers_count?: number | string;
+          is_verified?: boolean;
+        } | null);
+    if (!row) {
+      return { ok: false, error: 'Unexpected empty response from toggle_spark_follow.' };
+    }
+    const followersCount = Math.max(0, Number(row.followers_count ?? 0) || 0);
+    return {
+      ok: true,
+      following: Boolean(row.following),
+      followersCount,
+      isVerified: Boolean(row.is_verified) || followersCount >= 1_000_000,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update follow status in Supabase.',
+    };
+  }
+}
+
+// ============================================================================
+// FEATURE 1: Live Guest Chat (Supabase persistence + Realtime)
+// ============================================================================
+
+interface SupabaseLiveGuestRow {
+  id: string;
+  live_id: string;
+  host_id: string;
+  user_id: string;
+  name: string;
+  avatar?: string | null;
+  mode?: string | null;
+  status?: string | null;
+  is_muted?: boolean | null;
+  is_speaking?: boolean | null;
+  created_at?: string | null;
+}
+
+function mapSupabaseLiveGuestRow(row: SupabaseLiveGuestRow): LiveGuest {
+  const mode: LiveGuestMode = row.mode === 'voice' ? 'voice' : 'video';
+  const status: LiveGuestStatus =
+    row.status === 'invited' || row.status === 'requested' || row.status === 'joined'
+      ? row.status
+      : 'joined';
+  const parsedTime = row.created_at ? Date.parse(row.created_at) : Date.now();
+  return {
+    id: row.id,
+    liveId: row.live_id,
+    hostId: row.host_id,
+    userId: row.user_id,
+    name: row.name || 'Guest',
+    avatar: row.avatar || '',
+    mode,
+    status,
+    isMuted: Boolean(row.is_muted),
+    isSpeaking: Boolean(row.is_speaking),
+    joinedAt: Number.isFinite(parsedTime) ? parsedTime : Date.now(),
+  };
+}
+
+export async function fetchLiveGuestsFromSupabase(
+  liveId: string
+): Promise<{ guests: LiveGuest[]; error: string | null }> {
+  if (!supabase || !liveId) return { guests: [], error: null };
+  try {
+    const { data, error } = await supabase
+      .from('live_guests')
+      .select('id, live_id, host_id, user_id, name, avatar, mode, status, is_muted, is_speaking, created_at')
+      .eq('live_id', liveId)
+      .order('created_at', { ascending: true });
+    if (error) {
+      return { guests: [], error: formatSupabaseError(error) };
+    }
+    const rows = Array.isArray(data) ? (data as SupabaseLiveGuestRow[]) : [];
+    return {
+      guests: rows.filter((r) => Boolean(r?.id)).map(mapSupabaseLiveGuestRow),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      guests: [],
+      error: err instanceof Error ? err.message : 'Unable to load live guests from Supabase.',
+    };
+  }
+}
+
+export function subscribeToLiveGuestsRealtime(
+  liveId: string,
+  onSync: () => void
+): () => void {
+  if (!supabase || !liveId) return () => {};
+  const client = supabase;
+  const channel = client
+    .channel(`spark-live-guests-${liveId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'live_guests',
+        filter: `live_id=eq.${liveId}`,
+      },
+      () => {
+        onSync();
+      }
+    )
+    .subscribe();
+  return () => {
+    void client.removeChannel(channel);
+  };
+}
+
+export async function upsertLiveGuestInSupabase(payload: {
+  liveId: string;
+  hostId: string;
+  userId: string;
+  name: string;
+  avatar: string;
+  mode: LiveGuestMode;
+  status: LiveGuestStatus;
+}): Promise<{ ok: boolean; guest?: LiveGuest; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  try {
+    const rowId = `lg-${payload.liveId}-${payload.userId}`;
+    const { data, error } = await supabase
+      .from('live_guests')
+      .upsert(
+        {
+          id: rowId,
+          live_id: payload.liveId,
+          host_id: payload.hostId,
+          user_id: payload.userId,
+          name: payload.name,
+          avatar: payload.avatar || '',
+          mode: payload.mode,
+          status: payload.status,
+          is_muted: false,
+          is_speaking: payload.status === 'joined',
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'live_id,user_id' }
+      )
+      .select('id, live_id, host_id, user_id, name, avatar, mode, status, is_muted, is_speaking, created_at')
+      .single();
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return {
+      ok: true,
+      guest: mapSupabaseLiveGuestRow(data as SupabaseLiveGuestRow),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to save live guest in Supabase.',
+    };
+  }
+}
+
+export async function updateLiveGuestInSupabase(
+  guestId: string,
+  updates: {
+    status?: LiveGuestStatus;
+    mode?: LiveGuestMode;
+    isMuted?: boolean;
+    isSpeaking?: boolean;
+  }
+): Promise<{ ok: boolean; guest?: LiveGuest; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  try {
+    const patch: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+    if (updates.status !== undefined) patch.status = updates.status;
+    if (updates.mode !== undefined) patch.mode = updates.mode;
+    if (updates.isMuted !== undefined) patch.is_muted = updates.isMuted;
+    if (updates.isSpeaking !== undefined) patch.is_speaking = updates.isSpeaking;
+
+    const { data, error } = await supabase
+      .from('live_guests')
+      .update(patch)
+      .eq('id', guestId)
+      .select('id, live_id, host_id, user_id, name, avatar, mode, status, is_muted, is_speaking, created_at')
+      .single();
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return {
+      ok: true,
+      guest: mapSupabaseLiveGuestRow(data as SupabaseLiveGuestRow),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to update live guest in Supabase.',
+    };
+  }
+}
+
+export async function deleteLiveGuestInSupabase(
+  guestId: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  try {
+    const { error } = await supabase
+      .from('live_guests')
+      .delete()
+      .eq('id', guestId);
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to remove live guest in Supabase.',
+    };
+  }
+}
+
+// ============================================================================
+// FEATURE 3: WhatsApp-style Status Videos (<= 60s, 24h expiry, Supabase likes)
+// ============================================================================
+
+interface SupabaseStatusVideoRow {
+  id: string;
+  user_id: string;
+  video_url: string;
+  caption?: string | null;
+  duration_sec?: number | string | null;
+  likes_count?: number | string | null;
+  created_at?: string | null;
+  expires_at: string;
+}
+
+export async function fetchActiveStatusVideosFromSupabase(
+  currentUserId?: string | null
+): Promise<{ statuses: StatusVideoItem[]; error: string | null }> {
+  if (!supabase) return { statuses: [], error: 'Supabase is not configured.' };
+  try {
+    const nowIso = new Date().toISOString();
+    const { data, error } = await supabase
+      .from('status_videos')
+      .select('id, user_id, video_url, caption, duration_sec, likes_count, created_at, expires_at')
+      .gt('expires_at', nowIso)
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (error) {
+      return { statuses: [], error: formatSupabaseError(error) };
+    }
+    const rows = Array.isArray(data) ? (data as SupabaseStatusVideoRow[]) : [];
+    const nowMs = Date.now();
+    const activeRows = rows.filter((r) => {
+      if (!r?.id || !r?.video_url || !r?.expires_at) return false;
+      const exp = Date.parse(r.expires_at);
+      return Number.isFinite(exp) && exp > nowMs;
+    });
+
+    const likedSet = new Set<string>();
+    if (currentUserId && activeRows.length > 0) {
+      const statusIds = activeRows.map((r) => r.id);
+      const { data: likeRows } = await supabase
+        .from('status_video_likes')
+        .select('status_id')
+        .eq('user_id', currentUserId)
+        .in('status_id', statusIds);
+      if (Array.isArray(likeRows)) {
+        for (const lr of likeRows as Array<{ status_id?: string }>) {
+          if (lr?.status_id) likedSet.add(lr.status_id);
+        }
+      }
+    }
+
+    const statuses: StatusVideoItem[] = activeRows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      videoUrl: r.video_url,
+      caption: r.caption || '',
+      durationSec: Number(r.duration_sec ?? 0) || 0,
+      likesCount: Math.max(0, Number(r.likes_count ?? 0) || 0),
+      likedByMe: likedSet.has(r.id),
+      createdAt: r.created_at || new Date().toISOString(),
+      expiresAt: Date.parse(r.expires_at),
+    }));
+    return { statuses, error: null };
+  } catch (err) {
+    return {
+      statuses: [],
+      error: err instanceof Error ? err.message : 'Unable to load status videos from Supabase.',
+    };
+  }
+}
+
+export async function createStatusVideoInSupabase(payload: {
+  userId: string;
+  videoUrl: string;
+  caption?: string;
+  durationSec: number;
+}): Promise<{ ok: boolean; status?: StatusVideoItem; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  if (!Number.isFinite(payload.durationSec) || payload.durationSec <= 0) {
+    return { ok: false, error: 'Could not determine video duration.' };
+  }
+  if (payload.durationSec > 60) {
+    return {
+      ok: false,
+      error: `Status videos must be 1 minute (60 seconds) or below. Selected video is ${Math.ceil(payload.durationSec)}s.`,
+    };
+  }
+  try {
+    const expiresAtIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const { data, error } = await supabase
+      .from('status_videos')
+      .insert({
+        user_id: payload.userId,
+        video_url: payload.videoUrl,
+        caption: (payload.caption || '').trim(),
+        duration_sec: Math.round(payload.durationSec * 10) / 10,
+        expires_at: expiresAtIso,
+      })
+      .select('id, user_id, video_url, caption, duration_sec, likes_count, created_at, expires_at')
+      .single();
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    const row = data as SupabaseStatusVideoRow;
+    return {
+      ok: true,
+      status: {
+        id: row.id,
+        userId: row.user_id,
+        videoUrl: row.video_url,
+        caption: row.caption || '',
+        durationSec: Number(row.duration_sec ?? payload.durationSec),
+        likesCount: Math.max(0, Number(row.likes_count ?? 0) || 0),
+        likedByMe: false,
+        createdAt: row.created_at || new Date().toISOString(),
+        expiresAt: Date.parse(row.expires_at),
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to save status video in Supabase.',
+    };
+  }
+}
+
+export async function deleteStatusVideoInSupabase(
+  statusId: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  try {
+    const { error } = await supabase
+      .from('status_videos')
+      .delete()
+      .eq('id', statusId);
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to delete status video in Supabase.',
+    };
+  }
+}
+
+export async function toggleStatusVideoLikeInSupabase(statusId: string): Promise<{
+  ok: boolean;
+  liked?: boolean;
+  likesCount?: number;
+  error?: string;
+}> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  try {
+    const { data, error } = await supabase.rpc('toggle_status_video_like', {
+      p_status_id: statusId,
+    });
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    const row = Array.isArray(data)
+      ? (data[0] as { liked?: boolean; likes_count?: number | string } | null)
+      : (data as { liked?: boolean; likes_count?: number | string } | null);
+    if (!row) {
+      return { ok: false, error: 'Unexpected empty response from toggle_status_video_like.' };
+    }
+    return {
+      ok: true,
+      liked: Boolean(row.liked),
+      likesCount: Math.max(0, Number(row.likes_count ?? 0) || 0),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to like status video in Supabase.',
+    };
+  }
+}
+
+export function subscribeToStatusVideosRealtime(onChange: () => void): () => void {
+  if (!supabase) return () => {};
+  const client = supabase;
+  const channel = client
+    .channel('spark-status-videos-realtime')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'status_videos' },
+      () => onChange()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'status_video_likes' },
+      () => onChange()
+    )
+    .subscribe();
+  return () => {
+    void client.removeChannel(channel);
+  };
+}
+
+export async function ensureProfileRowInSupabase(profile: {
+  id: string;
+  name: string;
+  avatarUrl?: string;
+  country?: string;
+  phone?: string;
+  email?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !profile.id) return { ok: false };
+  try {
+    const { error } = await supabase.from('profiles').upsert(
+      {
+        id: profile.id,
+        name: profile.name || 'SPARK User',
+        avatar_url: profile.avatarUrl || null,
+        country: profile.country || 'Uganda',
+        phone: profile.phone || null,
+        email: profile.email || null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id', ignoreDuplicates: true }
+    );
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to ensure profile in Supabase.',
+    };
+  }
+}
+
+export async function syncProfileMetadataToSupabase(
+  userId: string,
+  updates: {
+    name?: string;
+    avatarUrl?: string;
+    country?: string;
+  }
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !userId) return { ok: false };
+  const patch: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (updates.name !== undefined) patch.name = updates.name.trim();
+  if (updates.avatarUrl !== undefined) patch.avatar_url = updates.avatarUrl || null;
+  if (updates.country !== undefined) patch.country = updates.country;
+  if (Object.keys(patch).length <= 1) return { ok: true };
+  try {
+    const { error } = await supabase.from('profiles').update(patch).eq('id', userId);
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to update profile in Supabase.',
+    };
+  }
+}
+
+export async function deleteLiveGuestsForLiveInSupabase(
+  liveId: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !liveId) return { ok: false };
+  try {
+    const { error } = await supabase.from('live_guests').delete().eq('live_id', liveId);
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to clear live guests in Supabase.',
+    };
+  }
+}
+
+// ============================================================================
+// PHASE 1: In-App Notifications (public.notifications + Realtime)
+// ============================================================================
+
+export interface SupabaseNotificationRow {
+  id: string;
+  user_id: string;
+  actor_id?: string | null;
+  actor_name?: string | null;
+  actor_avatar?: string | null;
+  type: string;
+  title?: string | null;
+  body?: string | null;
+  entity_type?: string | null;
+  entity_id?: string | null;
+  is_read?: boolean | null;
+  created_at?: string | null;
+}
+
+export function formatRelativeNotificationTime(isoOrDate?: string | null): string {
+  if (!isoOrDate) return 'Just now';
+  const ts = Date.parse(isoOrDate);
+  if (!Number.isFinite(ts)) return 'Just now';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 45) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay}d ago`;
+  const diffWeek = Math.floor(diffDay / 7);
+  if (diffWeek < 5) return `${diffWeek}w ago`;
+  return new Date(ts).toLocaleDateString();
+}
+
+function normalizeNotificationType(raw: string): NotificationType {
+  switch (raw) {
+    case 'like':
+    case 'comment':
+    case 'reply':
+    case 'follow':
+    case 'follower':
+    case 'message':
+    case 'new_post':
+    case 'enquiry':
+    case 'gift':
+    case 'live':
+    case 'payment':
+    case 'milestone':
+      return raw;
+    default:
+      return 'message';
+  }
+}
+
+export function mapSupabaseNotificationRow(row: SupabaseNotificationRow): NotificationItem {
+  const type = normalizeNotificationType(String(row.type || 'message'));
+  const entityType = String(row.entity_type || '').trim();
+  const entityId = String(row.entity_id || '').trim();
+  const actorId = row.actor_id ? String(row.actor_id) : undefined;
+  const actorName = (row.actor_name || '').trim();
+  const actorAvatar = (row.actor_avatar || '').trim();
+
+  const targetVideoId =
+    entityType === 'video' || type === 'like' || type === 'comment' || type === 'new_post'
+      ? entityId || undefined
+      : undefined;
+  const targetLiveId =
+    entityType === 'live' || type === 'live' || type === 'gift'
+      ? entityId || undefined
+      : undefined;
+  const targetThreadId =
+    entityType === 'chat' || type === 'message'
+      ? entityId || undefined
+      : undefined;
+  const targetEnquiryId =
+    entityType === 'enquiry' || type === 'enquiry' || type === 'reply'
+      ? entityId || undefined
+      : undefined;
+  const targetUserId =
+    entityType === 'profile' || type === 'follow' || type === 'follower'
+      ? entityId || actorId
+      : actorId;
+
+  return {
+    id: String(row.id),
+    type,
+    title: (row.title || '').trim(),
+    body: (row.body || '').trim(),
+    time: formatRelativeNotificationTime(row.created_at),
+    read: Boolean(row.is_read),
+    recipientUserId: String(row.user_id),
+    actorId,
+    actorName,
+    actorAvatar: actorAvatar || undefined,
+    entityType: entityType || undefined,
+    entityId: entityId || undefined,
+    createdAt: row.created_at || undefined,
+    targetUserId,
+    targetThreadId,
+    targetLiveId,
+    targetVideoId,
+    targetEnquiryId,
+    senderName: actorName || undefined,
+    senderAvatar: actorAvatar || undefined,
+  };
+}
+
+export async function fetchNotificationsFromSupabase(
+  userId: string,
+  limitCount = 100
+): Promise<{ notifications: NotificationItem[]; error: string | null }> {
+  if (!supabase || !userId) return { notifications: [], error: null };
+  try {
+    const { data, error } = await supabase
+      .from('notifications')
+      .select(
+        'id, user_id, actor_id, actor_name, actor_avatar, type, title, body, entity_type, entity_id, is_read, created_at'
+      )
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .limit(limitCount);
+
+    if (error) {
+      return { notifications: [], error: formatSupabaseError(error) };
+    }
+    const rows = Array.isArray(data) ? (data as SupabaseNotificationRow[]) : [];
+    const seen = new Set<string>();
+    const mapped: NotificationItem[] = [];
+    for (const row of rows) {
+      if (!row?.id || seen.has(row.id)) continue;
+      if (row.actor_id && row.actor_id === row.user_id) continue;
+      seen.add(row.id);
+      mapped.push(mapSupabaseNotificationRow(row));
+    }
+    return { notifications: mapped, error: null };
+  } catch (err) {
+    return {
+      notifications: [],
+      error: err instanceof Error ? err.message : 'Unable to load notifications from Supabase.',
+    };
+  }
+}
+
+export function subscribeToNotificationsRealtime(
+  userId: string,
+  handlers: {
+    onInsert: (item: NotificationItem) => void;
+    onUpdate: (item: NotificationItem) => void;
+  }
+): () => void {
+  if (!supabase || !userId) return () => {};
+  const client = supabase;
+  const channel = client
+    .channel(`spark-notifications-${userId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'notifications',
+        filter: `user_id=eq.${userId}`,
+      },
+      (payload) => {
+        const row = payload.new as SupabaseNotificationRow | undefined;
+        if (!row?.id) return;
+        if (row.actor_id && row.actor_id === row.user_id) return;
+        handlers.onInsert(mapSupabaseNotificationRow(row));
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'notifications',
+        filter: `user_id=eq.${userId}`,
+      },
+      (payload) => {
+        const row = payload.new as SupabaseNotificationRow | undefined;
+        if (!row?.id) return;
+        handlers.onUpdate(mapSupabaseNotificationRow(row));
+      }
+    )
+    .subscribe();
+
+  return () => {
+    void client.removeChannel(channel);
+  };
+}
+
+const sessionSingleEmitKeys = new Set<string>();
+const recentNotificationEmitTimestamps = new Map<string, number>();
+
+export async function createNotificationInSupabase(payload: {
+  userId: string;
+  actorId: string;
+  actorName: string;
+  actorAvatar?: string;
+  type: 'like' | 'comment' | 'reply' | 'follow' | 'message' | 'new_post' | 'live' | 'gift';
+  title: string;
+  body: string;
+  entityType: 'video' | 'chat' | 'profile' | 'live' | 'gift' | 'enquiry';
+  entityId: string;
+  dedupKey?: string;
+}): Promise<{ ok: boolean; skipped?: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  const receiverId = (payload.userId || '').trim();
+  const actorId = (payload.actorId || '').trim();
+  // Never notify myself about my own actions
+  if (!receiverId || !actorId || receiverId === actorId) {
+    return { ok: true, skipped: true };
+  }
+
+  const actorName = (payload.actorName || '').trim() || 'User';
+  const actorAvatar = (payload.actorAvatar || '').trim();
+  const entityId = (payload.entityId || '').trim();
+
+  // Deduplication against double-taps, toggles, and re-renders
+  const isSinglePerTarget =
+    payload.type === 'like' ||
+    payload.type === 'follow' ||
+    payload.type === 'new_post' ||
+    payload.type === 'live';
+
+  const singleKey = `${receiverId}:${actorId}:${payload.type}:${payload.entityType}:${entityId}`;
+  if (isSinglePerTarget) {
+    if (sessionSingleEmitKeys.has(singleKey)) {
+      return { ok: true, skipped: true };
+    }
+    sessionSingleEmitKeys.add(singleKey);
+  } else {
+    const timedKey = `${singleKey}:${payload.dedupKey || payload.body.slice(0, 64)}`;
+    const now = Date.now();
+    const prevTs = recentNotificationEmitTimestamps.get(timedKey);
+    if (prevTs && now - prevTs < 3500) {
+      return { ok: true, skipped: true };
+    }
+    recentNotificationEmitTimestamps.set(timedKey, now);
+    if (recentNotificationEmitTimestamps.size > 300) {
+      const oldest = recentNotificationEmitTimestamps.keys().next().value;
+      if (oldest) recentNotificationEmitTimestamps.delete(oldest);
+    }
+  }
+
+  const rowPayload = {
+    user_id: receiverId,
+    actor_id: actorId,
+    actor_name: actorName,
+    actor_avatar: actorAvatar,
+    type: payload.type,
+    title: payload.title.trim(),
+    body: payload.body.trim(),
+    entity_type: payload.entityType,
+    entity_id: entityId,
+    is_read: false,
+  };
+
+  try {
+    let { error } = await supabase.from('notifications').insert(rowPayload);
+    if (error && /null value in column "id"/i.test(error.message || '')) {
+      const retry = await supabase.from('notifications').insert({
+        id:
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        ...rowPayload,
+      });
+      error = retry.error;
+    }
+    if (error) {
+      if (isSinglePerTarget) sessionSingleEmitKeys.delete(singleKey);
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return { ok: true };
+  } catch (err) {
+    if (isSinglePerTarget) sessionSingleEmitKeys.delete(singleKey);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to save notification in Supabase.',
+    };
+  }
+}
+
+export async function notifyFollowersInSupabase(payload: {
+  actorId: string;
+  actorName: string;
+  actorAvatar?: string;
+  type: 'new_post' | 'live';
+  title: string;
+  body: string;
+  entityType: 'video' | 'live';
+  entityId: string;
+}): Promise<{ ok: boolean; count: number; error?: string }> {
+  if (!supabase) return { ok: false, count: 0, error: 'Supabase is not configured.' };
+  const actorId = (payload.actorId || '').trim();
+  const entityId = (payload.entityId || '').trim();
+  if (!actorId || !entityId) return { ok: true, count: 0 };
+
+  const batchKey = `followers:${actorId}:${payload.type}:${entityId}`;
+  if (sessionSingleEmitKeys.has(batchKey)) {
+    return { ok: true, count: 0 };
+  }
+  sessionSingleEmitKeys.add(batchKey);
+
+  const actorName = (payload.actorName || '').trim() || 'User';
+  const actorAvatar = (payload.actorAvatar || '').trim();
+
+  try {
+    const { data: followRows, error: followErr } = await supabase
+      .from('user_follows')
+      .select('follower_id')
+      .eq('following_id', actorId);
+
+    if (followErr) {
+      sessionSingleEmitKeys.delete(batchKey);
+      return { ok: false, count: 0, error: formatSupabaseError(followErr) };
+    }
+
+    const followerIds = Array.from(
+      new Set(
+        (Array.isArray(followRows) ? followRows : [])
+          .map((r) => String((r as { follower_id?: string }).follower_id || '').trim())
+          .filter((fid) => Boolean(fid) && fid !== actorId)
+      )
+    );
+
+    if (followerIds.length === 0) {
+      return { ok: true, count: 0 };
+    }
+
+    const rows = followerIds.map((followerId) => ({
+      user_id: followerId,
+      actor_id: actorId,
+      actor_name: actorName,
+      actor_avatar: actorAvatar,
+      type: payload.type,
+      title: payload.title.trim(),
+      body: payload.body.trim(),
+      entity_type: payload.entityType,
+      entity_id: entityId,
+      is_read: false,
+    }));
+
+    let { error: insertErr } = await supabase.from('notifications').insert(rows);
+    if (insertErr && /null value in column "id"/i.test(insertErr.message || '')) {
+      const rowsWithId = rows.map((r, idx) => ({
+        id:
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 8)}`,
+        ...r,
+      }));
+      const retry = await supabase.from('notifications').insert(rowsWithId);
+      insertErr = retry.error;
+    }
+
+    if (insertErr) {
+      sessionSingleEmitKeys.delete(batchKey);
+      return { ok: false, count: 0, error: formatSupabaseError(insertErr) };
+    }
+    return { ok: true, count: rows.length };
+  } catch (err) {
+    sessionSingleEmitKeys.delete(batchKey);
+    return {
+      ok: false,
+      count: 0,
+      error: err instanceof Error ? err.message : 'Unable to notify followers in Supabase.',
+    };
+  }
+}
+
+export async function markNotificationReadInSupabase(
+  notificationId: string,
+  userId: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !notificationId || !userId) return { ok: false };
+  try {
+    const { error } = await supabase
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('id', notificationId)
+      .eq('user_id', userId);
+    if (error) return { ok: false, error: formatSupabaseError(error) };
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to mark notification as read.',
+    };
+  }
+}
+
+export async function markAllNotificationsReadInSupabase(
+  userId: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !userId) return { ok: false };
+  try {
+    const { error } = await supabase
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('user_id', userId)
+      .eq('is_read', false);
+    if (error) return { ok: false, error: formatSupabaseError(error) };
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to mark all notifications as read.',
+    };
+  }
+}
+
+// ============================================================================
+// Nested Video Comments & Replies (public.video_comments + video_comment_likes)
+// ============================================================================
+
+export interface SupabaseVideoCommentRow {
+  id: string;
+  video_id: string;
+  user_id: string;
+  user_name?: string | null;
+  user_handle?: string | null;
+  user_avatar?: string | null;
+  text?: string | null;
+  parent_id?: string | null;
+  reply_to_user_id?: string | null;
+  reply_to_username?: string | null;
+  likes_count?: number | string | null;
+  is_deleted?: boolean | null;
+  created_at?: string | null;
+}
+
+export function mapSupabaseVideoCommentRow(
+  row: SupabaseVideoCommentRow,
+  likedSet?: Set<string>
+): CommentItem {
+  const isDeleted = Boolean(row.is_deleted);
+  const rawName = (row.user_name || '').trim() || 'User';
+  const rawHandle =
+    (row.user_handle || '').trim() ||
+    `@${rawName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'user'}`;
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    userName: isDeleted ? 'Deleted' : rawName,
+    userHandle: rawHandle,
+    userAvatar: isDeleted ? '' : (row.user_avatar || '').trim(),
+    text: isDeleted ? 'Comment deleted' : String(row.text || ''),
+    createdAt: formatRelativeNotificationTime(row.created_at),
+    createdAtIso: row.created_at || undefined,
+    parentId: row.parent_id ? String(row.parent_id) : null,
+    replyToUserId: row.reply_to_user_id ? String(row.reply_to_user_id) : null,
+    replyToUsername: row.reply_to_username ? String(row.reply_to_username).trim() : null,
+    likesCount: Math.max(0, Number(row.likes_count ?? 0) || 0),
+    likedByMe: likedSet ? likedSet.has(String(row.id)) : false,
+    isDeleted,
+  };
+}
+
+export async function fetchVideoCommentsFromSupabase(
+  videoId: string,
+  currentUserId?: string | null
+): Promise<{ comments: CommentItem[]; error: string | null }> {
+  if (!supabase || !videoId) return { comments: [], error: null };
+  try {
+    const { data, error } = await supabase
+      .from('video_comments')
+      .select(
+        'id, video_id, user_id, user_name, user_handle, user_avatar, text, parent_id, reply_to_user_id, reply_to_username, likes_count, is_deleted, created_at'
+      )
+      .eq('video_id', videoId)
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      return { comments: [], error: formatSupabaseError(error) };
+    }
+
+    const rows = Array.isArray(data) ? (data as SupabaseVideoCommentRow[]) : [];
+    const likedSet = new Set<string>();
+
+    if (currentUserId && rows.length > 0) {
+      const commentIds = rows.map((r) => String(r.id)).filter(Boolean);
+      const { data: likeRows } = await supabase
+        .from('video_comment_likes')
+        .select('comment_id')
+        .eq('user_id', currentUserId)
+        .in('comment_id', commentIds);
+      if (Array.isArray(likeRows)) {
+        for (const lr of likeRows as Array<{ comment_id?: string }>) {
+          if (lr?.comment_id) likedSet.add(String(lr.comment_id));
+        }
+      }
+    }
+
+    return {
+      comments: rows.filter((r) => Boolean(r?.id)).map((r) => mapSupabaseVideoCommentRow(r, likedSet)),
+      error: null,
+    };
+  } catch (err) {
+    return {
+      comments: [],
+      error: err instanceof Error ? err.message : 'Unable to load comments from Supabase.',
+    };
+  }
+}
+
+export async function fetchVideoCommentsBatchFromSupabase(
+  videoIds: string[],
+  currentUserId?: string | null
+): Promise<{ byVideoId: Record<string, CommentItem[]>; error: string | null }> {
+  const uniqueIds = Array.from(new Set(videoIds.filter(Boolean))).slice(0, 80);
+  if (!supabase || uniqueIds.length === 0) return { byVideoId: {}, error: null };
+  try {
+    const { data, error } = await supabase
+      .from('video_comments')
+      .select(
+        'id, video_id, user_id, user_name, user_handle, user_avatar, text, parent_id, reply_to_user_id, reply_to_username, likes_count, is_deleted, created_at'
+      )
+      .in('video_id', uniqueIds)
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      return { byVideoId: {}, error: formatSupabaseError(error) };
+    }
+
+    const rows = Array.isArray(data) ? (data as SupabaseVideoCommentRow[]) : [];
+    const likedSet = new Set<string>();
+    if (currentUserId && rows.length > 0) {
+      const commentIds = rows.map((r) => String(r.id)).filter(Boolean);
+      const { data: likeRows } = await supabase
+        .from('video_comment_likes')
+        .select('comment_id')
+        .eq('user_id', currentUserId)
+        .in('comment_id', commentIds);
+      if (Array.isArray(likeRows)) {
+        for (const lr of likeRows as Array<{ comment_id?: string }>) {
+          if (lr?.comment_id) likedSet.add(String(lr.comment_id));
+        }
+      }
+    }
+
+    const byVideoId: Record<string, CommentItem[]> = {};
+    for (const row of rows) {
+      if (!row?.id || !row?.video_id) continue;
+      const vid = String(row.video_id);
+      if (!byVideoId[vid]) byVideoId[vid] = [];
+      byVideoId[vid].push(mapSupabaseVideoCommentRow(row, likedSet));
+    }
+    return { byVideoId, error: null };
+  } catch (err) {
+    return {
+      byVideoId: {},
+      error: err instanceof Error ? err.message : 'Unable to load video comments from Supabase.',
+    };
+  }
+}
+
+export async function createVideoCommentInSupabase(payload: {
+  videoId: string;
+  userId: string;
+  userName: string;
+  userHandle: string;
+  userAvatar?: string;
+  text: string;
+  parentId?: string | null;
+  replyToUserId?: string | null;
+  replyToUsername?: string | null;
+}): Promise<{ ok: boolean; comment?: CommentItem; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  const cleanText = payload.text.trim().slice(0, 500);
+  if (!cleanText) return { ok: false, error: 'Comment text cannot be empty.' };
+
+  const id =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `cmt-${crypto.randomUUID()}`
+      : `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const cleanHandle = payload.userHandle.trim() || `@${payload.userName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'user'}`;
+  const cleanReplyUser = payload.replyToUsername
+    ? payload.replyToUsername.trim().replace(/^@+/, '')
+    : null;
+
+  try {
+    const { data, error } = await supabase
+      .from('video_comments')
+      .insert({
+        id,
+        video_id: payload.videoId,
+        user_id: payload.userId,
+        user_name: payload.userName.trim() || 'User',
+        user_handle: cleanHandle,
+        user_avatar: (payload.userAvatar || '').trim(),
+        text: cleanText,
+        parent_id: payload.parentId || null,
+        reply_to_user_id: payload.replyToUserId || null,
+        reply_to_username: cleanReplyUser,
+        likes_count: 0,
+        is_deleted: false,
+      })
+      .select(
+        'id, video_id, user_id, user_name, user_handle, user_avatar, text, parent_id, reply_to_user_id, reply_to_username, likes_count, is_deleted, created_at'
+      )
+      .single();
+
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    return {
+      ok: true,
+      comment: mapSupabaseVideoCommentRow(data as SupabaseVideoCommentRow),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save comment in Supabase.',
+    };
+  }
+}
+
+export async function toggleVideoCommentLikeInSupabase(commentId: string): Promise<{
+  ok: boolean;
+  liked?: boolean;
+  likesCount?: number;
+  error?: string;
+}> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  if (!commentId) return { ok: false, error: 'Missing comment ID.' };
+  try {
+    const { data, error } = await supabase.rpc('toggle_video_comment_like', {
+      p_comment_id: commentId,
+    });
+    if (error) {
+      return { ok: false, error: formatSupabaseError(error) };
+    }
+    const row = Array.isArray(data)
+      ? (data[0] as { liked?: boolean; likes_count?: number | string } | null)
+      : (data as { liked?: boolean; likes_count?: number | string } | null);
+    if (!row) {
+      return { ok: false, error: 'Unexpected empty response from toggle_video_comment_like.' };
+    }
+    return {
+      ok: true,
+      liked: Boolean(row.liked),
+      likesCount: Math.max(0, Number(row.likes_count ?? 0) || 0),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to update comment like in Supabase.',
+    };
+  }
+}
+
+export async function deleteVideoCommentInSupabase(
+  commentId: string,
+  hasReplies: boolean
+): Promise<{ ok: boolean; softDeleted?: boolean; error?: string }> {
+  if (!supabase) return { ok: false, error: 'Supabase is not configured.' };
+  if (!commentId) return { ok: false, error: 'Missing comment ID.' };
+  try {
+    if (hasReplies) {
+      const { error } = await supabase
+        .from('video_comments')
+        .update({
+          is_deleted: true,
+          text: 'Comment deleted',
+        })
+        .eq('id', commentId);
+      if (error) return { ok: false, error: formatSupabaseError(error) };
+      return { ok: true, softDeleted: true };
+    }
+    const { error } = await supabase
+      .from('video_comments')
+      .delete()
+      .eq('id', commentId);
+    if (error) return { ok: false, error: formatSupabaseError(error) };
+    return { ok: true, softDeleted: false };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete comment in Supabase.',
+    };
+  }
+}
+
+export function subscribeToVideoCommentsRealtime(
+  videoId: string,
+  onSync: () => void
+): () => void {
+  if (!supabase || !videoId) return () => {};
+  const client = supabase;
+  const channel = client
+    .channel(`spark-video-comments-${videoId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'video_comments',
+        filter: `video_id=eq.${videoId}`,
+      },
+      () => onSync()
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: '*',
+        schema: 'public',
+        table: 'video_comment_likes',
+      },
+      () => onSync()
+    )
+    .subscribe();
+
+  return () => {
+    void client.removeChannel(channel);
+  };
+}
+
+
 

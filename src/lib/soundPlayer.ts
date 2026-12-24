@@ -328,13 +328,15 @@ class SoundPreviewEngine {
       opts?.preserveIfSame &&
       this.activeId === track.id &&
       this.activeTrack?.previewUrl === track.previewUrl &&
-      this.audio
+      (this.audio || this.timer !== null)
     ) {
-      this.audio.loop = opts?.loop ?? true;
-      this.audio.muted = this.mutedState;
-      this.audio.volume = this.mutedState ? 0 : this.volume;
-      if (this.audio.paused) {
-        this.audio.play().catch(() => {});
+      if (this.audio) {
+        this.audio.loop = opts?.loop ?? true;
+        this.audio.muted = this.mutedState;
+        this.audio.volume = this.mutedState ? 0 : this.volume;
+        if (this.audio.paused) {
+          this.audio.play().catch(() => {});
+        }
       }
       this.isPlayingState = true;
       this.emit();

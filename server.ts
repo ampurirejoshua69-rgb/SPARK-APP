@@ -4211,6 +4211,11 @@ async function startServer() {
       userId: guestUserId,
       name: guestName,
       avatar: guestAvatar,
+      mode: req.body?.mode === 'voice' ? 'voice' : 'video',
+      status:
+        req.body?.status === 'invited' || req.body?.status === 'requested'
+          ? req.body.status
+          : 'joined',
       isMuted: false,
       isSpeaking: true,
       joinedAt: Date.now(),
@@ -4491,8 +4496,8 @@ async function startServer() {
       const gift = GIFTS.find((g) => g.id === intent.giftId);
       if (live && gift) {
         recipientUser = db.state.users.find((u) => u.id === live.creatorId);
-        const creatorShareCoins = Math.floor(gift.coins / 2);
-        const sparkShareCoins = gift.coins - creatorShareCoins;
+        const creatorShareCoins = Math.round((gift.coins / 2) * 100) / 100;
+        const sparkShareCoins = Math.round((gift.coins - creatorShareCoins) * 100) / 100;
         const creatorRealUgx = Math.floor(intent.netUgx / 2);
 
         if (recipientUser) {
@@ -4739,8 +4744,8 @@ async function startServer() {
     }
 
     const creator = db.state.users.find((u) => u.id === live.creatorId);
-    const creatorShare = Math.floor(gift.coins / 2);
-    const sparkShare = gift.coins - creatorShare;
+    const creatorShare = Math.round((gift.coins / 2) * 100) / 100;
+    const sparkShare = Math.round((gift.coins - creatorShare) * 100) / 100;
 
     sender.coins -= gift.coins;
     if (creator) {
@@ -5541,12 +5546,85 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: {
-          server,
-          path: '/vite-hmr',
-        },
+        hmr: false,
+        ws: false,
+        watch: null,
       },
       appType: 'spa',
+    });
+
+    app.get('/@vite/client', (_req, res) => {
+      res
+        .status(200)
+        .set({
+          'Content-Type': 'application/javascript; charset=utf-8',
+          'Cache-Control': 'no-store',
+        })
+        .end(`
+const sheetsMap = new Map();
+const linkSheetsMap = new Map();
+if (typeof document !== 'undefined') {
+  document.querySelectorAll('style[data-vite-dev-id]').forEach((el) => {
+    sheetsMap.set(el.getAttribute('data-vite-dev-id'), el);
+  });
+  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
+    linkSheetsMap.set(el.getAttribute('data-vite-dev-id'), el);
+  });
+}
+let lastInsertedStyle;
+export function updateStyle(id, content) {
+  if (linkSheetsMap.has(id)) return;
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    if (!lastInsertedStyle) {
+      document.head.appendChild(style);
+      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
+    } else {
+      lastInsertedStyle.insertAdjacentElement('afterend', style);
+    }
+    lastInsertedStyle = style;
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+  sheetsMap.set(id, style);
+}
+export function removeStyle(id) {
+  if (linkSheetsMap.has(id)) {
+    document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id="' + CSS.escape(id) + '"]').forEach((el) => el.remove());
+    linkSheetsMap.delete(id);
+  }
+  const style = sheetsMap.get(id);
+  if (style && style.parentNode) {
+    style.parentNode.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    decline() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (!url || (url[0] !== '.' && url[0] !== '/')) return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const parsed = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (parsed.search ? '&' + parsed.search.slice(1) : '') + (parsed.hash || '');
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
     });
 
     app.get('/video/:videoId', async (req, res, next) => {

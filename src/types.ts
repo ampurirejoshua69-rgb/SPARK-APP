@@ -36,6 +36,7 @@ export interface BusinessServiceItem {
 }
 
 export interface NotificationPreferences {
+  masterEnabled?: boolean;
   likes: boolean;
   comments: boolean;
   followers: boolean;
@@ -75,6 +76,7 @@ export interface User {
   followingIds: string[];
   savedVideoIds: string[];
   coins: number;
+  earnedCoins?: number; // Receiver earnings from user_wallets.earned_coins
   totalCoinsGifted?: number;
   diamonds: number; // 50% of received gift coins
   realEarningsUgx?: number; // Real money balance from verified gifts/services
@@ -100,8 +102,17 @@ export interface CommentItem {
   userName: string;
   userHandle: string;
   userAvatar: string;
+  followersCount?: number;
+  isVerified?: boolean;
   text: string;
   createdAt: string;
+  createdAtIso?: string;
+  parentId?: string | null;
+  replyToUserId?: string | null;
+  replyToUsername?: string | null;
+  likesCount?: number;
+  likedByMe?: boolean;
+  isDeleted?: boolean;
 }
 
 export type VideoFilterId =
@@ -468,20 +479,41 @@ export interface LiveComment {
   userId?: string;
   userName: string;
   userAvatar?: string;
+  followersCount?: number;
+  isVerified?: boolean;
   role?: 'host' | 'guest' | 'viewer';
   text: string;
   isGift?: boolean;
   isSystem?: boolean;
 }
 
+export type LiveGuestMode = 'voice' | 'video';
+export type LiveGuestStatus = 'invited' | 'requested' | 'joined';
+
 export interface LiveGuest {
   id: string;
+  liveId?: string;
+  hostId?: string;
   userId: string;
   name: string;
   avatar: string;
+  mode: LiveGuestMode;
+  status: LiveGuestStatus;
   isMuted: boolean;
   isSpeaking: boolean;
   joinedAt: number;
+}
+
+export interface StatusVideoItem {
+  id: string;
+  userId: string;
+  videoUrl: string;
+  caption?: string;
+  durationSec: number;
+  likesCount: number;
+  likedByMe: boolean;
+  createdAt: string;
+  expiresAt: number;
 }
 
 export interface LiveStream {
@@ -511,8 +543,11 @@ export interface LiveStream {
 export type NotificationType =
   | 'like'
   | 'comment'
+  | 'reply'
+  | 'follow'
   | 'follower'
   | 'message'
+  | 'new_post'
   | 'enquiry'
   | 'gift'
   | 'live'
@@ -527,6 +562,12 @@ export interface NotificationItem {
   time: string;
   read: boolean;
   recipientUserId?: string;
+  actorId?: string;
+  actorName?: string;
+  actorAvatar?: string;
+  entityType?: 'video' | 'chat' | 'profile' | 'live' | 'gift' | 'enquiry' | string;
+  entityId?: string;
+  createdAt?: string;
   targetUserId?: string;
   targetThreadId?: string;
   targetLiveId?: string;
