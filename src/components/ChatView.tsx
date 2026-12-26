@@ -34,6 +34,7 @@ import {
 import { SPARK_LOGO } from '../data/seedData';
 import { UserAvatar } from './UserAvatar';
 import { getCountryConfig, getCountryFlag, localAmountToUgx } from '../lib/currency';
+import { isTechnicalErrorMessage, reportConnectionWeak } from '../lib/friendlyErrors';
 import { sparkRealtime } from '../lib/realtime';
 import {
   formatRelativeNotificationTime,
@@ -2216,11 +2217,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     const res = await onUpdateNotificationPrefs?.(nextPrefs);
                     if (res && typeof res === 'object') {
                       if (!res.ok) {
-                        setNotifPrefsError(
-                          res.error || 'Could not update push notifications.'
-                        );
+                        reportConnectionWeak('Chat notification preferences', res.error);
                       } else if (res.warning) {
-                        setNotifPrefsError(res.warning);
+                        if (isTechnicalErrorMessage(res.warning)) {
+                          reportConnectionWeak('Chat notification preferences', res.warning);
+                        } else {
+                          setNotifPrefsError(res.warning);
+                        }
                       }
                     }
                   } finally {
@@ -2253,8 +2256,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               </button>
 
               {notifPrefsError && (
-                <div className="px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30">
-                  <p className="text-[11px] text-rose-200 leading-relaxed">
+                <div className="px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700/80">
+                  <p className="text-[11px] text-amber-200 leading-relaxed">
                     {notifPrefsError}
                   </p>
                 </div>

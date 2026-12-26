@@ -70,6 +70,7 @@ import { getPushEnvironmentStatus } from '../lib/pushNotifications';
 import { getFilterClassName } from '../lib/soundPlayer';
 import { formatFileSizeMb, validateVideoFileForUpload } from '../lib/supabase';
 import { MAX_STATUS_VIDEO_DURATION_SEC, trimVideoToMaxDuration } from '../lib/mediaCompression';
+import { isTechnicalErrorMessage, reportConnectionWeak } from '../lib/friendlyErrors';
 import {
   BusinessEnquiry,
   BusinessServiceItem,
@@ -286,11 +287,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onLogout,
   onWatchVideos,
   videosLoading = false,
-  videosError = null,
   walletLoading = false,
-  walletError = null,
   onRefreshWallet,
-  onRetryLoadVideos,
   onOpenAddVideoUrl,
   dataSaver = true,
   tapToPlayVideos = false,
@@ -405,7 +403,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       const res = await onUploadStatusVideo(fileToUpload, finalDurationSec, statusCaption.trim());
       if (!res.ok) {
         setStatusUploadNotice(null);
-        setStatusUploadError(res.error || 'Failed to upload status video to Supabase.');
+        reportConnectionWeak('Status upload', res.error);
         return;
       }
       setStatusCaption('');
@@ -417,9 +415,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setTimeout(() => setStatusUploadNotice(null), 3500);
     } catch (err) {
       setStatusUploadNotice(null);
-      setStatusUploadError(
-        err instanceof Error ? err.message : 'Unable to process status video.'
-      );
+      reportConnectionWeak('Status upload', err);
     } finally {
       setStatusTrimProgress(null);
       setStatusUploading(false);
@@ -1062,7 +1058,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               )}
 
               {statusUploadError && (
-                <div className="rounded-xl bg-red-950/80 border border-red-500/50 px-3 py-2 text-xs font-semibold text-red-200">
+                <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3 py-2 text-xs font-medium text-zinc-200">
                   {statusUploadError}
                 </div>
               )}
@@ -1126,20 +1122,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </span>
             </button>
           </div>
-          {walletError && (
-            <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-xs font-semibold text-red-200 flex items-center justify-between gap-2 break-words">
-              <span className="min-w-0 flex-1">{walletError}</span>
-              {onRefreshWallet && (
-                <button
-                  type="button"
-                  onClick={onRefreshWallet}
-                  className="px-2.5 py-1 rounded-lg bg-red-500/25 hover:bg-red-500/35 text-white text-[11px] font-bold shrink-0"
-                >
-                  Retry
-                </button>
-              )}
-            </div>
-          )}
         </div>
 
         {/* Sub-Tabs: Videos vs Saved vs BUSINESS vs Earnings */}
@@ -1194,21 +1176,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
         {activeTab === 'videos' ? (
           <div className="space-y-4">
-            {videosError && (
-              <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-red-200">
-                <span className="truncate">{videosError}</span>
-                {onRetryLoadVideos && (
-                  <button
-                    type="button"
-                    onClick={onRetryLoadVideos}
-                    className="shrink-0 px-2.5 py-1 rounded-lg bg-red-500/25 hover:bg-red-500/40 font-bold text-white"
-                  >
-                    Retry
-                  </button>
-                )}
-              </div>
-            )}
-
             {onOpenAddVideoUrl && myVideos.length > 0 && (
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs text-zinc-400">
@@ -1681,7 +1648,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
 
               {bizError && (
-                <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs text-zinc-200">
                   {bizError}
                 </div>
               )}
@@ -2236,7 +2203,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
 
                 {cashOutError && (
-                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                  <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs text-zinc-200">
                     {cashOutError}
                   </div>
                 )}
@@ -2757,7 +2724,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     className={`rounded-xl px-3.5 py-2 text-xs ${
                       passwordStatus.type === 'ok'
                         ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300'
-                        : 'bg-red-500/10 border border-red-500/30 text-red-300'
+                        : 'bg-zinc-900 border border-zinc-700/80 text-zinc-200'
                     }`}
                   >
                     {passwordStatus.text}
@@ -2791,11 +2758,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             try {
                               const res = await onToggleMasterNotifications(nextVal);
                               if (!res.ok) {
-                                setPushStatusError(
-                                  res.error || 'Could not update notification settings.'
-                                );
+                                reportConnectionWeak('Notification preferences', res.error);
                               } else if (res.warning) {
-                                setPushStatusError(res.warning);
+                                if (isTechnicalErrorMessage(res.warning)) {
+                                  reportConnectionWeak('Web Push subscribe', res.warning);
+                                } else {
+                                  setPushStatusError(res.warning);
+                                }
                                 setSettingsNotice(
                                   nextVal
                                     ? 'In-app notifications saved ON.'
@@ -2827,7 +2796,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                             Allow Spark to send you notifications
                           </p>
                           <p className="text-xs text-zinc-400 mt-0.5">
-                            Saves notifications_enabled and subscribes this device to Web Push
+                            Saves your alert preference and subscribes this device to Web Push
                           </p>
                         </div>
                         <span
@@ -2842,8 +2811,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       </button>
 
                       {pushStatusError && (
-                        <div className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30">
-                          <p className="text-[11px] text-rose-200 leading-relaxed">
+                        <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700/80">
+                          <p className="text-[11px] text-amber-200 leading-relaxed">
                             {pushStatusError}
                           </p>
                         </div>
@@ -2870,7 +2839,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                               ? 'bg-emerald-500/20 text-emerald-300'
                               : pushEnv.supported
                                 ? 'bg-amber-500/20 text-amber-300'
-                                : 'bg-rose-500/20 text-rose-300'
+                                : 'bg-zinc-800 text-zinc-300'
                           }`}
                         >
                           {pushEnv.supported && pushEnv.permission === 'granted'
@@ -3101,7 +3070,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     if (adminMode === 'claim' && onAdminClaim) {
                       const err = await onAdminClaim(adminEmailInput, adminPasswordInput);
                       if (err) {
-                        setAdminLoginError(err);
+                        if (isTechnicalErrorMessage(err)) {
+                          reportConnectionWeak('Admin claim', err);
+                        } else {
+                          setAdminLoginError(err);
+                        }
                       } else {
                         setAdminPasswordInput('');
                         setShowSettingsModal(false);
@@ -3112,7 +3085,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         setAdminMode('claim');
                       }
                       if (res.error) {
-                        setAdminLoginError(res.error);
+                        if (isTechnicalErrorMessage(res.error)) {
+                          reportConnectionWeak('Admin login', res.error);
+                        } else {
+                          setAdminLoginError(res.error);
+                        }
                       } else {
                         setAdminPasswordInput('');
                         setShowSettingsModal(false);
@@ -3185,7 +3162,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
 
                 {adminLoginError && (
-                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                  <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs text-zinc-200">
                     {adminLoginError}
                   </div>
                 )}
@@ -3219,7 +3196,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               This permanently removes your profile, videos, and session from SPARK.
             </p>
             {deleteAccountError && (
-              <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+              <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3 py-2 text-xs text-zinc-200">
                 {deleteAccountError}
               </div>
             )}
@@ -3241,7 +3218,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   const err = await onDeleteAccount();
                   setDeleteAccountBusy(false);
                   if (err) {
-                    setDeleteAccountError(err);
+                    if (isTechnicalErrorMessage(err)) {
+                      reportConnectionWeak('Delete account', err);
+                    } else {
+                      setDeleteAccountError(err);
+                    }
                   } else {
                     setShowDeleteAccountConfirm(false);
                     setShowSettingsModal(false);

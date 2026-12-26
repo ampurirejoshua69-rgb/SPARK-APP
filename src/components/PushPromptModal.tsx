@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertCircle, Bell, Loader2, X } from 'lucide-react';
 import { getPushEnvironmentStatus } from '../lib/pushNotifications';
+import { isTechnicalErrorMessage, reportConnectionWeak } from '../lib/friendlyErrors';
 
 interface PushPromptModalProps {
   onAllow: () => Promise<{ ok: boolean; error?: string; warning?: string }>;
@@ -22,19 +23,19 @@ export const PushPromptModal: React.FC<PushPromptModalProps> = ({
     try {
       const res = await onAllow();
       if (!res.ok) {
-        setError(res.error || 'Could not enable push notifications on this device.');
+        reportConnectionWeak('Push prompt', res.error);
         return;
       }
       if (res.warning) {
-        setError(res.warning);
+        if (isTechnicalErrorMessage(res.warning)) {
+          reportConnectionWeak('Push prompt', res.warning);
+        } else {
+          setError(res.warning);
+        }
         return;
       }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not enable push notifications on this device.'
-      );
+      reportConnectionWeak('Push prompt', err);
     } finally {
       setBusy(false);
     }
@@ -82,9 +83,9 @@ export const PushPromptModal: React.FC<PushPromptModalProps> = ({
         )}
 
         {error && (
-          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 flex items-start gap-2.5">
-            <AlertCircle className="h-4 w-4 text-rose-300 shrink-0 mt-0.5" />
-            <p className="text-xs text-rose-200 leading-relaxed">{error}</p>
+          <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-3 flex items-start gap-2.5">
+            <AlertCircle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
+            <p className="text-xs text-zinc-200 leading-relaxed">{error}</p>
           </div>
         )}
 

@@ -22,12 +22,68 @@ function safeTargetPath(raw) {
   return DEFAULT_NOTIFICATION_URL;
 }
 
-self.addEventListener('install', () => {
+const SHELL_CACHE = 'spark-shell-v3';
+const SHELL_ASSETS = [
+  '/',
+  '/manifest.json',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .catch(() => {})
+  );
   self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k))
+      );
+      await self.clients.claim();
+    })()
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET' || req.headers.has('range')) return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/uploads/') ||
+    url.pathname.startsWith('/ws') ||
+    url.pathname.startsWith('/.well-known/')
+  ) {
+    return;
+  }
+
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req).catch(async () => {
+        const cached = await caches.match('/');
+        return cached || Response.error();
+      })
+    );
+    return;
+  }
+
+  event.respondWith(
+    fetch(req).catch(async () => {
+      const cached = await caches.match(req);
+      return cached || Response.error();
+    })
+  );
 });
 
 self.addEventListener('push', (event) => {

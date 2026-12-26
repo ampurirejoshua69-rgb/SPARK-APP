@@ -33,6 +33,7 @@ import {
   VideoHdrInfo,
 } from '../lib/hdrColor';
 import { getFilterClassName, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
+import { reportConnectionWeak } from '../lib/friendlyErrors';
 import {
   formatFileSizeMb,
   MAX_VIDEO_UPLOAD_MB,
@@ -714,15 +715,16 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
             coverUrl: result.uploadedCoverUrl || cachedUploadRef.current?.coverUrl,
           };
         }
+        reportConnectionWeak('Post submit', result.error);
         setPostErrorStage(result.stage || (cachedUploadRef.current?.videoUrl ? 'insert' : 'storage'));
-        setPostError(result.error || 'Upload failed. Please tap Retry.');
+        setPostError('Connection weak. Tap below to retry.');
       } else {
         cachedUploadRef.current = null;
       }
     } catch (err) {
-      console.error('[SPARK Composer Submit Error]', err);
+      reportConnectionWeak('Post submit', err);
       setPostErrorStage('storage');
-      setPostError(err instanceof Error ? err.message : 'Upload failed. Please tap Retry.');
+      setPostError('Connection weak. Tap below to retry.');
     } finally {
       setIsUploading(false);
     }
@@ -1320,18 +1322,16 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
             )}
 
             {postError && (
-              <div className="rounded-xl bg-red-950/85 border border-red-500/50 p-3.5 space-y-2.5 text-xs text-red-200">
+              <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-3.5 space-y-2.5 text-xs text-zinc-200">
                 <div className="flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <AlertCircle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
                   <div className="min-w-0 space-y-1">
-                    <p className="font-bold text-red-100">
-                      {postErrorStage === 'insert'
-                        ? 'Video uploaded to storage, but saving post failed:'
-                        : postErrorStage === 'validation'
-                        ? 'Video check failed:'
-                        : 'Upload failed:'}
+                    <p className="font-bold text-white">
+                      {postErrorStage === 'validation'
+                        ? 'Video check'
+                        : 'Connection weak'}
                     </p>
-                    <p className="break-words whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-red-200">{postError}</p>
+                    <p className="break-words text-[11px] leading-relaxed text-zinc-300">{postError}</p>
                   </div>
                 </div>
                 {postErrorStage !== 'validation' && (
@@ -1339,11 +1339,11 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                     type="button"
                     disabled={isUploading}
                     onClick={() => void runFeedPostSubmit()}
-                    className="w-full min-h-[40px] rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full min-h-[40px] rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     {cachedUploadRef.current?.videoUrl
-                      ? 'Retry Save Post (Video Already Uploaded)'
+                      ? 'Retry Save Post'
                       : 'Retry Upload'}
                   </button>
                 )}

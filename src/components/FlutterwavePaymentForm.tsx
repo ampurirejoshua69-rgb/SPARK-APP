@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatMoneyFromUgx, getCountryConfig, getCountryFlag } from '../lib/currency';
+import { reportConnectionWeak } from '../lib/friendlyErrors';
 import { api } from '../lib/realtime';
 import {
   CountryCode,
@@ -186,7 +187,7 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
       setInitiated({ txRef: res.txRef, ...res.summary });
       setStep('confirm');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Payment initiation failed.');
+      reportConnectionWeak('Payment initiation', err);
     } finally {
       setBusy(false);
     }
@@ -221,7 +222,7 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
         video: res.video,
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Payment confirmation failed.');
+      reportConnectionWeak('Payment confirmation', err);
     } finally {
       setBusy(false);
     }
@@ -356,7 +357,7 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
         </div>
 
         {errorMsg && (
-          <div className="rounded-xl bg-red-500/15 border border-red-500/30 px-3 py-2 text-xs text-red-300">
+          <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3 py-2 text-xs text-zinc-200">
             {errorMsg}
           </div>
         )}
@@ -530,8 +531,8 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
       )}
 
       {errorMsg && (
-        <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3.5 py-2.5 text-xs font-bold text-red-300 flex items-center gap-2">
-          <AlertCircle className="h-4 w-4 shrink-0" />
+        <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs font-medium text-zinc-200 flex items-center gap-2">
+          <AlertCircle className="h-4 w-4 text-amber-300 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       )}

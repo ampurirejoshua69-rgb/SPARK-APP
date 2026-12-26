@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Briefcase, Globe, Loader2, User as UserIcon } from 'lucide-react';
 import { COUNTRIES, COUNTRY_CONFIGS, WORLD_COUNTRIES, getCountryFlag } from '../lib/currency';
+import { isTechnicalErrorMessage, reportConnectionWeak } from '../lib/friendlyErrors';
 import { CountryCode, UserRole } from '../types';
 
 interface NamePromptModalProps {
@@ -40,12 +41,14 @@ export const NamePromptModal: React.FC<NamePromptModalProps> = ({
     try {
       const res = await onSave(trimmed, country || 'Uganda');
       if (!res.ok) {
-        setError(res.error || 'Could not save your profile. Please try again.');
+        if (!res.error || isTechnicalErrorMessage(res.error)) {
+          reportConnectionWeak('Save profile', res.error);
+        } else {
+          setError(res.error);
+        }
       }
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Could not save your profile. Please try again.'
-      );
+      reportConnectionWeak('Save profile', err);
     } finally {
       setSaving(false);
     }
@@ -125,7 +128,7 @@ export const NamePromptModal: React.FC<NamePromptModalProps> = ({
         </div>
 
         {error && (
-          <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+          <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs text-zinc-200">
             {error}
           </div>
         )}

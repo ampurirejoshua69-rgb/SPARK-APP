@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  AlertCircle,
   Bell,
   BellOff,
   Briefcase,
@@ -297,13 +296,6 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
           <p className="mx-4 mt-2.5 text-[11px] text-zinc-400">
             Notifications blocked in browser settings
           </p>
-        )}
-
-        {errorMessage && (
-          <div className="mx-4 mt-3 rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-xs text-red-200 flex items-start gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0 text-red-400 mt-0.5" />
-            <span className="break-words">{errorMessage}</span>
-          </div>
         )}
 
         <div className="flex-1 overflow-y-auto divide-y divide-zinc-900/80">

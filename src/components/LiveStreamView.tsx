@@ -37,6 +37,7 @@ import {
   UGX_PER_COIN,
 } from '../data/seedData';
 import { formatMoneyFromUgx, getCountryFlag } from '../lib/currency';
+import { reportConnectionWeak } from '../lib/friendlyErrors';
 import { sparkRealtime } from '../lib/realtime';
 import {
   deleteLiveGuestInSupabase,
@@ -154,7 +155,6 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   onUpdateLiveVideo,
   onOpenWallet,
   walletLoading = false,
-  walletError = null,
   onRefreshWallet,
   paymentReceipts = [],
   onPaymentReceiptConfirmed,
@@ -164,7 +164,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
 }) => {
   const [liveGuestRows, setLiveGuestRows] = useState<LiveGuest[]>([]);
   const [hasLoadedRemoteGuests, setHasLoadedRemoteGuests] = useState(false);
-  const [liveGuestError, setLiveGuestError] = useState<string | null>(null);
+  const [liveRoomFullNotice, setLiveRoomFullNotice] = useState<string | null>(null);
   const [liveGuestBusyId, setLiveGuestBusyId] = useState<string | null>(null);
   const [showRequestModeModal, setShowRequestModeModal] = useState(false);
   const [inviteSearchQuery, setInviteSearchQuery] = useState('');
@@ -227,9 +227,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const [showGiftPanel, setShowGiftPanel] = useState(false);
   const [selectedGiftId, setSelectedGiftId] = useState<GiftId>(GIFTS[0]?.id || 'rose');
   const [giftSendingId, setGiftSendingId] = useState<GiftId | null>(null);
-  const [giftError, setGiftError] = useState<string | null>(null);
   const [liveRoseCount, setLiveRoseCount] = useState<number>(stream.roseGoalCount || 0);
-  const [roseGoalError, setRoseGoalError] = useState<string | null>(null);
   const roseGoalTarget = stream.roseGoalTarget || DEFAULT_LIVE_ROSE_GOAL;
   const gifterInfo = getGifterLevel(currentUser.totalCoinsGifted || 0);
   const selectedGift = useMemo(
@@ -273,10 +271,10 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const refreshLiveGuests = async () => {
     const res = await fetchLiveGuestsFromSupabase(stream.id);
     if (res.error) {
-      setLiveGuestError(res.error);
+      reportConnectionWeak('Live guests', res.error, { silent: true });
       return;
     }
-    setLiveGuestError(null);
+    setLiveRoomFullNotice(null);
     setLiveGuestRows(res.guests);
     setHasLoadedRemoteGuests(true);
   };
@@ -287,10 +285,10 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       const res = await fetchLiveGuestsFromSupabase(stream.id);
       if (!active) return;
       if (res.error) {
-        setLiveGuestError(res.error);
+        reportConnectionWeak('Live guests sync', res.error, { silent: true });
         return;
       }
-      setLiveGuestError(null);
+      setLiveRoomFullNotice(null);
       setLiveGuestRows(res.guests);
       setHasLoadedRemoteGuests(true);
     };
@@ -341,7 +339,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     avatar: string;
   }) => {
     if (isRoomFull) return;
-    setLiveGuestError(null);
+    setLiveRoomFullNotice(null);
     setLiveGuestBusyId(cand.userId);
     try {
       const res = await upsertLiveGuestInSupabase({
@@ -354,7 +352,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         status: 'invited',
       });
       if (!res.ok) {
-        setLiveGuestError(res.error || 'Could not invite viewer.');
+        reportConnectionWeak('Invite live guest', res.error);
         return;
       }
       await refreshLiveGuests();
@@ -365,7 +363,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
 
   const handleViewerRequestJoin = async (mode: LiveGuestMode) => {
     if (isRoomFull) return;
-    setLiveGuestError(null);
+    setLiveRoomFullNotice(null);
     setLiveGuestBusyId(currentUser.id);
     try {
       const res = await upsertLiveGuestInSupabase({
@@ -378,7 +376,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         status: 'requested',
       });
       if (!res.ok) {
-        setLiveGuestError(res.error || 'Could not send join request.');
+        reportConnectionWeak('Request join live', res.error);
         return;
       }
       setShowRequestModeModal(false);
@@ -393,18 +391,18 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     accept: boolean,
     mode: LiveGuestMode = 'video'
   ) => {
-    setLiveGuestError(null);
+    setLiveRoomFullNotice(null);
     setLiveGuestBusyId(guest.id);
     try {
       if (!accept) {
         const res = await deleteLiveGuestInSupabase(guest.id);
         if (!res.ok) {
-          setLiveGuestError(res.error || 'Could not decline invite.');
+          reportConnectionWeak('Decline invite', res.error);
           return;
         }
       } else {
         if (isRoomFull) {
-          setLiveGuestError('Room is full.');
+          setLiveRoomFullNotice('Room is full.');
           return;
         }
         const res = await updateLiveGuestInSupabase(guest.id, {
@@ -413,7 +411,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
           isSpeaking: true,
         });
         if (!res.ok) {
-          setLiveGuestError(res.error || 'Could not join live.');
+          reportConnectionWeak('Join live', res.error);
           return;
         }
       }
@@ -425,10 +423,10 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
 
   const handleHostAcceptRequest = async (guest: LiveGuest) => {
     if (isRoomFull) {
-      setLiveGuestError(`Room is Full (${MAX_COHOST_GUESTS}/${MAX_COHOST_GUESTS}). Remove a guest first.`);
+      setLiveRoomFullNotice(`Room is Full (${MAX_COHOST_GUESTS}/${MAX_COHOST_GUESTS}). Remove a guest first.`);
       return;
     }
-    setLiveGuestError(null);
+    setLiveRoomFullNotice(null);
     setLiveGuestBusyId(guest.id);
     try {
       const res = await updateLiveGuestInSupabase(guest.id, {
@@ -436,7 +434,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         isSpeaking: true,
       });
       if (!res.ok) {
-        setLiveGuestError(res.error || 'Could not accept guest request.');
+        reportConnectionWeak('Accept guest request', res.error);
         return;
       }
       await refreshLiveGuests();
@@ -446,7 +444,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   };
 
   const handleToggleGuestMuteSupabase = async (guest: LiveGuest) => {
-    setLiveGuestError(null);
+    setLiveRoomFullNotice(null);
     setLiveGuestBusyId(guest.id);
     const nextMuted = !guest.isMuted;
     setLiveGuestRows((prev) =>
@@ -462,7 +460,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         isSpeaking: nextMuted ? false : guest.isSpeaking,
       });
       if (!res.ok) {
-        setLiveGuestError(res.error || 'Could not update guest mute state.');
+        reportConnectionWeak('Update guest mute', res.error);
         await refreshLiveGuests();
         return;
       }
@@ -473,13 +471,13 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   };
 
   const handleRemoveOrLeaveGuestSupabase = async (guest: LiveGuest) => {
-    setLiveGuestError(null);
+    setLiveRoomFullNotice(null);
     setLiveGuestBusyId(guest.id);
     setLiveGuestRows((prev) => prev.filter((g) => g.id !== guest.id));
     try {
       const res = await deleteLiveGuestInSupabase(guest.id);
       if (!res.ok) {
-        setLiveGuestError(res.error || 'Could not remove guest.');
+        reportConnectionWeak('Remove guest', res.error);
         await refreshLiveGuests();
         return;
       }
@@ -869,10 +867,9 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     void fetchLiveGiftsFromSupabase(stream.id, stream.creatorId).then((res) => {
       if (!active) return;
       if (res.error) {
-        setRoseGoalError(res.error);
+        reportConnectionWeak('Live gifts sync', res.error, { silent: true });
         return;
       }
-      setRoseGoalError(null);
       res.gifts.forEach((g) => seenGiftIdsRef.current.add(g.id));
       setLiveRoseCount(res.roseCount);
 
@@ -1047,17 +1044,14 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     if (!gift) return;
     if (giftPayMode === 'flutterwave') {
       setNotEnoughCoinsInfo(null);
-      setGiftError(null);
       setFlwGiftTarget(gift);
       return;
     }
     if ((currentUser.coins || 0) < gift.coins) {
-      setGiftError(null);
       setNotEnoughCoinsInfo({ giftName: gift.name, needed: gift.coins });
       return;
     }
     setNotEnoughCoinsInfo(null);
-    setGiftError(null);
     setGiftSendingId(giftId);
     try {
       const rawResult = await onSendGift(stream.id, giftId);
@@ -1069,7 +1063,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         if (lowerErr.includes('not enough') || lowerErr.includes('insufficient')) {
           setNotEnoughCoinsInfo({ giftName: gift.name, needed: gift.coins });
         } else {
-          setGiftError(errMsg || 'Could not send gift via Supabase. Please try again.');
+          reportConnectionWeak('Send gift', errMsg);
         }
         return;
       }
@@ -1155,7 +1149,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             <div className="rounded-2xl bg-[#7C3AED]/10 border border-[#7C3AED]/30 p-4 flex items-center justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold text-[#C4B5FD]">
-                  Your Earnings (user_wallets)
+                  Your Earnings
                 </p>
                 <p className="font-mono text-lg font-bold text-white tabular-nums mt-0.5">
                   {myEarnedCoins.toLocaleString()} Coins
@@ -1542,12 +1536,8 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               <button
                 type="button"
                 onClick={onOpenWallet}
-                title={walletError || 'Coin balance from Supabase user_wallets'}
-                className={`min-h-[32px] px-2.5 rounded-full bg-black/65 backdrop-blur-md border flex items-center gap-1 text-[11px] font-bold transition-colors shrink-0 ${
-                  walletError
-                    ? 'border-red-400/60 text-red-300'
-                    : 'border-amber-400/35 text-amber-300 hover:border-amber-400'
-                }`}
+                title="Coin balance"
+                className="min-h-[32px] px-2.5 rounded-full bg-black/65 backdrop-blur-md border border-amber-400/35 text-amber-300 hover:border-amber-400 flex items-center gap-1 text-[11px] font-bold transition-colors shrink-0"
               >
                 <Coins className="h-3 w-3 text-amber-400" />
                 <span className="font-mono tabular-nums">
@@ -1562,7 +1552,6 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                setGiftError(null);
                 setShowGiftPanel(true);
               }}
               className="rounded-full bg-black/65 backdrop-blur-md border border-rose-400/35 px-3 py-1 flex items-center gap-2 hover:border-rose-400 transition-colors"
@@ -1595,19 +1584,13 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             </span>
           </div>
 
-          {roseGoalError && (
-            <div className="rounded-xl bg-red-950/85 border border-red-500/40 px-2.5 py-1 text-[10px] text-red-200 truncate">
-              Gift goal error: {roseGoalError}
-            </div>
-          )}
-
-          {liveGuestError && (
-            <div className="rounded-xl bg-red-950/90 border border-red-500/50 px-3 py-1.5 text-[11px] font-semibold text-red-200 flex items-center justify-between gap-2">
-              <span className="truncate">{liveGuestError}</span>
+          {liveRoomFullNotice && (
+            <div className="rounded-xl bg-zinc-950/90 border border-amber-400/40 px-3 py-1.5 text-[11px] font-semibold text-amber-200 flex items-center justify-between gap-2">
+              <span className="truncate">{liveRoomFullNotice}</span>
               <button
                 type="button"
-                onClick={() => setLiveGuestError(null)}
-                className="text-red-300 hover:text-white shrink-0"
+                onClick={() => setLiveRoomFullNotice(null)}
+                className="text-zinc-300 hover:text-white shrink-0"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -2205,23 +2188,6 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
           </div>
         )}
 
-        {/* Real Gift / Wallet Error Banner when Gift Panel is closed */}
-        {!showGiftPanel && (giftError || walletError) && (
-          <div className="relative z-20 mx-3 mb-1.5 rounded-2xl bg-red-500/20 border border-red-400/50 backdrop-blur-md px-3 py-2 flex items-start justify-between gap-2 shrink-0">
-            <p className="text-[11px] font-semibold text-red-100 break-words flex-1">
-              {giftError || walletError}
-            </p>
-            <button
-              type="button"
-              onClick={() => setGiftError(null)}
-              aria-label="Dismiss gift error"
-              className="h-6 w-6 rounded-lg bg-black/40 flex items-center justify-center text-zinc-200 hover:text-white shrink-0"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
         {/* Bottom Live Gift Panel (opens when user taps the Gift button) */}
         {showGiftPanel && (
           <div className="relative z-30 mx-2.5 mb-2 rounded-3xl bg-zinc-950/95 backdrop-blur-xl border border-white/15 p-3.5 space-y-2.5 shadow-2xl shrink-0">
@@ -2243,7 +2209,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                   type="button"
                   onClick={() => void onRefreshWallet?.()}
                   aria-label="Refresh coin balance"
-                  title="Refresh coin balance from Supabase"
+                  title="Refresh coin balance"
                   className="h-7 w-7 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-white/10 flex items-center justify-center text-zinc-300 hover:text-white"
                 >
                   <RefreshCw className={`h-3 w-3 ${walletLoading ? 'animate-spin' : ''}`} />
@@ -2295,25 +2261,6 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               </div>
             </div>
 
-            {walletError && (
-              <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-[11px] font-semibold text-red-200 flex items-center justify-between gap-2 break-words">
-                <span className="min-w-0 flex-1">Wallet error: {walletError}</span>
-                <button
-                  type="button"
-                  onClick={() => void onRefreshWallet?.()}
-                  className="px-2 py-1 rounded-lg bg-red-500/25 hover:bg-red-500/35 text-white text-[10px] font-bold shrink-0"
-                >
-                  Retry
-                </button>
-              </div>
-            )}
-
-            {giftError && (
-              <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-[11px] font-semibold text-red-200 break-words">
-                {giftError}
-              </div>
-            )}
-
             <div className="flex items-center justify-between gap-2">
               <div className="inline-flex rounded-full bg-black/70 border border-white/15 p-0.5">
                 <button
@@ -2353,7 +2300,6 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                     disabled={giftSendingId !== null}
                     onClick={() => {
                       setSelectedGiftId(gift.id);
-                      setGiftError(null);
                       setNotEnoughCoinsInfo(null);
                     }}
                     className={`py-2 px-1 rounded-2xl flex flex-col items-center justify-center gap-1 transition-all active:scale-95 border disabled:opacity-60 ${
@@ -2538,7 +2484,6 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              setGiftError(null);
               setShowGiftPanel((prev) => !prev);
             }}
             aria-label="Open gifts panel"
@@ -2623,12 +2568,10 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                       onUpdateLiveVideo(stream.id, res.videoUrl, res.coverUrl);
                       setShowPostVideoModal(false);
                     } else {
-                      setLiveVideoModalError(res.error || 'Could not upload video.');
+                      reportConnectionWeak('Live video upload', res.error);
                     }
                   } catch (err) {
-                    setLiveVideoModalError(
-                      err instanceof Error ? err.message : 'Failed to upload video.'
-                    );
+                    reportConnectionWeak('Live video upload', err);
                   } finally {
                     setLiveVideoUploading(false);
                   }
@@ -2742,7 +2685,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               )}
 
               {liveVideoModalError && (
-                <p className="text-xs font-semibold text-red-300">{liveVideoModalError}</p>
+                <p className="text-xs font-medium text-zinc-300">{liveVideoModalError}</p>
               )}
             </div>
           </div>
@@ -2786,9 +2729,9 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               )}
 
               <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-                {liveGuestError && (
-                  <div className="rounded-xl bg-red-950/85 border border-red-500/50 px-3 py-2 text-xs font-semibold text-red-200">
-                    {liveGuestError}
+                {liveRoomFullNotice && (
+                  <div className="rounded-xl bg-zinc-900 border border-amber-400/40 px-3 py-2 text-xs font-semibold text-amber-200">
+                    {liveRoomFullNotice}
                   </div>
                 )}
 
@@ -3042,9 +2985,9 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                 </button>
               </div>
 
-              {liveGuestError && (
-                <div className="rounded-xl bg-red-950/85 border border-red-500/50 px-3 py-2 text-xs font-semibold text-red-200">
-                  {liveGuestError}
+              {liveRoomFullNotice && (
+                <div className="rounded-xl bg-zinc-900 border border-amber-400/40 px-3 py-2 text-xs font-semibold text-amber-200">
+                  {liveRoomFullNotice}
                 </div>
               )}
 

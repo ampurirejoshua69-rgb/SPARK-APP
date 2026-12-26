@@ -12,6 +12,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { reportConnectionWeak } from '../lib/friendlyErrors';
 import { StatusVideoItem, User } from '../types';
 import { UserAvatar } from './UserAvatar';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -56,7 +57,6 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [likeLoading, setLikeLoading] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
@@ -73,7 +73,6 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   useEffect(() => {
     setProgress(0);
-    setActionError(null);
     setIsPaused(false);
     const el = videoRef.current;
     if (!el || !currentStatus) return;
@@ -131,12 +130,11 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   const handleLikeClick = async () => {
     if (likeLoading) return;
-    setActionError(null);
     setLikeLoading(true);
     try {
       const res = await onToggleLike(currentStatus.id);
       if (!res.ok) {
-        setActionError(res.error || 'Could not save status like in Supabase.');
+        reportConnectionWeak('Status like', res.error);
       }
     } finally {
       setLikeLoading(false);
@@ -145,12 +143,11 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
   const handleDeleteClick = async () => {
     if (!onDeleteStatus || deleteLoading) return;
-    setActionError(null);
     setDeleteLoading(true);
     try {
       const res = await onDeleteStatus(currentStatus.id);
       if (!res.ok) {
-        setActionError(res.error || 'Could not delete status video from Supabase.');
+        reportConnectionWeak('Delete status', res.error);
       }
     } finally {
       setDeleteLoading(false);
@@ -175,7 +172,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             }}
             onEnded={handleNext}
             onError={() =>
-              setActionError('Unable to play this status video.')
+              reportConnectionWeak('Status playback', 'Unable to play status video', { silent: true })
             }
             className="h-full w-full object-contain bg-black"
           />
@@ -280,12 +277,6 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
               </button>
             </div>
           </div>
-
-          {actionError && (
-            <div className="rounded-xl bg-red-950/90 border border-red-500/50 px-3 py-2 text-xs font-semibold text-red-200">
-              {actionError}
-            </div>
-          )}
         </div>
 
         {/* Left / Center / Right Tap Navigation Zones */}

@@ -123,6 +123,11 @@ import {
   validateVideoFileForUpload,
 } from './lib/supabase';
 import {
+  CONNECTION_WEAK_TOAST_MESSAGE,
+  handleSparkError,
+  reportConnectionWeak,
+} from './lib/friendlyErrors';
+import {
   AppState,
   BackgroundUploadJob,
   BookingQuote,
@@ -369,20 +374,16 @@ export default function App() {
   const [pasteSaving, setPasteSaving] = useState(false);
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [videosLoading, setVideosLoading] = useState(false);
-  const [videosError, setVideosError] = useState<string | null>(null);
   const [walletLoading, setWalletLoading] = useState(false);
-  const [walletError, setWalletError] = useState<string | null>(null);
   const [statusVideos, setStatusVideos] = useState<StatusVideoItem[]>([]);
   const [statusViewerUserId, setStatusViewerUserId] = useState<string | null>(null);
-  const [notificationsError, setNotificationsError] = useState<string | null>(null);
-  const [supabaseActionError, setSupabaseActionError] = useState<string | null>(null);
   const [postBannerToast, setPostBannerToast] = useState<string | null>(null);
   const [pushPermission, setPushPermission] = useState<PushPermissionState>(() =>
     getPushPermission()
   );
   const [pushEnabling, setPushEnabling] = useState(false);
   const [pushToast, setPushToast] = useState<{
-    type: 'ok' | 'error';
+    type: 'ok';
     message: string;
   } | null>(null);
   const [backgroundUploads, setBackgroundUploads] = useState<BackgroundUploadJob[]>([]);
@@ -588,17 +589,20 @@ export default function App() {
     }
   };
 
-  const refreshUserWallet = useCallback(async (uidOverride?: string) => {
+  const videoSyncRetryTimerRef = useRef<number | null>(null);
+  const videoSyncRetryAttemptRef = useRef(0);
+  const loadRemoteVideosFromSupabaseRef = useRef<(userId?: string | null) => Promise<void>>(async () => {});
+
+  const refreshUserWallet = useCallback(async (uidOverride?: string, showToastOnError = false) => {
     const uid = uidOverride || currentUserIdRef.current;
     if (!uid || uid === 'user-demo') return;
     setWalletLoading(true);
     try {
       const { wallet, error } = await fetchUserWalletFromSupabase(uid);
       if (error) {
-        setWalletError(error);
+        reportConnectionWeak('Wallet sync', error, { silent: !showToastOnError });
         return;
       }
-      setWalletError(null);
       if (!wallet) return;
       walletSyncedRef.current = {
         userId: uid,
@@ -619,6 +623,8 @@ export default function App() {
             : u
         ),
       }));
+    } catch (err) {
+      reportConnectionWeak('Wallet sync', err, { silent: !showToastOnError });
     } finally {
       setWalletLoading(false);
     }
@@ -626,8 +632,12 @@ export default function App() {
 
   const loadRemoteVideosFromSupabase = useCallback(async (userId?: string | null) => {
     if (!isSupabaseConfigured) return;
+    if (videoSyncRetryTimerRef.current !== null) {
+      window.clearTimeout(videoSyncRetryTimerRef.current);
+      videoSyncRetryTimerRef.current = null;
+    }
     setVideosLoading(true);
-    setVideosError(null);
+    let syncFailed = false;
     try {
       const [feedRes, userRes] = await Promise.all([
         fetchVideosFromSupabaseWithStatus(60),
@@ -635,7 +645,10 @@ export default function App() {
       ]);
       const combinedError = userRes.error || feedRes.error || null;
       if (combinedError) {
-        setVideosError(combinedError);
+        syncFailed = true;
+        console.error('[SPARK Video Sync]', combinedError);
+      } else {
+        videoSyncRetryAttemptRef.current = 0;
       }
       const mergedRemote: VideoPost[] = [];
       const seenRemoteIds = new Set<string>();
@@ -677,18 +690,31 @@ export default function App() {
         });
       }
     } catch (err) {
-      setVideosError(err instanceof Error ? err.message : 'Failed to load videos from Supabase.');
+      syncFailed = true;
+      console.error('[SPARK Video Sync]', err);
     } finally {
       setVideosLoading(false);
+      if (syncFailed && typeof window !== 'undefined') {
+        const attempt = Math.min(4, videoSyncRetryAttemptRef.current);
+        videoSyncRetryAttemptRef.current += 1;
+        const delayMs = Math.min(30_000, 4000 * Math.pow(2, attempt));
+        videoSyncRetryTimerRef.current = window.setTimeout(() => {
+          videoSyncRetryTimerRef.current = null;
+          void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
+        }, delayMs);
+      }
     }
   }, []);
 
+  loadRemoteVideosFromSupabaseRef.current = loadRemoteVideosFromSupabase;
+
   const handleLoadVideoComments = useCallback(
     async (videoId: string): Promise<{ ok: boolean; error?: string }> => {
-      if (!videoId) return { ok: false, error: 'Missing video ID.' };
+      if (!videoId) return { ok: false };
       const res = await fetchVideoCommentsFromSupabase(videoId, currentUserIdRef.current);
       if (res.error) {
-        return { ok: false, error: res.error };
+        reportConnectionWeak('Load comments', res.error);
+        return { ok: false };
       }
       setState((prev) => ({
         ...prev,
@@ -724,11 +750,10 @@ export default function App() {
     ]);
 
     if (profilesRes.error) {
-      setSupabaseActionError(profilesRes.error);
-    } else if (followingRes.error) {
-      setSupabaseActionError(followingRes.error);
-    } else {
-      setSupabaseActionError(null);
+      console.error('[SPARK Profiles Sync]', profilesRes.error);
+    }
+    if (followingRes.error) {
+      console.error('[SPARK Following Sync]', followingRes.error);
     }
 
     if (uid) {
@@ -829,7 +854,7 @@ export default function App() {
     if (!isSupabaseConfigured) return;
     const res = await fetchActiveStatusVideosFromSupabase(uid);
     if (res.error) {
-      setSupabaseActionError(res.error);
+      console.error('[SPARK Status Sync]', res.error);
       return;
     }
     setStatusVideos(res.statuses.filter((s) => s.expiresAt > Date.now()));
@@ -839,10 +864,9 @@ export default function App() {
     if (!isSupabaseConfigured || !uid || uid === 'user-demo') return;
     const res = await fetchNotificationsFromSupabase(uid, 100);
     if (res.error) {
-      setNotificationsError(res.error);
+      console.error('[SPARK Notifications Sync]', res.error);
       return;
     }
-    setNotificationsError(null);
     setState((prev) => {
       const mergedById = new Map<string, NotificationItem>();
       for (const n of res.notifications) {
@@ -992,9 +1016,21 @@ export default function App() {
       }
     });
     void loadRemoteVideosFromSupabase(null);
+    const handleOnlineSync = () => {
+      void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
+      if (currentUserIdRef.current && currentUserIdRef.current !== 'user-demo') {
+        void refreshUserWallet(currentUserIdRef.current, false);
+      }
+    };
+    window.addEventListener('online', handleOnlineSync);
     return () => {
       cancelled = true;
       unsubscribeSupabaseAuth();
+      window.removeEventListener('online', handleOnlineSync);
+      if (videoSyncRetryTimerRef.current !== null) {
+        window.clearTimeout(videoSyncRetryTimerRef.current);
+        videoSyncRetryTimerRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2494,7 +2530,7 @@ export default function App() {
         entityType: 'video',
         entityId: videoId,
       }).then((r) => {
-        if (!r.ok && r.error) setNotificationsError(r.error);
+        if (!r.ok && r.error) console.error('[SPARK Like Notification]', r.error);
       });
     }
   };
@@ -2530,9 +2566,8 @@ export default function App() {
       replyToUsername: replyOptions?.replyToUsername || null,
     });
     if (!res.ok || !res.comment) {
-      const errorMsg = res.error || 'Could not save comment in Supabase.';
-      setSupabaseActionError(errorMsg);
-      return { ok: false, error: errorMsg };
+      reportConnectionWeak('Save comment', res.error);
+      return { ok: false };
     }
 
     const savedComment = res.comment;
@@ -2559,7 +2594,7 @@ export default function App() {
           entityId: videoId,
           dedupKey: savedComment.id,
         }).then((r) => {
-          if (!r.ok && r.error) setNotificationsError(r.error);
+          if (!r.ok && r.error) console.error('[SPARK Reply Notification]', r.error);
         });
       }
     } else if (targetVideo && targetVideo.creatorId !== currentUser.id) {
@@ -2576,7 +2611,7 @@ export default function App() {
         entityId: videoId,
         dedupKey: savedComment.id,
       }).then((r) => {
-        if (!r.ok && r.error) setNotificationsError(r.error);
+        if (!r.ok && r.error) console.error('[SPARK Comment Notification]', r.error);
       });
     }
 
@@ -2633,7 +2668,8 @@ export default function App() {
             : v
         ),
       }));
-      return { ok: false, error: res.error || 'Failed to update comment like.' };
+      reportConnectionWeak('Toggle comment like', res.error);
+      return { ok: false };
     }
 
     setState((prev) => ({
@@ -2672,9 +2708,8 @@ export default function App() {
     );
     const res = await deleteVideoCommentInSupabase(commentId, hasReplies);
     if (!res.ok) {
-      const errorMsg = res.error || 'Could not delete comment in Supabase.';
-      setSupabaseActionError(errorMsg);
-      return { ok: false, error: errorMsg };
+      reportConnectionWeak('Delete comment', res.error);
+      return { ok: false };
     }
     setState((prev) => ({
       ...prev,
@@ -2869,14 +2904,15 @@ export default function App() {
             setBackgroundDownloads((prev) => prev.filter((d) => d.id !== taskId));
           }, 6000);
         } else {
+          reportConnectionWeak('Download video export', 'Export failed');
           setBackgroundDownloads((prev) =>
             prev.map((d) =>
               d.id === taskId
                 ? {
                     ...d,
                     stage: 'error',
-                    message: 'Could not complete download.',
-                    error: 'Could not export complete video right now.',
+                    message: CONNECTION_WEAK_TOAST_MESSAGE,
+                    error: CONNECTION_WEAK_TOAST_MESSAGE,
                   }
                 : d
             )
@@ -2884,17 +2920,15 @@ export default function App() {
         }
       })
       .catch((err) => {
+        reportConnectionWeak('Download video export', err);
         setBackgroundDownloads((prev) =>
           prev.map((d) =>
             d.id === taskId
               ? {
                   ...d,
                   stage: 'error',
-                  message: 'Download failed.',
-                  error:
-                    err instanceof Error
-                      ? err.message
-                      : 'Download interrupted. Please try again.',
+                  message: CONNECTION_WEAK_TOAST_MESSAGE,
+                  error: CONNECTION_WEAK_TOAST_MESSAGE,
                 }
               : d
           )
@@ -3031,10 +3065,7 @@ export default function App() {
       void saveNotificationPreferencesToSupabase(currentUser.id, updates.notificationPrefs).then(
         (res) => {
           if (!res.ok && res.error) {
-            setNotificationsError(res.error);
-            setSupabaseActionError(res.error);
-          } else {
-            setNotificationsError(null);
+            reportConnectionWeak('Save notification preferences', res.error);
           }
         }
       );
@@ -3050,7 +3081,7 @@ export default function App() {
         country: updates.country,
       }).then((res) => {
         if (!res.ok && res.error) {
-          setSupabaseActionError(res.error);
+          reportConnectionWeak('Sync profile metadata', res.error);
         }
       });
       if (updates.country !== undefined && supabase) {
@@ -3194,7 +3225,7 @@ export default function App() {
           entityId: enquiryId,
           dedupKey: cleanReply,
         }).then((r) => {
-          if (!r.ok && r.error) setNotificationsError(r.error);
+          if (!r.ok && r.error) console.error('[SPARK Enquiry Notification]', r.error);
         });
       }
       return true;
@@ -3257,7 +3288,6 @@ export default function App() {
     if (!currentUser || creatorId === currentUser.id) return;
     const meNow = usersRef.current.find((u) => u.id === currentUser.id);
     const wasFollowing = Boolean(meNow?.followingIds.includes(creatorId));
-    setSupabaseActionError(null);
 
     setState((prev) => {
       const me = prev.users.find((u) => u.id === currentUser.id);
@@ -3292,7 +3322,7 @@ export default function App() {
     void (async () => {
       const res = await toggleFollowUserInSupabase(creatorId);
       if (!res.ok) {
-        setSupabaseActionError(res.error || 'Failed to update follow status in Supabase.');
+        reportConnectionWeak('Toggle follow', res.error);
         // Revert optimistic toggle when Supabase rejects
         setState((prev) => ({
           ...prev,
@@ -3357,7 +3387,7 @@ export default function App() {
           entityType: 'profile',
           entityId: currentUser.id,
         }).then((r) => {
-          if (!r.ok && r.error) setNotificationsError(r.error);
+          if (!r.ok && r.error) console.error('[SPARK Follow Notification]', r.error);
         });
       }
     })();
@@ -3371,7 +3401,7 @@ export default function App() {
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Please log in first.' };
     if (!Number.isFinite(durationSec) || durationSec <= 0) {
-      return { ok: false, error: 'Could not read video duration.' };
+      return { ok: false, error: 'Please choose a valid video file.' };
     }
 
     let uploadFile = file;
@@ -3383,9 +3413,8 @@ export default function App() {
         !formatCheck.ok &&
         formatCheck.error !== 'Video too large, choose smaller video'
       ) {
-        const errMsg = formatCheck.error || 'Unsupported status video.';
+        const errMsg = formatCheck.error || 'Please choose an MP4, WebM, or MOV video.';
         console.error('[SPARK Status Video Validation]', errMsg, file);
-        setSupabaseActionError(errMsg);
         return { ok: false, error: errMsg };
       }
 
@@ -3396,9 +3425,8 @@ export default function App() {
         }
       );
       if (!trimmed?.file) {
-        const errMsg = 'Could not trim video to 6 minutes in this browser. Please pick a slightly smaller video file.';
-        setSupabaseActionError(errMsg);
-        return { ok: false, error: errMsg };
+        reportConnectionWeak('Trim status video', 'Browser trim failed');
+        return { ok: false };
       }
       uploadFile = trimmed.file;
       finalDurationSec = MAX_STATUS_VIDEO_DURATION_SEC;
@@ -3406,18 +3434,15 @@ export default function App() {
 
     const validation = validateVideoFileForUpload(uploadFile);
     if (!validation.ok) {
-      const errMsg = validation.error || 'Unsupported status video.';
+      const errMsg = validation.error || 'Please choose a smaller MP4, WebM, or MOV video.';
       console.error('[SPARK Status Video Validation]', errMsg, uploadFile);
-      setSupabaseActionError(errMsg);
       return { ok: false, error: errMsg };
     }
 
     const uploaded = await uploadMediaToSupabaseStorageWithError(uploadFile, currentUser.id, 'videos');
     if (!uploaded.url) {
-      const errMsg = uploaded.error || 'Failed to upload status video to Supabase storage.';
-      console.error('[SPARK Status Storage Error]', uploaded);
-      setSupabaseActionError(errMsg);
-      return { ok: false, error: errMsg };
+      reportConnectionWeak('Status video upload', uploaded.error || uploaded);
+      return { ok: false };
     }
 
     const created = await createStatusVideoInSupabase({
@@ -3427,10 +3452,8 @@ export default function App() {
       durationSec: finalDurationSec,
     });
     if (!created.ok || !created.status) {
-      const errMsg = created.error || 'Failed to save status video in Supabase.';
-      console.error('[SPARK Status DB Insert Error]', created);
-      setSupabaseActionError(errMsg);
-      return { ok: false, error: errMsg };
+      reportConnectionWeak('Status video save', created.error || created);
+      return { ok: false };
     }
 
     setStatusVideos((prev) => [
@@ -3452,9 +3475,8 @@ export default function App() {
     if (!currentUser) return { ok: false, error: 'Please log in first.' };
     const res = await toggleStatusVideoLikeInSupabase(statusId);
     if (!res.ok) {
-      const errMsg = res.error || 'Failed to like status video in Supabase.';
-      setSupabaseActionError(errMsg);
-      return { ok: false, error: errMsg };
+      reportConnectionWeak('Toggle status like', res.error);
+      return { ok: false };
     }
     setStatusVideos((prev) =>
       prev.map((s) =>
@@ -3475,9 +3497,8 @@ export default function App() {
   ): Promise<{ ok: boolean; error?: string }> => {
     const res = await deleteStatusVideoInSupabase(statusId);
     if (!res.ok) {
-      const errMsg = res.error || 'Failed to delete status video from Supabase.';
-      setSupabaseActionError(errMsg);
-      return { ok: false, error: errMsg };
+      reportConnectionWeak('Delete status video', res.error);
+      return { ok: false };
     }
     setStatusVideos((prev) => prev.filter((s) => s.id !== statusId));
     return { ok: true };
@@ -3764,7 +3785,7 @@ export default function App() {
         entityId: threadId,
         dedupKey: messageId,
       }).then((r) => {
-        if (!r.ok && r.error) setNotificationsError(r.error);
+        if (!r.ok && r.error) console.error('[SPARK Message Notification]', r.error);
       });
     }
 
@@ -4065,33 +4086,24 @@ export default function App() {
 
       const prefRes = await saveNotificationPreferencesToSupabase(currentUser.id, nextPrefs);
       if (!prefRes.ok) {
-        const msg = prefRes.error || 'Could not save notifications_enabled in Supabase.';
-        setNotificationsError(msg);
-        setSupabaseActionError(msg);
-        return { ok: false, error: msg };
+        reportConnectionWeak('Save notification preferences', prefRes.error);
+        return { ok: false };
       }
-      setNotificationsError(null);
 
       if (enabled) {
         const pushRes = await enablePushNotificationsForUser(currentUser.id);
         setPushPermission(getPushPermission());
         if (!pushRes.ok) {
-          return {
-            ok: true,
-            warning: pushRes.error || 'Push notifications could not be enabled on this device.',
-          };
+          console.error('[SPARK Push Enable]', pushRes.error);
+          return { ok: true };
         }
         return { ok: true };
       } else {
         const pushRes = await disablePushNotificationsForUser(currentUser.id);
         setPushPermission(getPushPermission());
         if (!pushRes.ok) {
-          return {
-            ok: true,
-            warning:
-              pushRes.error ||
-              'Turned off in Supabase, but could not remove this device subscription.',
-          };
+          console.error('[SPARK Push Disable]', pushRes.error);
+          return { ok: true };
         }
         return { ok: true };
       }
@@ -4116,12 +4128,9 @@ export default function App() {
     }));
     const res = await saveNotificationPreferencesToSupabase(currentUser.id, prefs);
     if (!res.ok) {
-      const msg = res.error || 'Could not save notification preferences.';
-      setNotificationsError(msg);
-      setSupabaseActionError(msg);
-      return { ok: false, error: msg };
+      reportConnectionWeak('Update notification preferences', res.error);
+      return { ok: false };
     }
-    setNotificationsError(null);
 
     if (prevMaster !== nextMaster) {
       const pushRes = nextMaster
@@ -4129,10 +4138,8 @@ export default function App() {
         : await disablePushNotificationsForUser(currentUser.id);
       setPushPermission(getPushPermission());
       if (!pushRes.ok) {
-        return {
-          ok: true,
-          warning: pushRes.error || 'Could not update device push subscription.',
-        };
+        console.error('[SPARK Push Toggle]', pushRes.error);
+        return { ok: true };
       }
     }
     return { ok: true };
@@ -4249,11 +4256,11 @@ export default function App() {
   );
 
   const showPushToastMessage = useCallback(
-    (type: 'ok' | 'error', message: string) => {
+    (type: 'ok', message: string) => {
       setPushToast({ type, message });
       window.setTimeout(() => {
         setPushToast((prev) => (prev?.message === message ? null : prev));
-      }, 4000);
+      }, 3000);
     },
     []
   );
@@ -4291,21 +4298,8 @@ export default function App() {
           void saveNotificationPreferencesToSupabase(currentUser.id, updatedPrefs);
         }
         showPushToastMessage('ok', 'Notifications enabled');
-      } else if (res.reason === 'unsupported') {
-        showPushToastMessage(
-          'error',
-          'Push notifications are not supported in this browser.'
-        );
-      } else if (res.reason === 'denied') {
-        showPushToastMessage(
-          'error',
-          res.error || 'Notifications blocked in browser settings'
-        );
       } else {
-        showPushToastMessage(
-          'error',
-          res.error || 'Could not enable push notifications.'
-        );
+        console.error('[SPARK Push Enable]', res.reason, res.error);
       }
     } finally {
       setPushEnabling(false);
@@ -4587,6 +4581,7 @@ export default function App() {
       msg: string,
       extra?: Partial<BackgroundUploadJob>
     ) => {
+      reportConnectionWeak('Background upload', msg);
       handleAnalyticsEvent('upload_fail');
       const durableVideoUrl = isDurableUrl(extra?.preUploadedVideoUrl || knownUploadedVideoUrl)
         ? (extra?.preUploadedVideoUrl || knownUploadedVideoUrl)
@@ -4598,7 +4593,7 @@ export default function App() {
       updateJob({
         status: 'error',
         stage: failStage,
-        errorMessage: msg,
+        errorMessage: CONNECTION_WEAK_TOAST_MESSAGE,
         preUploadedVideoUrl: durableVideoUrl,
         preUploadedCoverUrl: durableCoverUrl,
         retryPayload: {
@@ -4613,7 +4608,7 @@ export default function App() {
     };
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      failJob('You are offline. Tap Retry when back online.', {
+      failJob('Navigator offline during upload', {
         stage: knownUploadedVideoUrl ? 'insert' : 'storage',
       });
       return;
@@ -4897,7 +4892,7 @@ export default function App() {
         entityType: 'video',
         entityId: finalVideo.id,
       }).then((r) => {
-        if (!r.ok && r.error) setNotificationsError(r.error);
+        if (!r.ok && r.error) console.error('[SPARK Upload Notification]', r.error);
       });
 
       // Immediately make the new post available in feed & profile without interrupting what the user is watching.
@@ -4988,7 +4983,7 @@ export default function App() {
 
       const res = await saveVideoToSupabase(newVideo);
       if (!res.savedRemote || !res.savedVideo) {
-        setPasteError(res.error || 'Could not save video to Supabase. Please try again.');
+        reportConnectionWeak('Save pasted video', res.error);
         return;
       }
 
@@ -5012,7 +5007,7 @@ export default function App() {
         entityType: 'video',
         entityId: persistedVideo.id,
       }).then((r) => {
-        if (!r.ok && r.error) setNotificationsError(r.error);
+        if (!r.ok && r.error) console.error('[SPARK Post Notification]', r.error);
       });
 
       setPasteTitle('');
@@ -5025,7 +5020,7 @@ export default function App() {
       setActiveTab('home');
       setPinnedPostedVideoSignal({ videoId: persistedVideo.id, nonce: Date.now() });
     } catch (err) {
-      setPasteError(err instanceof Error ? err.message : 'Failed to save video to Supabase.');
+      reportConnectionWeak('Save pasted video', err);
     } finally {
       setPasteSaving(false);
     }
@@ -5036,9 +5031,7 @@ export default function App() {
     payload: PostVideoPayload
   ): Promise<PostSubmitResult> => {
     if (!currentUser) {
-      const msg = 'Please log in first.';
-      setSupabaseActionError(msg);
-      return { ok: false, error: msg };
+      return { ok: false, error: 'Please log in first.' };
     }
 
     // Validate video type (mp4/webm/mov only) & max size BEFORE leaving composer
@@ -5084,7 +5077,6 @@ export default function App() {
     // Enqueue / stack without cancelling any existing upload!
     activeUploadIdsRef.current.add(jobId);
     setBackgroundUploads((prev) => [...prev, newJob]);
-    setSupabaseActionError(null);
 
     // Immediately return user to Home feed (TikTok-style)
     setStudioOverlay('none');
@@ -5261,7 +5253,7 @@ export default function App() {
         entityType: 'live',
         entityId: createdLive.id,
       }).then((r) => {
-        if (!r.ok && r.error) setNotificationsError(r.error);
+        if (!r.ok && r.error) console.error('[SPARK Live Notification]', r.error);
       });
       setActiveLiveId(createdLive.id);
     } catch {
@@ -5302,7 +5294,7 @@ export default function App() {
         entityType: 'live',
         entityId: fallbackLive.id,
       }).then((r) => {
-        if (!r.ok && r.error) setNotificationsError(r.error);
+        if (!r.ok && r.error) console.error('[SPARK Live Fallback Notification]', r.error);
       });
       setActiveLiveId(fallbackLive.id);
     }
@@ -5619,11 +5611,11 @@ export default function App() {
         entityId: liveId,
         dedupKey: res.gift?.id || `${giftId}-${Date.now()}`,
       }).then((r) => {
-        if (!r.ok && r.error) setNotificationsError(r.error);
+        if (!r.ok && r.error) console.error('[SPARK Gift Notification]', r.error);
       });
     }
 
-    void refreshUserWallet(currentUser.id);
+    void refreshUserWallet(currentUser.id, false);
     return { ok: true, giftId: res.gift?.id };
   };
 
@@ -5654,10 +5646,8 @@ export default function App() {
       }));
       return { ok: true };
     } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : 'Coin purchase failed',
-      };
+      reportConnectionWeak('Coin purchase', err);
+      return { ok: false };
     }
   };
 
@@ -5685,10 +5675,8 @@ export default function App() {
       }));
       return { ok: true };
     } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : 'Boost payment failed',
-      };
+      reportConnectionWeak('Boost payment', err);
+      return { ok: false };
     }
   };
 
@@ -5748,7 +5736,7 @@ export default function App() {
   const handleMarkAllNotificationsRead = () => {
     if (currentUser) {
       void markAllNotificationsReadInSupabase(currentUser.id).then((res) => {
-        if (!res.ok && res.error) setNotificationsError(res.error);
+        if (!res.ok && res.error) console.error('[SPARK Notifications Mark All]', res.error);
       });
     }
     setState((prev) => ({
@@ -5781,7 +5769,8 @@ export default function App() {
       country: cleanCountry,
     });
     if (!syncRes.ok && syncRes.error) {
-      return { ok: false, error: syncRes.error };
+      const safeErr = handleSparkError('Save profile name', syncRes.error);
+      return { ok: false, error: safeErr || undefined };
     }
     if (supabase) {
       try {
@@ -5815,7 +5804,7 @@ export default function App() {
   const handleClickNotification = (item: NotificationItem) => {
     if (currentUser) {
       void markNotificationReadInSupabase(item.id, currentUser.id).then((res) => {
-        if (!res.ok && res.error) setNotificationsError(res.error);
+        if (!res.ok && res.error) console.error('[SPARK Notification Mark Read]', res.error);
       });
       void markSupabaseInboxNotificationRead(item.id, currentUser.id);
     }
@@ -6178,21 +6167,6 @@ export default function App() {
 
       {/* Main Content Stage */}
       <main className="flex-1 min-h-0 relative overflow-hidden">
-        {supabaseActionError && (
-          <div className="absolute top-16 sm:top-3 left-3 right-3 z-50 rounded-2xl bg-red-950/95 border border-red-500/60 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-2xl">
-            <p className="text-xs font-semibold text-red-200 break-words">
-              {supabaseActionError}
-            </p>
-            <button
-              type="button"
-              onClick={() => setSupabaseActionError(null)}
-              aria-label="Dismiss error"
-              className="h-7 w-7 rounded-lg bg-red-900/60 text-red-200 hover:text-white flex items-center justify-center shrink-0"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
         {pendingUploadDraft && backgroundUploads.length === 0 && activeTab !== 'create' && studioOverlay === 'none' && (
           <div className="absolute top-3 left-3 right-3 z-30 rounded-2xl bg-zinc-950/95 border border-[#FF8A00]/50 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-xl">
             <div className="min-w-0">
@@ -6305,7 +6279,6 @@ export default function App() {
             }}
             onAnalyticsEvent={handleAnalyticsEvent}
             videosLoading={videosLoading}
-            videosError={videosError}
             onRetryLoadVideos={() => void loadRemoteVideosFromSupabase(currentUser.id)}
             activeStatusVideos={activeStatusVideos}
             activeStatusUserIds={activeStatusUserIds}
@@ -6438,10 +6411,8 @@ export default function App() {
               setActiveTab('home');
             }}
             videosLoading={videosLoading}
-            videosError={videosError}
             walletLoading={walletLoading}
-            walletError={walletError}
-            onRefreshWallet={() => void refreshUserWallet(currentUser.id)}
+            onRefreshWallet={() => void refreshUserWallet(currentUser.id, true)}
             onRetryLoadVideos={() => void loadRemoteVideosFromSupabase(currentUser.id)}
             onOpenAddVideoUrl={() => {
               setPlusUploadError(null);
@@ -6635,8 +6606,7 @@ export default function App() {
           onPaymentReceiptConfirmed={handlePaymentReceiptConfirmed}
           onOpenWallet={() => setShowWallet(true)}
           walletLoading={walletLoading}
-          walletError={walletError}
-          onRefreshWallet={() => void refreshUserWallet(currentUser.id)}
+          onRefreshWallet={() => void refreshUserWallet(currentUser.id, true)}
           dataSaver={dataSaver}
         />
       )}
@@ -6665,8 +6635,7 @@ export default function App() {
         <WalletModal
           currentUser={currentUser}
           walletLoading={walletLoading}
-          walletError={walletError}
-          onRefreshWallet={() => void refreshUserWallet(currentUser.id)}
+          onRefreshWallet={() => void refreshUserWallet(currentUser.id, true)}
           paymentReceipts={state.paymentReceipts || []}
           onClose={() => setShowWallet(false)}
           onBuyCoins={handleBuyCoins}
@@ -6679,7 +6648,6 @@ export default function App() {
           notifications={state.notifications}
           users={state.users}
           notificationPrefs={currentUser.notificationPrefs}
-          errorMessage={notificationsError}
           onClose={() => setShowNotifications(false)}
           onMarkAllRead={handleMarkAllNotificationsRead}
           onClickNotification={handleClickNotification}
@@ -6853,7 +6821,7 @@ export default function App() {
             </div>
 
             {plusUploadError && (
-              <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3.5 py-2.5 text-xs font-semibold text-red-300">
+              <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs font-medium text-zinc-200">
                 {plusUploadError}
               </div>
             )}
@@ -6941,7 +6909,7 @@ export default function App() {
                     className="px-4 pb-4 pt-2 space-y-2.5 border-t border-zinc-800/80"
                   >
                     {pasteError && (
-                      <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-xs font-semibold text-red-300">
+                      <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3 py-2 text-xs font-medium text-zinc-200">
                         {pasteError}
                       </div>
                     )}
@@ -6977,7 +6945,7 @@ export default function App() {
                       {pasteSaving ? (
                         <>
                           <Loader2 className="h-4 w-4 animate-spin" />
-                          Saving to Supabase...
+                          Saving video...
                         </>
                       ) : (
                         'Save Video'
@@ -7021,17 +6989,9 @@ export default function App() {
       {pushToast && (
         <div
           role="status"
-          className={`fixed top-16 left-1/2 -translate-x-1/2 z-[130] max-w-[calc(100%-32px)] px-4 py-2.5 rounded-full text-white text-xs font-bold shadow-2xl flex items-center gap-2 ${
-            pushToast.type === 'ok'
-              ? 'bg-emerald-600 border border-emerald-400/40'
-              : 'bg-rose-600 border border-rose-400/40'
-          }`}
+          className="fixed top-16 left-1/2 -translate-x-1/2 z-[130] max-w-[calc(100%-32px)] px-4 py-2.5 rounded-full text-white text-xs font-bold shadow-2xl flex items-center gap-2 bg-emerald-600 border border-emerald-400/40"
         >
-          {pushToast.type === 'ok' ? (
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-          ) : (
-            <AlertCircle className="h-4 w-4 shrink-0" />
-          )}
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span className="truncate">{pushToast.message}</span>
         </div>
       )}
@@ -7050,14 +7010,14 @@ export default function App() {
                     dl.stage === 'complete'
                       ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-400'
                       : dl.stage === 'error'
-                      ? 'bg-red-500/20 border border-red-500/40 text-red-400'
+                      ? 'bg-amber-500/15 border border-amber-400/30 text-amber-300'
                       : 'bg-[#7C3AED]/20 border border-[#7C3AED]/40 text-[#A78BFA]'
                   }`}
                 >
                   {dl.stage === 'complete' ? (
                     <CheckCircle2 className="h-4 w-4" />
                   ) : dl.stage === 'error' ? (
-                    <X className="h-4 w-4" />
+                    <Download className="h-4 w-4" />
                   ) : dl.stage === 'fetching' ? (
                     <Download className="h-4 w-4 animate-pulse" />
                   ) : (
@@ -7070,8 +7030,6 @@ export default function App() {
                     <p className="text-xs font-extrabold text-white truncate">
                       {dl.stage === 'complete'
                         ? 'Download Complete'
-                        : dl.stage === 'error'
-                        ? 'Download Failed'
                         : dl.videoTitle}
                     </p>
                     <span className="font-mono text-[11px] font-bold text-zinc-200 tabular-nums shrink-0">
@@ -7080,7 +7038,7 @@ export default function App() {
                   </div>
                   <p className="text-[11px] text-zinc-400 truncate">
                     {dl.stage === 'error'
-                      ? dl.error || dl.message
+                      ? CONNECTION_WEAK_TOAST_MESSAGE
                       : dl.stage === 'complete'
                       ? `Saved ${dl.filename || 'MP4'} to your device`
                       : dl.message}
@@ -7105,7 +7063,7 @@ export default function App() {
                     dl.stage === 'complete'
                       ? 'bg-emerald-500'
                       : dl.stage === 'error'
-                      ? 'bg-red-500'
+                      ? 'bg-amber-400/70'
                       : 'bg-gradient-to-r from-[#7C3AED] to-[#A78BFA]'
                   }`}
                   style={{ width: `${Math.min(100, Math.max(0, dl.progress))}%` }}

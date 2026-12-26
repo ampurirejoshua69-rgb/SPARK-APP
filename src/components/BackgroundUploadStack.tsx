@@ -53,7 +53,7 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
             }
             className={`pointer-events-auto rounded-2xl bg-zinc-950/92 backdrop-blur-md border shadow-2xl p-1.5 flex items-center gap-2 transition-all duration-200 ${
               isError
-                ? 'w-[268px] sm:w-[292px] border-rose-500/60'
+                ? 'w-[268px] sm:w-[292px] border-zinc-700/80'
                 : isComplete
                 ? 'w-[186px] border-emerald-500/65 cursor-pointer hover:bg-zinc-900 active:scale-[0.98]'
                 : 'w-[178px] border-white/15'
@@ -85,7 +85,7 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
                     <Check className="h-4 w-4 stroke-[3]" />
                   </div>
                 ) : isError ? (
-                  <div className="h-7 w-7 rounded-full bg-rose-500/95 flex items-center justify-center text-white shadow-lg">
+                  <div className="h-7 w-7 rounded-full bg-zinc-800 border border-zinc-600 flex items-center justify-center text-amber-300 shadow-lg">
                     <AlertCircle className="h-4 w-4" />
                   </div>
                 ) : (
@@ -129,23 +129,23 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
                       isComplete
                         ? 'text-emerald-400'
                         : isError
-                        ? 'text-rose-400'
+                        ? 'text-amber-300'
                         : 'text-white'
                     }`}
                   >
                     {isComplete
                       ? 'Posted'
                       : isSaveFailed
-                      ? 'Save failed'
+                      ? 'Connection weak'
                       : isError
-                      ? 'Upload failed'
+                      ? 'Connection weak'
                       : job.stageLabel || `Uploading ${pct}%`}
                   </p>
                   <p className="text-[10px] text-zinc-400 truncate mt-0.5">
                     {isComplete
                       ? 'Tap to view video'
                       : isError
-                      ? job.errorMessage || 'Tap Retry to try again'
+                      ? 'Tap Retry to continue'
                       : job.title || 'New SPARK video'}
                   </p>
                 </div>
@@ -157,7 +157,7 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
                       e.stopPropagation();
                       onDismiss(job.id);
                     }}
-                    aria-label={isComplete ? 'Dismiss posted notice' : 'Dismiss failed upload'}
+                    aria-label={isComplete ? 'Dismiss posted notice' : 'Dismiss upload notice'}
                     className="h-5 w-5 rounded-full bg-zinc-800/90 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 shrink-0"
                   >
                     <X className="h-3 w-3" />
@@ -173,14 +173,14 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
                       e.stopPropagation();
                       onRetry(job.id);
                     }}
-                    className="min-h-[26px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 active:scale-[0.98] text-white text-[10px] font-bold flex items-center gap-1 transition-colors"
+                    className="min-h-[26px] px-2.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.98] text-white text-[10px] font-bold flex items-center gap-1 transition-colors"
                   >
                     <RotateCw className="h-3 w-3" />
                     {isSaveFailed ? 'Retry Save' : 'Retry'}
                   </button>
                   {isSaveFailed && (
                     <span className="text-[9.5px] text-zinc-400 truncate">
-                      Video uploaded
+                      Video ready
                     </span>
                   )}
                 </div>

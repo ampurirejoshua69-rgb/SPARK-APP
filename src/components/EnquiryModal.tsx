@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { Briefcase, Calendar, CheckCircle2, FileText, Image as ImageIcon, Paperclip, Send, Video, X } from 'lucide-react';
 import { getCountryFlag } from '../lib/currency';
+import { reportConnectionWeak } from '../lib/friendlyErrors';
 import { EnquiryAttachment, User } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
 import { UserAvatar } from './UserAvatar';
@@ -101,7 +102,7 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
       if (ok) {
         setSubmitted(true);
       } else {
-        setErrorMsg('Could not send enquiry right now. Please try again.');
+        reportConnectionWeak('Send enquiry', 'Could not send enquiry');
       }
     } finally {
       setSubmitting(false);
@@ -171,7 +172,7 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
         ) : (
           <form onSubmit={handleFormSubmit} className="flex-1 overflow-y-auto p-5 space-y-4">
             {errorMsg && (
-              <div className="px-3.5 py-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-300">
+              <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900 border border-zinc-700/80 text-xs text-zinc-200">
                 {errorMsg}
               </div>
             )}

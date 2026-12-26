@@ -5464,6 +5464,23 @@ async function startServer() {
     });
   });
 
+  // Serve Digital Asset Links directly without SPA HTML fallback or dotfile filtering
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const candidates = [
+      path.resolve(process.cwd(), 'dist', '.well-known', 'assetlinks.json'),
+      path.resolve(process.cwd(), 'public', '.well-known', 'assetlinks.json'),
+    ];
+    const filePath = candidates.find((p) => fs.existsSync(p));
+    if (!filePath) {
+      res.status(404).end();
+      return;
+    }
+    res.status(200);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.sendFile(filePath);
+  });
+
   // ---------- Vite Middleware (Dev) or Static Assets (Prod) ----------
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
@@ -5587,7 +5604,7 @@ export class ErrorOverlay extends HTMLElement {}
       res.status(200).set({ 'Content-Type': 'text/html' }).end(withOg);
     });
 
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { dotfiles: 'allow' }));
     app.get('*', (_req, res) => {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });

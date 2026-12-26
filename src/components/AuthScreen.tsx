@@ -25,6 +25,7 @@ import {
   getDialCodeForCountry,
   WORLD_COUNTRIES,
 } from '../lib/currency';
+import { isTechnicalErrorMessage, reportConnectionWeak } from '../lib/friendlyErrors';
 import {
   isSupabaseConfigured,
   sendSupabaseEmailOtp,
@@ -348,11 +349,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
       persistSignupDraftIfPresent();
       const res = await signInWithSupabaseGoogle();
       if (!res.ok) {
-        setError(res.error || 'Could not start Google Sign-In.');
+        reportConnectionWeak('Google Sign-In', res.error);
         setGoogleLoading(false);
       }
-    } catch {
-      setError('Unable to open Google Sign-In right now.');
+    } catch (err) {
+      reportConnectionWeak('Google Sign-In', err);
       setGoogleLoading(false);
     }
   };
@@ -369,7 +370,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
       return;
     }
     if (!isSupabaseConfigured) {
-      setError('Supabase Auth is not configured.');
+      reportConnectionWeak('Signup magic link', 'Auth service unavailable');
       return;
     }
 
@@ -385,7 +386,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
         shouldCreateUser: true,
       });
       if (!res.ok) {
-        setError(res.error || 'Could not send login link.');
+        if (!res.error || isTechnicalErrorMessage(res.error)) {
+          reportConnectionWeak('Signup magic link', res.error);
+        } else {
+          setError(res.error);
+        }
         return;
       }
       setSignupLinkSentTo(cleanEmail);
@@ -408,7 +413,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
       return;
     }
     if (!isSupabaseConfigured) {
-      setError('Supabase Auth is not configured.');
+      reportConnectionWeak('Login magic link', 'Auth service unavailable');
       return;
     }
 
@@ -419,7 +424,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
         shouldCreateUser: true,
       });
       if (!res.ok) {
-        setError(res.error || 'Could not send login link.');
+        if (!res.error || isTechnicalErrorMessage(res.error)) {
+          reportConnectionWeak('Login magic link', res.error);
+        } else {
+          setError(res.error);
+        }
         return;
       }
       setLoginLinkSentTo(cleanEmail);
@@ -689,7 +698,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
               </div>
 
               {error && (
-                <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs text-zinc-200">
                   {error}
                 </div>
               )}
@@ -860,7 +869,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
               )}
 
               {error && (
-                <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs text-zinc-200">
                   {error}
                 </div>
               )}
@@ -950,7 +959,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
               )}
 
               {error && (
-                <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
+                <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs text-zinc-200">
                   {error}
                 </div>
               )}

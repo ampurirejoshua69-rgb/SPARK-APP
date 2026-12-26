@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { CATEGORIES, LIVE_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getFilterClassName, NATURAL_BRIGHT_CLASS, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
+import { reportConnectionWeak } from '../lib/friendlyErrors';
 import {
   formatFileSizeMb,
   isValidRemoteVideoUrl,
@@ -621,7 +622,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
       audioMixContextRef.current?.close().catch(() => {});
       audioMixContextRef.current = null;
       soundEngine.stop();
-      setVideoError(error instanceof Error ? error.message : 'Camera recording is not supported in this browser. Try uploading a video file.');
+      console.error('[SPARK Camera]', error);
+      setVideoError('Camera recording is not supported in this browser. Try uploading a video file.');
     }
   };
 
@@ -834,8 +836,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
             coverUrl: result.uploadedCoverUrl || cachedUploadRef.current?.coverUrl,
           };
         }
+        reportConnectionWeak('CreateView submit', result.error);
         setVideoErrorStage(result.stage || (cachedUploadRef.current?.videoUrl ? 'insert' : 'storage'));
-        setVideoError(result.error || 'Upload failed. Tap Retry to try again.');
+        setVideoError('Connection weak. Tap below to retry.');
         return;
       }
 
@@ -844,9 +847,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
       setUploadedFile(undefined);
       setCaption('');
     } catch (err) {
-      console.error('[SPARK CreateView Post Error]', err);
+      reportConnectionWeak('CreateView submit', err);
       setVideoErrorStage('storage');
-      setVideoError(err instanceof Error ? err.message : 'Upload failed. Tap Retry to try again.');
+      setVideoError('Connection weak. Tap below to retry.');
     } finally {
       setIsUploading(false);
     }
@@ -1486,18 +1489,16 @@ export const CreateView: React.FC<CreateViewProps> = ({
             )}
 
             {videoError && (
-              <div className="rounded-xl bg-red-950/85 border border-red-500/50 p-3.5 space-y-2.5 text-xs text-red-200">
+              <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-3.5 space-y-2.5 text-xs text-zinc-200">
                 <div className="flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <AlertCircle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
                   <div className="min-w-0 space-y-1">
-                    <p className="font-bold text-red-100">
-                      {videoErrorStage === 'insert'
-                        ? 'Video uploaded to storage, but saving post failed:'
-                        : videoErrorStage === 'validation'
-                        ? 'Video check failed:'
-                        : 'Upload failed:'}
+                    <p className="font-bold text-white">
+                      {videoErrorStage === 'validation'
+                        ? 'Video check'
+                        : 'Connection weak'}
                     </p>
-                    <p className="break-words whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-red-200">{videoError}</p>
+                    <p className="break-words text-[11px] leading-relaxed text-zinc-300">{videoError}</p>
                   </div>
                 </div>
                 {videoErrorStage !== 'validation' && (
@@ -1505,11 +1506,11 @@ export const CreateView: React.FC<CreateViewProps> = ({
                     type="button"
                     disabled={isUploading}
                     onClick={() => void submitPost()}
-                    className="w-full min-h-[40px] rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                    className="w-full min-h-[40px] rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     {cachedUploadRef.current?.videoUrl
-                      ? 'Retry Save Post (Video Already Uploaded)'
+                      ? 'Retry Save Post'
                       : 'Retry Upload'}
                   </button>
                 )}
@@ -1725,11 +1726,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
                         setLivePostVideoUrl(res.videoUrl);
                         if (res.coverUrl) setLivePostCoverUrl(res.coverUrl);
                       } else {
-                        setLiveVideoError(res.error || 'Upload failed. Try pasting a direct video URL.');
+                        reportConnectionWeak('CreateView live video upload', res.error);
                       }
                     } catch (err) {
-                      console.error('[SPARK Live Video Upload Error]', err);
-                      setLiveVideoError(err instanceof Error ? err.message : 'Failed to upload video.');
+                      reportConnectionWeak('CreateView live video upload', err);
                     } finally {
                       setLiveVideoUploading(false);
                     }
@@ -1814,7 +1814,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
                       </div>
                     )}
                     {liveVideoError && (
-                      <p className="text-[11px] font-semibold text-red-300">{liveVideoError}</p>
+                      <p className="text-[11px] font-medium text-zinc-300">{liveVideoError}</p>
                     )}
                   </div>
                 )}

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { MUSIC_SOUND_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getAuthToken } from '../lib/realtime';
+import { reportConnectionWeak } from '../lib/friendlyErrors';
 import { soundEngine, SoundPlayerSnapshot } from '../lib/soundPlayer';
 import {
   fetchSoundFavouritesFromSupabase,
@@ -75,7 +76,6 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
   const [uploadedTracks, setUploadedTracks] = useState<SoundTrack[]>([]);
   const [uploadingAudio, setUploadingAudio] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
-  const [uploadError, setUploadError] = useState<string | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
 
   const [externalTracks, setExternalTracks] = useState<SoundTrack[]>([]);
@@ -262,7 +262,6 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setUploadError(null);
     setUploadingAudio(true);
     setUploadPct(8);
 
@@ -307,7 +306,7 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
       });
 
       if (!uploaded.sound) {
-        setUploadError(uploaded.error || 'Failed to upload full song.');
+        reportConnectionWeak('Upload sound', uploaded.error);
         return;
       }
 
@@ -336,8 +335,8 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
         startSec: 0,
         loop: false,
       });
-    } catch {
-      setUploadError('Failed to upload audio file.');
+    } catch (err) {
+      reportConnectionWeak('Upload sound', err);
     } finally {
       setUploadingAudio(false);
     }
@@ -513,17 +512,6 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
           </button>
         </div>
       </div>
-
-      {uploadError && (
-        <div className="mx-4 mt-2 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-300 flex items-center justify-between">
-          <span>{uploadError}</span>
-          <button type="button" onClick={() => setUploadError(null)}>
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-
 
       {/* Interactive Full Audio Player (Play/Pause + Progress Bar + Seek) */}
       {activePlayerTrack && (

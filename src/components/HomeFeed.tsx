@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   Bell,
   Bookmark,
   Check,
@@ -51,6 +50,7 @@ import {
 import { UserAvatar } from './UserAvatar';
 import { getCloudinary480pFallbackUrl, isImageMediaUrl } from '../lib/cloudinary';
 import { getCountryFlag } from '../lib/currency';
+import { reportConnectionWeak } from '../lib/friendlyErrors';
 import {
   buildInfiniteFeedList,
   getBlockedAndHiddenIds,
@@ -234,7 +234,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   onOpenDiscoverSearch,
   onAnalyticsEvent,
   videosLoading = false,
-  videosError = null,
   onRetryLoadVideos,
   dataSaver = false,
   tapToPlayVideos = false,
@@ -267,7 +266,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const [expandedReplyParentIds, setExpandedReplyParentIds] = useState<Record<string, boolean>>({});
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentSubmitting, setCommentSubmitting] = useState(false);
-  const [commentError, setCommentError] = useState<string | null>(null);
   const commentInputRef = useRef<HTMLInputElement | null>(null);
   const lastOpenCommentsNonceRef = useRef<number | null>(null);
   const [shareToast, setShareToast] = useState<string | null>(null);
@@ -681,14 +679,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   useEffect(() => {
     if (!commentVideoId) return;
     setReplyTarget(null);
-    setCommentError(null);
     let cancelled = false;
     if (onLoadVideoComments) {
       setCommentsLoading(true);
       void Promise.resolve(onLoadVideoComments(commentVideoId))
         .then((res) => {
           if (!cancelled && res && !res.ok && res.error) {
-            setCommentError(res.error);
+            reportConnectionWeak('Load comments', res.error);
           }
         })
         .finally(() => {
@@ -2301,21 +2298,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           onScroll={handleFeedScroll}
           className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar"
         >
-          {videosError && (
-            <div className="fixed top-[84px] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-md rounded-xl bg-red-950/90 border border-red-500/40 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-red-200 shadow-lg backdrop-blur-md">
-              <span className="truncate">{videosError}</span>
-              {onRetryLoadVideos && (
-                <button
-                  type="button"
-                  onClick={onRetryLoadVideos}
-                  className="shrink-0 px-2.5 py-1 rounded-lg bg-red-500/25 hover:bg-red-500/40 font-bold text-white"
-                >
-                  Retry
-                </button>
-              )}
-            </div>
-          )}
-
           {videosLoading && visibleVideos.length > 0 && (
             <div className="fixed top-[84px] right-4 z-30 pointer-events-none rounded-full bg-zinc-950/85 border border-zinc-800 px-3 py-1 flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200 backdrop-blur-md">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A78BFA]" />
@@ -3268,11 +3250,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          setCommentError(null);
                           void Promise.resolve(onDeleteComment?.(commentVideo.id, c.id)).then(
                             (res) => {
                               if (res && !res.ok && res.error) {
-                                setCommentError(res.error);
+                                reportConnectionWeak('Delete comment', res.error);
                               }
                             }
                           );
@@ -3291,11 +3272,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setCommentError(null);
                     void Promise.resolve(onToggleCommentLike?.(commentVideo.id, c.id)).then(
                       (res) => {
                         if (res && !res.ok && res.error) {
-                          setCommentError(res.error);
+                          reportConnectionWeak('Like comment', res.error);
                         }
                       }
                     );
@@ -3335,20 +3315,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   onClick={() => {
                     setCommentVideoId(null);
                     setReplyTarget(null);
-                    setCommentError(null);
                   }}
                   className="min-h-[40px] min-w-[40px] flex items-center justify-center text-zinc-400 hover:text-white"
                 >
                   <X className="h-5 w-5" />
                 </button>
               </div>
-
-              {commentError && (
-                <div className="mt-3 rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-xs text-red-200 flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0 text-red-400 mt-0.5" />
-                  <span className="break-words">{commentError}</span>
-                </div>
-              )}
 
               <div className="flex-1 overflow-y-auto py-4 space-y-4">
                 {commentsLoading && allComments.length === 0 ? (
@@ -3436,7 +3408,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   e.preventDefault();
                   const clean = commentDraft.trim();
                   if (!clean || commentSubmitting) return;
-                  setCommentError(null);
                   setCommentSubmitting(true);
                   const activeReply = replyTarget;
                   try {
@@ -3453,7 +3424,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         : undefined
                     );
                     if (res && !res.ok) {
-                      setCommentError(res.error || 'Could not post comment.');
+                      reportConnectionWeak('Post comment', res.error);
                       return;
                     }
                     recordInteraction(commentVideo, 'comment');
@@ -3852,10 +3823,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     setGoLiveVideoUrl(res.videoUrl);
                     if (res.coverUrl) setGoLiveCoverUrl(res.coverUrl);
                   } else {
-                    setGoLiveError(res.error || 'Could not upload live video. Try pasting a video URL.');
+                    reportConnectionWeak('Go Live upload', res.error);
                   }
                 } catch (err) {
-                  setGoLiveError(err instanceof Error ? err.message : 'Failed to upload video.');
+                  reportConnectionWeak('Go Live upload', err);
                 } finally {
                   setGoLiveUploading(false);
                 }
@@ -3995,7 +3966,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   )}
 
                   {goLiveError && (
-                    <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3 py-2 text-[11px] font-semibold text-red-200">
+                    <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3 py-2 text-[11px] font-medium text-zinc-200">
                       {goLiveError}
                     </div>
                   )}
