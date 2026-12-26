@@ -115,41 +115,69 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
     );
   };
 
-  const filteredAccounts = searchableAccounts.filter((u) => {
-    if (!q) return u.id !== currentUser.id;
-    return matchesAccount(u);
-  });
+  const viewerCountryNorm = (currentUser.country || 'Uganda').trim().toLowerCase();
+  const isSameCountry = (country?: string | null) =>
+    Boolean(country && country.trim().toLowerCase() === viewerCountryNorm);
+  const rankUsersByCountry = (list: User[]) =>
+    [...list].sort((a, b) => {
+      const aLocal = isSameCountry(a.country) ? 1 : 0;
+      const bLocal = isSameCountry(b.country) ? 1 : 0;
+      if (aLocal !== bLocal) return bLocal - aLocal;
+      return (b.followersCount || 0) - (a.followersCount || 0);
+    });
+  const rankVideosByCountryAndTrend = (list: VideoPost[]) =>
+    [...list].sort((a, b) => {
+      const aCreator = users.find((u) => u.id === a.creatorId);
+      const bCreator = users.find((u) => u.id === b.creatorId);
+      const aLocal = isSameCountry(a.country || aCreator?.country) ? 1 : 0;
+      const bLocal = isSameCountry(b.country || bCreator?.country) ? 1 : 0;
+      if (aLocal !== bLocal) return bLocal - aLocal;
+      return (
+        (b.viewsCount || 0) +
+        b.likesCount * 2 -
+        ((a.viewsCount || 0) + a.likesCount * 2)
+      );
+    });
 
-  const filteredBusinesses = filteredAccounts.filter(
-    (u) =>
-      u.skills.length > 0 ||
-      (u.services && u.services.length > 0) ||
-      Boolean(u.businessDescription) ||
-      u.role === 'creator'
+  const filteredAccounts = rankUsersByCountry(
+    searchableAccounts.filter((u) => {
+      if (!q) return u.id !== currentUser.id;
+      return matchesAccount(u);
+    })
+  );
+
+  const filteredBusinesses = rankUsersByCountry(
+    filteredAccounts.filter(
+      (u) =>
+        u.skills.length > 0 ||
+        (u.services && u.services.length > 0) ||
+        Boolean(u.businessDescription) ||
+        u.role === 'creator'
+    )
   );
 
   const seenVideoIds = new Set<string>();
-  const filteredVideos = videos.filter((v) => {
-    if (!v?.id || seenVideoIds.has(v.id)) return false;
-    seenVideoIds.add(v.id);
-    if (blockedIds.has(v.creatorId) || v.isHidden) return false;
-    const matchesCategory = selectedCategory === 'All' || v.category === selectedCategory;
-    if (!matchesCategory) return false;
-    if (!q) return true;
-    const creator = users.find((u) => u.id === v.creatorId);
-    return (
-      v.caption.toLowerCase().includes(q) ||
-      v.title.toLowerCase().includes(q) ||
-      v.soundName.toLowerCase().includes(q) ||
-      v.category.toLowerCase().includes(q) ||
-      v.hashtags.some((h) => h.toLowerCase().includes(q)) ||
-      (creator ? matchesAccount(creator) : false)
-    );
-  });
+  const filteredVideos = rankVideosByCountryAndTrend(
+    videos.filter((v) => {
+      if (!v?.id || seenVideoIds.has(v.id)) return false;
+      seenVideoIds.add(v.id);
+      if (blockedIds.has(v.creatorId) || v.isHidden) return false;
+      const matchesCategory = selectedCategory === 'All' || v.category === selectedCategory;
+      if (!matchesCategory) return false;
+      if (!q) return true;
+      const creator = users.find((u) => u.id === v.creatorId);
+      return (
+        v.caption.toLowerCase().includes(q) ||
+        v.title.toLowerCase().includes(q) ||
+        v.soundName.toLowerCase().includes(q) ||
+        v.category.toLowerCase().includes(q) ||
+        v.hashtags.some((h) => h.toLowerCase().includes(q)) ||
+        (creator ? matchesAccount(creator) : false)
+      );
+    })
+  );
 
-  const trendingVideos = [...filteredVideos]
-    .sort((a, b) => (b.viewsCount || 0) + b.likesCount * 2 - ((a.viewsCount || 0) + a.likesCount * 2))
-    .slice(0, 8);
+  const trendingVideos = filteredVideos.slice(0, 8);
 
   const trendingSounds = useMemo(() => {
     return [...TRENDING_SOUNDS]
@@ -166,25 +194,28 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
   const localVideos = filteredVideos.filter((v) => {
     const creator = users.find((u) => u.id === v.creatorId);
-    return creator?.country === currentUser.country;
+    return isSameCountry(v.country || creator?.country);
   });
 
-  const popularCreators = [...searchableAccounts]
-    .filter((u) => u.id !== currentUser.id)
-    .sort((a, b) => b.followersCount - a.followersCount)
-    .slice(0, 6);
+  const popularCreators = rankUsersByCountry(
+    searchableAccounts.filter((u) => u.id !== currentUser.id)
+  ).slice(0, 6);
 
   const creatorVideoCountMap = new Map<string, number>();
   videos.forEach((v) => {
     creatorVideoCountMap.set(v.creatorId, (creatorVideoCountMap.get(v.creatorId) || 0) + 1);
   });
-  const newCreators = searchableAccounts
-    .filter((u) => u.id !== currentUser.id && (creatorVideoCountMap.get(u.id) || 0) <= 2)
-    .slice(0, 6);
+  const newCreators = rankUsersByCountry(
+    searchableAccounts.filter(
+      (u) => u.id !== currentUser.id && (creatorVideoCountMap.get(u.id) || 0) <= 2
+    )
+  ).slice(0, 6);
 
-  const recommendedAccounts = searchableAccounts
-    .filter((u) => u.id !== currentUser.id && !currentUser.followingIds.includes(u.id))
-    .slice(0, 6);
+  const recommendedAccounts = rankUsersByCountry(
+    searchableAccounts.filter(
+      (u) => u.id !== currentUser.id && !currentUser.followingIds.includes(u.id)
+    )
+  ).slice(0, 6);
 
   const getPrimaryCategoryForUser = (u: User) =>
     u.skills[0] || (u.services && u.services[0]?.title) || (u.role === 'creator' ? 'Creator & Business' : 'Member');

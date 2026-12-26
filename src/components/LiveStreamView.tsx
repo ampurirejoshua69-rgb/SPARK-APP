@@ -94,7 +94,7 @@ interface LiveStreamViewProps {
   onEndLive: (liveId: string) => void;
   onSendHeart: (liveId: string) => void;
   onSendComment: (liveId: string, text: string, commentId?: string) => void;
-  onPinComment: (liveId: string, commentId: string | null) => void;
+  onPinComment: (liveId: string, commentId: string | null, commentObj?: LiveComment) => void;
   onInviteGuest: (
     liveId: string,
     guest: { userId: string; name: string; avatar: string }
@@ -261,6 +261,14 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const seenChatIdsRef = useRef<Set<string>>(new Set());
   const liveChatListRef = useRef<HTMLDivElement | null>(null);
   const commentInputRef = useRef<HTMLInputElement | null>(null);
+  const usersRef = useRef(users);
+  const currentUserRef = useRef(currentUser);
+  const isHostRef = useRef(isHost);
+  const onRefreshWalletRef = useRef(onRefreshWallet);
+  usersRef.current = users;
+  currentUserRef.current = currentUser;
+  isHostRef.current = isHost;
+  onRefreshWalletRef.current = onRefreshWallet;
 
   const refreshLiveGuests = async () => {
     const res = await fetchLiveGuestsFromSupabase(stream.id);
@@ -722,12 +730,16 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     );
 
     sparkRealtime.send('live:join-room', { liveId: stream.id });
+    const offWsReconnect = sparkRealtime.on('ws:reconnected', () => {
+      sparkRealtime.send('live:join-room', { liveId: stream.id });
+    });
 
     return () => {
       offPeers();
       offOffer();
       offAnswer();
       offIce();
+      offWsReconnect();
       sparkRealtime.send('live:leave-room', { liveId: stream.id });
       cleanupPeers();
     };
@@ -868,11 +880,13 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       for (const g of res.gifts) {
         totals.set(g.sender_id, (totals.get(g.sender_id) || 0) + Number(g.coins || 0));
       }
+      const curUsers = usersRef.current;
+      const me = currentUserRef.current;
       const ranked = Array.from(totals.entries())
         .sort((a, b) => b[1] - a[1])
         .slice(0, 3)
         .map(([uid, coins]) => {
-          const u = users.find((usr) => usr.id === uid) || (uid === currentUser.id ? currentUser : undefined);
+          const u = curUsers.find((usr) => usr.id === uid) || (uid === me.id ? me : undefined);
           return {
             userId: uid,
             name: u?.name || 'Supporter',
@@ -894,9 +908,11 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         (g) => g.name.toLowerCase() === String(giftRow.gift_name || '').toLowerCase()
       );
       const coins = Number(giftRow.coins || matched?.coins || 0);
+      const curUsers = usersRef.current;
+      const me = currentUserRef.current;
       const sender =
-        users.find((u) => u.id === giftRow.sender_id) ||
-        (giftRow.sender_id === currentUser.id ? currentUser : undefined);
+        curUsers.find((u) => u.id === giftRow.sender_id) ||
+        (giftRow.sender_id === me.id ? me : undefined);
 
       setTopGifters((prev) => {
         const nextMap = new Map(prev.map((p) => [p.userId, p]));
@@ -912,7 +928,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
           .slice(0, 3);
       });
 
-      if (giftRow.sender_id !== currentUser.id) {
+      if (giftRow.sender_id !== me.id) {
         const senderName = sender?.name || 'A viewer';
         setRemoteGiftCoins((prev) => prev + coins);
         setRemoteGiftCount((prev) => prev + 1);
@@ -924,8 +940,8 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
           senderName,
         });
         window.setTimeout(() => setGiftBurst(null), 3200);
-        if (isHost) {
-          void onRefreshWallet?.();
+        if (isHostRef.current) {
+          void onRefreshWalletRef.current?.();
         }
 
         const giftCommentId = `lc-gift-rt-${giftRow.id}`;
@@ -953,7 +969,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       active = false;
       unsub();
     };
-  }, [stream.id, stream.creatorId, currentUser, users]);
+  }, [stream.id, stream.creatorId, currentUser.id]);
 
   // Subscribe to real-time live room chat & emojis for both people on stage and viewers
   useEffect(() => {
@@ -1035,6 +1051,11 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       setFlwGiftTarget(gift);
       return;
     }
+    if ((currentUser.coins || 0) < gift.coins) {
+      setGiftError(null);
+      setNotEnoughCoinsInfo({ giftName: gift.name, needed: gift.coins });
+      return;
+    }
     setNotEnoughCoinsInfo(null);
     setGiftError(null);
     setGiftSendingId(giftId);
@@ -1044,7 +1065,12 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       const errMsg = typeof rawResult === 'boolean' ? undefined : rawResult.error;
       const insertedGiftId = typeof rawResult === 'boolean' ? undefined : rawResult.giftId;
       if (!ok) {
-        setGiftError(errMsg || 'Could not send gift via Supabase. Please try again.');
+        const lowerErr = String(errMsg || '').toLowerCase();
+        if (lowerErr.includes('not enough') || lowerErr.includes('insufficient')) {
+          setNotEnoughCoinsInfo({ giftName: gift.name, needed: gift.coins });
+        } else {
+          setGiftError(errMsg || 'Could not send gift via Supabase. Please try again.');
+        }
         return;
       }
       if (insertedGiftId) {
@@ -2112,7 +2138,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                       <button
                         type="button"
                         onClick={() =>
-                          onPinComment(stream.id, isPinned ? null : c.id)
+                          onPinComment(stream.id, isPinned ? null : c.id, isPinned ? undefined : c)
                         }
                         aria-label={isPinned ? 'Unpin message' : 'Pin message'}
                         className={`min-h-[26px] px-2 rounded-full text-[10px] font-bold flex items-center gap-1 shrink-0 mt-1 transition-colors ${
@@ -2450,15 +2476,15 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         )}
 
         {/* Bottom Chat Input + Quick Rose + Gift Button + Heart Row */}
-        <div className="relative z-20 px-3 pb-3 pt-0.5 flex items-center gap-1.5 shrink-0">
+        <div className="relative z-20 px-2.5 sm:px-3 pb-3 pt-0.5 flex items-center gap-1 sm:gap-1.5 shrink-0 max-w-full overflow-hidden">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               submitLiveChatMessage(commentText);
             }}
-            className="flex-1 flex items-center gap-1.5 min-w-0"
+            className="flex-1 flex items-center gap-1 sm:gap-1.5 min-w-0"
           >
-            <div className="flex-1 min-h-[40px] rounded-full bg-black/65 backdrop-blur-md border border-white/15 focus-within:border-[#7C3AED] flex items-center pl-3.5 pr-1 gap-1 min-w-0">
+            <div className="flex-1 min-h-[40px] rounded-full bg-black/65 backdrop-blur-md border border-white/15 focus-within:border-[#7C3AED] flex items-center pl-3 pr-1 gap-1 min-w-0">
               <input
                 ref={commentInputRef}
                 type="text"
@@ -2484,7 +2510,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               <button
                 type="submit"
                 aria-label="Send live comment"
-                className="min-h-[40px] min-w-[40px] rounded-full bg-[#7C3AED] text-white flex items-center justify-center shrink-0"
+                className="min-h-[40px] min-w-[38px] sm:min-w-[40px] rounded-full bg-[#7C3AED] text-white flex items-center justify-center shrink-0"
               >
                 <Send className="h-4 w-4" />
               </button>
@@ -2498,7 +2524,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             onClick={() => void handleGiftClick('rose')}
             aria-label="Send Rose (1 Coin)"
             title="Send Rose (1 Coin)"
-            className="min-h-[40px] px-2.5 rounded-full bg-black/70 backdrop-blur-md border border-rose-400/35 hover:border-rose-400 flex items-center gap-1 text-xs font-bold text-white active:scale-95 transition-all shrink-0"
+            className="min-h-[40px] px-2 sm:px-2.5 rounded-full bg-black/70 backdrop-blur-md border border-rose-400/35 hover:border-rose-400 flex items-center gap-1 text-xs font-bold text-white active:scale-95 transition-all shrink-0"
           >
             {giftSendingId === 'rose' ? (
               <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
@@ -2516,7 +2542,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               setShowGiftPanel((prev) => !prev);
             }}
             aria-label="Open gifts panel"
-            className={`min-h-[40px] px-3 rounded-full backdrop-blur-md border flex items-center gap-1.5 text-xs font-extrabold transition-all active:scale-95 shrink-0 ${
+            className={`min-h-[40px] px-2.5 sm:px-3 rounded-full backdrop-blur-md border flex items-center gap-1 text-xs font-extrabold transition-all active:scale-95 shrink-0 ${
               showGiftPanel
                 ? 'bg-gradient-to-r from-[#7C3AED] to-rose-500 border-white/30 text-white shadow-lg shadow-[#7C3AED]/40'
                 : 'bg-black/70 border-rose-400/45 text-rose-300 hover:border-rose-400'
@@ -2531,7 +2557,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             type="button"
             onClick={spawnFloatingHeart}
             aria-label="Send free heart"
-            className="min-h-[40px] min-w-[40px] rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center justify-center text-rose-500 active:scale-125 transition-transform shrink-0"
+            className="min-h-[40px] min-w-[38px] sm:min-w-[40px] rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center justify-center text-rose-500 active:scale-125 transition-transform shrink-0"
           >
             <Heart className="h-5 w-5 fill-rose-500" />
           </button>

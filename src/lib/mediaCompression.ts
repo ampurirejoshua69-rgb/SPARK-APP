@@ -4,6 +4,9 @@ import {
   VideoHdrInfo,
 } from './hdrColor';
 
+export const MAX_FEED_VIDEO_DURATION_SEC = 360;
+export const MAX_STATUS_VIDEO_DURATION_SEC = 360;
+
 export interface TrimCompressOptions {
   mediaUrl: string;
   sourceFile?: File;
@@ -181,12 +184,18 @@ export async function trimAndCompressVideo(
       mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
     const isMp4 = mimeType.includes('mp4');
 
-    const videoBitrate = opts.target480p
+    const baseVideoBitrate = opts.target480p
       ? 1_400_000
       : opts.compressDataSaver
       ? 2_500_000
       : 10_000_000;
     const audioBitrate = opts.target480p || opts.compressDataSaver ? 128_000 : 192_000;
+    // Cap total encoded size safely below the 50 MB storage limit (target <= 42 MB)
+    const maxTotalBps = Math.floor((42 * 1024 * 1024 * 8) / Math.max(1, clipDuration));
+    const videoBitrate = Math.min(
+      baseVideoBitrate,
+      Math.max(400_000, maxTotalBps - audioBitrate)
+    );
 
     let recorder: MediaRecorder;
     try {
@@ -341,4 +350,28 @@ export async function compressVideoTo480p(
     compressDataSaver: true,
     target480p: true,
   });
+}
+
+export async function trimVideoToMaxDuration(
+  fileOrUrl: File | string,
+  maxDurationSec: number,
+  onProgress?: (pct: number) => void
+): Promise<TrimCompressResult | null> {
+  const objectUrl =
+    typeof fileOrUrl === 'string' ? fileOrUrl : URL.createObjectURL(fileOrUrl);
+  try {
+    return await trimAndCompressVideo({
+      mediaUrl: objectUrl,
+      sourceFile: typeof fileOrUrl === 'string' ? undefined : fileOrUrl,
+      trimStartSec: 0,
+      trimEndSec: maxDurationSec,
+      compressDataSaver: false,
+      target480p: false,
+      onProgress,
+    });
+  } finally {
+    if (typeof fileOrUrl !== 'string') {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
 }

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   Crop,
@@ -7,10 +8,12 @@ import {
   Globe,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Lock,
   Music2,
   Pause,
   Play,
+  RotateCcw,
   Search,
   Send,
   SlidersHorizontal,
@@ -31,8 +34,14 @@ import {
 } from '../lib/hdrColor';
 import { getFilterClassName, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
 import {
+  formatFileSizeMb,
+  MAX_VIDEO_UPLOAD_MB,
+  validateVideoFileForUpload,
+} from '../lib/supabase';
+import {
   CropAspect,
   MediaOverlayItem,
+  PostSubmitResult,
   PostVideoPayload,
   PrivacySetting,
   SoundTrack,
@@ -71,7 +80,7 @@ interface PostEditScreenProps {
     playbackRate: number;
     privacy: PrivacySetting;
   }) => void;
-  onPostFeed: (payload: PostVideoPayload) => Promise<{ ok: boolean; error?: string }> | void;
+  onPostFeed: (payload: PostVideoPayload) => Promise<PostSubmitResult> | PostSubmitResult | void;
 }
 
 const TEXT_COLORS = ['#FFFFFF', '#000000', '#7C3AED', '#FBBF24', '#FB7185', '#22D3EE'];
@@ -165,13 +174,20 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
     captured.isVideoFile ? null : captured.mediaUrl
   );
   const [coverScrubPct, setCoverScrubPct] = useState<number>(10);
-  const [videoDurationSec, setVideoDurationSec] = useState<number>(0);
-  const [trimStartSec, setTrimStartSec] = useState<number>(0);
-  const [trimEndSec, setTrimEndSec] = useState<number>(0);
+  const [videoDurationSec, setVideoDurationSec] = useState<number>(
+    captured.originalDurationSec || 0
+  );
+  const [trimStartSec, setTrimStartSec] = useState<number>(captured.trimStartSec ?? 0);
+  const [trimEndSec, setTrimEndSec] = useState<number>(captured.trimEndSec ?? 0);
   // Default OFF so uploads always keep original colors, brightness, contrast & max resolution
   const [compressEnabled, setCompressEnabled] = useState<boolean>(false);
   const [hdrInfo, setHdrInfo] = useState<VideoHdrInfo | null>(null);
   const [convertHdrToSdr, setConvertHdrToSdr] = useState<boolean>(true);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStageLabel, setUploadStageLabel] = useState('');
+  const [postErrorStage, setPostErrorStage] = useState<'validation' | 'storage' | 'insert' | null>(null);
+  const cachedUploadRef = useRef<{ videoId?: string; videoUrl?: string; coverUrl?: string } | null>(null);
 
   // Right-side Tools State
   const [activeTool, setActiveTool] = useState<
@@ -263,7 +279,11 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
         const dur = Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : 4;
         if (!cancelled) {
           setVideoDurationSec(dur);
-          setTrimEndSec((prev) => (prev <= 0 || prev > dur ? Math.round(dur * 10) / 10 : prev));
+          const cappedEnd = Math.min(dur, 360);
+          setTrimEndSec((prev) => {
+            if (prev <= 0 || prev > dur) return Math.round(cappedEnd * 10) / 10;
+            return Math.min(prev, trimStartSec + 360);
+          });
         }
 
         const w = 360;
@@ -522,9 +542,76 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
     });
   };
 
-  const handleSubmitFeedPost = (e: React.FormEvent) => {
-    e.preventDefault();
+  const effectiveIsVideoForValidation = mediaMode === 'video' && !photoSnapshotUrl;
+  const sourceFileSizeMb = captured.sourceFile ? formatFileSizeMb(captured.sourceFile.size) : null;
+
+  useEffect(() => {
+    cachedUploadRef.current = null;
+  }, [captured.mediaUrl, captured.sourceFile]);
+
+  const isAutoCuttingDuration =
+    effectiveIsVideoForValidation &&
+    (videoDurationSec > 360 ||
+      (captured.originalDurationSec ?? 0) > 360 ||
+      (trimEndSec > 0 && videoDurationSec > 0 && trimEndSec < videoDurationSec - 0.3) ||
+      trimStartSec > 0.2 ||
+      compressEnabled);
+
+  useEffect(() => {
+    if (!effectiveIsVideoForValidation || !captured.sourceFile) {
+      if (postErrorStage === 'validation') {
+        setPostError(null);
+        setPostErrorStage(null);
+      }
+      return;
+    }
+    const validation = validateVideoFileForUpload(captured.sourceFile);
+    if (!validation.ok) {
+      // Allow >50MB video if it is about to be cut/compressed down client-side
+      if (
+        isAutoCuttingDuration &&
+        validation.error === 'Video too large, choose smaller video'
+      ) {
+        if (postErrorStage === 'validation') {
+          setPostError(null);
+          setPostErrorStage(null);
+        }
+        return;
+      }
+      setPostError(validation.error || 'Unsupported video file.');
+      setPostErrorStage('validation');
+    } else if (postErrorStage === 'validation') {
+      setPostError(null);
+      setPostErrorStage(null);
+    }
+  }, [effectiveIsVideoForValidation, captured.sourceFile, postErrorStage, isAutoCuttingDuration]);
+
+  const runFeedPostSubmit = async () => {
+    if (isUploading) return;
     setPostError(null);
+    setPostErrorStage(null);
+
+    const willCutOrCompress = Boolean(
+      effectiveIsVideo &&
+        ((videoDurationSec > 0 &&
+          (trimStartSec > 0.2 || (trimEndSec > 0 && trimEndSec < videoDurationSec - 0.3))) ||
+          videoDurationSec > 360 ||
+          compressEnabled ||
+          (hdrInfo?.isHdr && convertHdrToSdr))
+    );
+
+    if (effectiveIsVideo && captured.sourceFile && !cachedUploadRef.current?.videoUrl) {
+      const validation = validateVideoFileForUpload(captured.sourceFile);
+      if (
+        !validation.ok &&
+        !(willCutOrCompress && validation.error === 'Video too large, choose smaller video')
+      ) {
+        console.error('[SPARK Composer Video Validation]', validation.error, captured.sourceFile);
+        setPostError(validation.error || 'Invalid video file.');
+        setPostErrorStage('validation');
+        return;
+      }
+    }
 
     const parsedTags = hashtagsRaw
       .split(/\s+/)
@@ -535,10 +622,16 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
     soundEngine.stop();
     setPlayingSoundId(null);
 
+    const effectiveTrimEnd =
+      videoDurationSec > 360
+        ? Math.min(trimEndSec > 0 ? trimEndSec : 360, trimStartSec + 360)
+        : trimEndSec;
     const needsTrim =
       effectiveIsVideo &&
       videoDurationSec > 0 &&
-      (trimStartSec > 0.2 || (trimEndSec > 0 && trimEndSec < videoDurationSec - 0.3));
+      (trimStartSec > 0.2 ||
+        (effectiveTrimEnd > 0 && effectiveTrimEnd < videoDurationSec - 0.3) ||
+        videoDurationSec > 360);
     const needsHdrConvert = Boolean(effectiveIsVideo && hdrInfo?.isHdr && convertHdrToSdr);
     const needsClientProcess = Boolean(
       effectiveIsVideo && (needsTrim || compressEnabled || needsHdrConvert)
@@ -549,41 +642,95 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
       : 'Original sound';
     const trimmedCaption = caption.trim();
 
-    void onPostFeed({
-      title: trimmedCaption ? trimmedCaption.slice(0, 40) : 'New SPARK video',
-      caption: trimmedCaption,
-      hashtags: parsedTags.length ? parsedTags : ['#spark', '#kampala', '#uganda'],
-      category,
-      mediaUrl: activeMediaUrl,
-      sourceFile: captured.sourceFile,
-      coverUrl: selectedCoverUrl || coverFrames[0] || (!effectiveIsVideo ? activeMediaUrl : undefined),
-      isVideoFile: effectiveIsVideo,
-      soundId: selectedSound?.id,
-      soundName: soundLabel,
-      soundPreviewUrl: selectedSound?.previewUrl,
-      soundDurationSec: selectedSound?.durationSec,
-      soundVolume,
-      originalVolume,
-      soundStartSec,
-      filterId: selectedFilter,
-      qualityLabel: compressEnabled
-        ? 'Data Saver'
-        : needsHdrConvert
-        ? 'SDR True Color'
-        : captured.qualityLabel || 'Original',
-      privacy,
-      textOverlays,
-      stickers,
-      overlays,
-      cropAspect,
-      playbackRate: captured.playbackRate || 1,
-      duetFromCreatorHandle: captured.duetFromCreatorHandle,
-      trimStartSec: needsTrim ? trimStartSec : undefined,
-      trimEndSec: needsTrim ? trimEndSec : undefined,
-      needsClientProcess,
-      compressDataSaver: compressEnabled,
-      hdrInfo: hdrInfo || undefined,
-    });
+    setIsUploading(true);
+    setUploadProgress(2);
+    setUploadStageLabel(
+      cachedUploadRef.current?.videoUrl
+        ? 'Retrying post save...'
+        : effectiveIsVideo
+        ? 'Uploading video...'
+        : 'Uploading photo...'
+    );
+
+    try {
+      const draftVideoId = cachedUploadRef.current?.videoId || `vid-${Date.now()}`;
+      cachedUploadRef.current = {
+        ...cachedUploadRef.current,
+        videoId: draftVideoId,
+      };
+
+      const result = await onPostFeed({
+        videoId: draftVideoId,
+        title: trimmedCaption ? trimmedCaption.slice(0, 40) : 'New SPARK video',
+        caption: trimmedCaption,
+        hashtags: parsedTags.length ? parsedTags : ['#spark', '#kampala', '#uganda'],
+        category,
+        mediaUrl: cachedUploadRef.current?.videoUrl || activeMediaUrl,
+        sourceFile: cachedUploadRef.current?.videoUrl ? undefined : captured.sourceFile,
+        coverUrl:
+          cachedUploadRef.current?.coverUrl ||
+          selectedCoverUrl ||
+          coverFrames[0] ||
+          (!effectiveIsVideo ? activeMediaUrl : undefined),
+        isVideoFile: effectiveIsVideo,
+        soundId: selectedSound?.id,
+        soundName: soundLabel,
+        soundPreviewUrl: selectedSound?.previewUrl,
+        soundDurationSec: selectedSound?.durationSec,
+        soundVolume,
+        originalVolume,
+        soundStartSec,
+        filterId: selectedFilter,
+        qualityLabel: compressEnabled
+          ? 'Data Saver'
+          : needsHdrConvert
+          ? 'SDR True Color'
+          : captured.qualityLabel || 'Original',
+        privacy,
+        textOverlays,
+        stickers,
+        overlays,
+        cropAspect,
+        playbackRate: captured.playbackRate || 1,
+        duetFromCreatorHandle: captured.duetFromCreatorHandle,
+        trimStartSec: needsTrim ? trimStartSec : undefined,
+        trimEndSec: needsTrim ? effectiveTrimEnd || Math.min(videoDurationSec, 360) : undefined,
+        needsClientProcess: cachedUploadRef.current?.videoUrl ? false : needsClientProcess,
+        compressDataSaver: compressEnabled,
+        hdrInfo: hdrInfo || undefined,
+        preUploadedVideoUrl: cachedUploadRef.current?.videoUrl,
+        preUploadedCoverUrl: cachedUploadRef.current?.coverUrl,
+        onProgress: (pct, stageLabel) => {
+          setUploadProgress(Math.max(0, Math.min(100, Math.round(pct))));
+          if (stageLabel) setUploadStageLabel(stageLabel);
+        },
+      });
+
+      if (result && !result.ok) {
+        if (result.uploadedVideoUrl || result.videoId || cachedUploadRef.current?.videoUrl) {
+          cachedUploadRef.current = {
+            videoId: result.videoId || cachedUploadRef.current?.videoId || draftVideoId,
+            videoUrl: result.uploadedVideoUrl || cachedUploadRef.current?.videoUrl,
+            coverUrl: result.uploadedCoverUrl || cachedUploadRef.current?.coverUrl,
+          };
+        }
+        setPostErrorStage(result.stage || (cachedUploadRef.current?.videoUrl ? 'insert' : 'storage'));
+        setPostError(result.error || 'Upload failed. Please tap Retry.');
+      } else {
+        cachedUploadRef.current = null;
+      }
+    } catch (err) {
+      console.error('[SPARK Composer Submit Error]', err);
+      setPostErrorStage('storage');
+      setPostError(err instanceof Error ? err.message : 'Upload failed. Please tap Retry.');
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleSubmitFeedPost = (e: React.FormEvent) => {
+    e.preventDefault();
+    void runFeedPostSubmit();
   };
 
   const filterClass = getFilterClassName(selectedFilter);
@@ -604,21 +751,25 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
           <div className="px-4 py-3.5 border-b border-zinc-900 flex items-center justify-between">
             <button
               type="button"
+              disabled={isUploading}
               onClick={() => setStep('edit')}
-              className="min-h-[40px] px-2 flex items-center gap-1.5 text-sm font-semibold text-zinc-300 hover:text-white"
+              className="min-h-[40px] px-2 flex items-center gap-1.5 text-sm font-semibold text-zinc-300 hover:text-white disabled:opacity-40"
             >
               <ArrowLeft className="h-4 w-4" />
               Edit
             </button>
-            <h2 className="font-display text-base font-bold text-white">Post Video</h2>
+            <h2 className="font-display text-base font-bold text-white">
+              {effectiveIsVideo ? 'Post Video' : 'Post Photo'}
+            </h2>
             <button
               type="button"
+              disabled={isUploading}
               onClick={() => {
                 soundEngine.stop();
                 onClose();
               }}
               aria-label="Cancel post"
-              className="h-9 w-9 rounded-full bg-zinc-900 flex items-center justify-center text-zinc-400 hover:text-white"
+              className="h-9 w-9 rounded-full bg-zinc-900 flex items-center justify-center text-zinc-400 hover:text-white disabled:opacity-40"
             >
               <X className="h-4 w-4" />
             </button>
@@ -723,6 +874,12 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                 <p className="text-xs font-semibold text-zinc-300">
                   {mediaMode === 'video' ? 'Video Ready to Post' : 'Photo Ready to Post'} · {privacy}
                 </p>
+                {sourceFileSizeMb && (
+                  <p className="text-[11px] font-semibold text-zinc-400">
+                    File size: <span className="text-white font-mono">{sourceFileSizeMb}</span>
+                    {effectiveIsVideo ? ` (MP4/WebM/MOV · Max ${MAX_VIDEO_UPLOAD_MB} MB)` : ''}
+                  </p>
+                )}
                 <div className="rounded-xl bg-[#8000FF]/15 border border-[#8000FF]/35 px-2.5 py-1.5 flex items-center gap-1.5">
                   <Music2 className="h-3.5 w-3.5 text-[#C4B5FD] shrink-0" />
                   <span className="text-xs font-semibold text-white truncate">
@@ -983,10 +1140,16 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                   </span>
                   {videoDurationSec > 0 && (
                     <span className="text-[11px] font-mono text-[#C4B5FD] tabular-nums">
-                      {trimStartSec.toFixed(1)}s – {(trimEndSec || videoDurationSec).toFixed(1)}s
+                      {trimStartSec.toFixed(1)}s – {(trimEndSec || Math.min(videoDurationSec, 360)).toFixed(1)}s
                     </span>
                   )}
                 </div>
+
+                {videoDurationSec > 360 && (
+                  <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-3 py-2 text-[11px] text-[#E9D5FF]">
+                    Video is {Math.ceil(videoDurationSec)}s — automatically cut to the 6:00 (360s) limit when posted. Move the sliders to pick any 6-minute window.
+                  </div>
+                )}
 
                 {videoDurationSec > 1 && (
                   <div className="grid grid-cols-2 gap-3">
@@ -997,23 +1160,29 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                       <input
                         type="range"
                         min={0}
-                        max={Math.max(0.5, (trimEndSec || videoDurationSec) - 0.5)}
+                        max={Math.max(0.5, (trimEndSec || Math.min(videoDurationSec, 360)) - 0.5)}
                         step={0.1}
                         value={trimStartSec}
-                        onChange={(e) => setTrimStartSec(Number(e.target.value))}
+                        onChange={(e) => {
+                          const nextStart = Number(e.target.value);
+                          setTrimStartSec(nextStart);
+                          if (trimEndSec - nextStart > 360) {
+                            setTrimEndSec(Math.round(Math.min(videoDurationSec, nextStart + 360) * 10) / 10);
+                          }
+                        }}
                         className="w-full accent-[#7C3AED] cursor-pointer"
                       />
                     </div>
                     <div>
                       <label className="block text-[11px] text-zinc-400 mb-1">
-                        End ({(trimEndSec || videoDurationSec).toFixed(1)}s)
+                        End ({(trimEndSec || Math.min(videoDurationSec, 360)).toFixed(1)}s)
                       </label>
                       <input
                         type="range"
                         min={Math.min(videoDurationSec, trimStartSec + 0.5)}
-                        max={videoDurationSec}
+                        max={Math.min(videoDurationSec, trimStartSec + 360)}
                         step={0.1}
-                        value={trimEndSec || videoDurationSec}
+                        value={Math.min(trimEndSec || Math.min(videoDurationSec, 360), trimStartSec + 360)}
                         onChange={(e) => setTrimEndSec(Number(e.target.value))}
                         className="w-full accent-[#7C3AED] cursor-pointer"
                       />
@@ -1132,18 +1301,71 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
               </div>
             </div>
 
+            {isUploading && (
+              <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-white">
+                  <span className="flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#C4B5FD]" />
+                    {uploadStageLabel || 'Uploading...'}
+                  </span>
+                  <span className="font-mono text-[#C4B5FD] tabular-nums">{uploadProgress}%</span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
+                  <div
+                    className="h-full bg-[#7C3AED] transition-all duration-200"
+                    style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             {postError && (
-              <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs font-semibold text-red-300">
-                {postError}
+              <div className="rounded-xl bg-red-950/85 border border-red-500/50 p-3.5 space-y-2.5 text-xs text-red-200">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-bold text-red-100">
+                      {postErrorStage === 'insert'
+                        ? 'Video uploaded to storage, but saving post failed:'
+                        : postErrorStage === 'validation'
+                        ? 'Video check failed:'
+                        : 'Upload failed:'}
+                    </p>
+                    <p className="break-words whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-red-200">{postError}</p>
+                  </div>
+                </div>
+                {postErrorStage !== 'validation' && (
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={() => void runFeedPostSubmit()}
+                    className="w-full min-h-[40px] rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {cachedUploadRef.current?.videoUrl
+                      ? 'Retry Save Post (Video Already Uploaded)'
+                      : 'Retry Upload'}
+                  </button>
+                )}
               </div>
             )}
 
             <button
               type="submit"
-              className="w-full min-h-[52px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-[#7C3AED]/35 transition-colors"
+              disabled={isUploading}
+              className="w-full min-h-[52px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-[#7C3AED]/35 transition-colors"
             >
-              <Send className="h-4 w-4" />
-              POST
+              {isUploading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Uploading {uploadProgress}%...
+                </>
+              ) : (
+                <>
+                  <Send className="h-4 w-4" />
+                  POST
+                </>
+              )}
             </button>
           </form>
 

@@ -221,6 +221,7 @@ export interface SoundTrack {
 export interface VideoPost {
   id: string;
   creatorId: string;
+  country?: CountryCode;
   title: string;
   caption: string;
   hashtags: string[];
@@ -267,7 +268,17 @@ export interface VideoPost {
   duetFromCreatorHandle?: string;
 }
 
+export interface PostSubmitResult {
+  ok: boolean;
+  error?: string;
+  stage?: 'validation' | 'storage' | 'insert';
+  videoId?: string;
+  uploadedVideoUrl?: string;
+  uploadedCoverUrl?: string;
+}
+
 export interface PostVideoPayload {
+  videoId?: string;
   title: string;
   caption: string;
   hashtags: string[];
@@ -297,23 +308,33 @@ export interface PostVideoPayload {
   needsClientProcess?: boolean;
   compressDataSaver?: boolean;
   hdrInfo?: VideoHdrInfo;
+  onProgress?: (pct: number, stageLabel?: string) => void;
+  preUploadedVideoUrl?: string;
+  preUploadedCoverUrl?: string;
 }
 
 export interface BackgroundUploadJob {
   id: string;
+  videoId?: string;
   title: string;
   thumbnailUrl?: string;
   mediaUrl: string;
   isVideoFile: boolean;
   progress: number;
+  stageLabel?: string;
+  stage?: 'validation' | 'storage' | 'insert';
   status: 'uploading' | 'complete' | 'error';
   errorMessage?: string;
+  preUploadedVideoUrl?: string;
+  preUploadedCoverUrl?: string;
+  savedVideo?: VideoPost;
   retryPayload: PostVideoPayload;
   uploadSessionId?: string;
   resumeFile?: File;
   compressedReady?: boolean;
   nextChunkIndex?: number;
   totalChunks?: number;
+  createdAt?: number;
 }
 
 export interface ChatAttachment {

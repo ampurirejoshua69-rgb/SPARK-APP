@@ -29,7 +29,13 @@ import {
 } from './data/seedData';
 import { downloadBrandedSparkVideo, DownloadProgressInfo } from './lib/videoDownloader';
 import { extractDeepLinkedVideoId } from './lib/shareUtils';
-import { compressVideoTo480p } from './lib/mediaCompression';
+import {
+  compressVideoTo480p,
+  MAX_FEED_VIDEO_DURATION_SEC,
+  MAX_STATUS_VIDEO_DURATION_SEC,
+  trimAndCompressVideo,
+  trimVideoToMaxDuration,
+} from './lib/mediaCompression';
 import {
   ResumableUploadError,
   uploadImageToServer,
@@ -114,6 +120,7 @@ import {
   uploadMediaToSupabaseStorageWithError,
   uploadSignupProfilePicture,
   upsertMessageReactionInSupabase,
+  validateVideoFileForUpload,
 } from './lib/supabase';
 import {
   AppState,
@@ -141,6 +148,7 @@ import {
   NavTab,
   NotificationItem,
   NotificationPreferences,
+  PostSubmitResult,
   PostVideoPayload,
   PrivacySetting,
   PrivacySettings,
@@ -156,10 +164,11 @@ import {
 import { SplashScreen } from './components/SplashScreen';
 import {
   AuthScreen,
-  readAndClearPendingGoogleSignupDraft,
+  clearPendingGoogleSignupDraft,
+  readPendingGoogleSignupDraft,
 } from './components/AuthScreen';
 import {
-  resolveSupabaseAvatarUrl,
+  isGooglePhotoUrl,
   resolveSupabaseDisplayName,
   UserAvatar,
 } from './components/UserAvatar';
@@ -183,6 +192,7 @@ import { ShareFriendTarget } from './components/ShareSheetModal';
 import { SharedVideoLanding } from './components/SharedVideoLanding';
 import { StatusViewerModal } from './components/StatusViewerModal';
 import { VerifiedBadge } from './components/VerifiedBadge';
+import { BackgroundUploadStack } from './components/BackgroundUploadStack';
 import { PushPromptModal } from './components/PushPromptModal';
 import { NamePromptModal } from './components/NamePromptModal';
 import { NotFoundPage } from './components/NotFoundPage';
@@ -337,6 +347,7 @@ export default function App() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showPushPrompt, setShowPushPrompt] = useState(false);
   const [showNamePrompt, setShowNamePrompt] = useState(false);
+  const [needsCountryOnboarding, setNeedsCountryOnboarding] = useState(false);
   const [showAdminDashboard, setShowAdminDashboard] = useState(false);
   const [boostVideoId, setBoostVideoId] = useState<string | null>(null);
   const [enquiryCreatorId, setEnquiryCreatorId] = useState<string | null>(null);
@@ -374,7 +385,7 @@ export default function App() {
     type: 'ok' | 'error';
     message: string;
   } | null>(null);
-  const [backgroundUpload, setBackgroundUpload] = useState<BackgroundUploadJob | null>(null);
+  const [backgroundUploads, setBackgroundUploads] = useState<BackgroundUploadJob[]>([]);
   const [pinnedPostedVideoSignal, setPinnedPostedVideoSignal] = useState<{
     videoId: string;
     nonce: number;
@@ -404,8 +415,8 @@ export default function App() {
   const galleryVideoPickerRef = useRef<HTMLInputElement | null>(null);
   const galleryPhotoPickerRef = useRef<HTMLInputElement | null>(null);
   const activeDownloadVideoIdsRef = useRef<Set<string>>(new Set());
-  const uploadRunIdRef = useRef<string | null>(null);
-  const uploadCompleteTimerRef = useRef<number | null>(null);
+  const activeUploadIdsRef = useRef<Set<string>>(new Set());
+  const uploadCompleteTimersRef = useRef<Map<string, number>>(new Map());
   const typingClearTimerRef = useRef<number | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   const activeTabRef = useRef<NavTab>('home');
@@ -425,9 +436,10 @@ export default function App() {
 
   useEffect(() => {
     return () => {
-      if (uploadCompleteTimerRef.current !== null) {
-        window.clearTimeout(uploadCompleteTimerRef.current);
-      }
+      uploadCompleteTimersRef.current.forEach((timerId) => {
+        window.clearTimeout(timerId);
+      });
+      uploadCompleteTimersRef.current.clear();
     };
   }, []);
 
@@ -694,10 +706,12 @@ export default function App() {
     if (uid) {
       const me = usersRef.current.find((u) => u.id === uid);
       if (me) {
+        const safeAvatar =
+          me.avatar && !isGooglePhotoUrl(me.avatar) ? me.avatar : undefined;
         await ensureProfileRowInSupabase({
           id: uid,
           name: me.name,
-          avatarUrl: me.avatar,
+          avatarUrl: safeAvatar,
           country: me.country,
           phone: me.phone,
           email: me.email,
@@ -713,6 +727,21 @@ export default function App() {
       setSupabaseActionError(profilesRes.error);
     } else if (followingRes.error) {
       setSupabaseActionError(followingRes.error);
+    } else {
+      setSupabaseActionError(null);
+    }
+
+    if (uid) {
+      const me = usersRef.current.find((u) => u.id === uid);
+      const remoteMe = profilesRes.profiles.find((p) => p.id === uid);
+      if (me && !needsDisplayNamePrompt(me) && (!remoteMe?.name || !remoteMe?.country)) {
+        const safeAvatar =
+          me.avatar && !isGooglePhotoUrl(me.avatar) ? me.avatar : undefined;
+        void syncProfileMetadataToSupabase(uid, {
+          ...(!remoteMe?.name ? { name: me.name.trim(), avatarUrl: safeAvatar } : {}),
+          ...(!remoteMe?.country ? { country: me.country || 'Uganda' } : {}),
+        });
+      }
     }
 
     if (profilesRes.profiles.length > 0 || (uid && !followingRes.error)) {
@@ -721,12 +750,24 @@ export default function App() {
         const nextUsers = prev.users.map((u) => {
           const remote = profileMap.get(u.id);
           profileMap.delete(u.id);
+          // Display priority: profiles.avatar_url first, then initials placeholder (never Google photo for business accounts)
+          let nextAvatar = u.avatar;
+          if (remote) {
+            if (remote.avatar) {
+              nextAvatar = remote.avatar;
+            } else if (u.role === 'hirer' || isGooglePhotoUrl(u.avatar)) {
+              nextAvatar = isGooglePhotoUrl(u.avatar) ? '' : u.avatar;
+            }
+          } else if (u.role === 'hirer' && isGooglePhotoUrl(u.avatar)) {
+            nextAvatar = '';
+          }
           const patched: User = {
             ...u,
             ...(remote
               ? {
                   name: remote.name || u.name,
-                  avatar: remote.avatar || u.avatar,
+                  handle: remote.handle || u.handle,
+                  avatar: nextAvatar,
                   country: remote.country || u.country,
                   followersCount:
                     typeof remote.followersCount === 'number'
@@ -737,7 +778,9 @@ export default function App() {
                       ? remote.isVerified
                       : u.isVerified,
                 }
-              : {}),
+              : {
+                  avatar: nextAvatar,
+                }),
             ...(uid && u.id === uid && !followingRes.error
               ? { followingIds: followingRes.followingIds }
               : {}),
@@ -915,6 +958,10 @@ export default function App() {
       setAuthToken(existingToken);
     }
     let cancelled = false;
+    if (isSupabaseConfigured) {
+      void loadSupabaseStatuses(currentUserIdRef.current);
+      void loadSupabaseProfilesAndFollows(currentUserIdRef.current);
+    }
     void hydrateFromServer().then(async () => {
       if (cancelled || !isSupabaseConfigured) return;
       const session = await getSupabaseAuthSession();
@@ -1946,10 +1993,11 @@ export default function App() {
     redirectHome = false
   ): Promise<string | null> => {
     const supaName = resolveSupabaseDisplayName(session.user);
-    const supaAvatar = resolveSupabaseAvatarUrl(session.user);
     let resolvedMeta = metadata;
-    const pendingGoogleDraft = readAndClearPendingGoogleSignupDraft();
-    if (pendingGoogleDraft && !resolvedMeta?.name) {
+    const pendingGoogleDraft = readPendingGoogleSignupDraft();
+    let existingProfile: Partial<User> | null = null;
+
+    if (pendingGoogleDraft && (pendingGoogleDraft.name || pendingGoogleDraft.avatarDataUrl || pendingGoogleDraft.role)) {
       let uploadedDraftAvatar: string | undefined;
       if (pendingGoogleDraft.avatarDataUrl) {
         const up = await uploadSignupProfilePicture(
@@ -1958,28 +2006,84 @@ export default function App() {
         );
         if (up) uploadedDraftAvatar = up;
       }
-      await saveSupabaseUserProfile({
+      const saveRes = await saveSupabaseUserProfile({
         name: pendingGoogleDraft.name || supaName,
         country: pendingGoogleDraft.country || 'Uganda',
         phone: pendingGoogleDraft.phone || '',
         role: pendingGoogleDraft.role,
-        avatarUrl: uploadedDraftAvatar || supaAvatar || undefined,
+        // Never fall back to Google photo; only save the user's picked picture
+        avatarUrl: uploadedDraftAvatar || undefined,
       });
+      if (!saveRes.error) {
+        clearPendingGoogleSignupDraft();
+      }
       resolvedMeta = {
         name: pendingGoogleDraft.name || undefined,
         country: pendingGoogleDraft.country,
         phone: pendingGoogleDraft.phone,
         role: pendingGoogleDraft.role,
-        avatarUrl: uploadedDraftAvatar || supaAvatar || undefined,
+        ...(uploadedDraftAvatar ? { avatarUrl: uploadedDraftAvatar } : {}),
       };
+    } else if (isSupabaseConfigured) {
+      // Load saved public.profiles row so profiles.avatar_url and profiles.country always win over Google metadata
+      existingProfile = await fetchProfileFromSupabase(session.user.id);
+      const savedProfileAvatar = (existingProfile?.avatar || '').trim();
+      const safeSavedAvatar =
+        savedProfileAvatar && !isGooglePhotoUrl(savedProfileAvatar)
+          ? savedProfileAvatar
+          : '';
+      const savedCountry = (existingProfile?.country || '').trim();
+      const metaCountry =
+        typeof (session.user.user_metadata as Record<string, unknown> | undefined)?.country ===
+        'string'
+          ? String((session.user.user_metadata as Record<string, unknown>).country).trim()
+          : '';
+      const resolvedCountry =
+        savedCountry || resolvedMeta?.country || metaCountry || 'Uganda';
+      if (!savedCountry && !resolvedMeta?.country && !metaCountry) {
+        setNeedsCountryOnboarding(true);
+      } else {
+        setNeedsCountryOnboarding(false);
+      }
+      if (!savedCountry) {
+        // Persist default/detected country into profiles.country when unknown
+        void syncProfileMetadataToSupabase(session.user.id, {
+          country: resolvedCountry,
+        });
+      }
+      resolvedMeta = {
+        ...resolvedMeta,
+        ...(existingProfile?.name && !resolvedMeta?.name
+          ? { name: existingProfile.name }
+          : {}),
+        ...(safeSavedAvatar && !resolvedMeta?.avatarUrl
+          ? { avatarUrl: safeSavedAvatar }
+          : {}),
+        country: resolvedCountry,
+      };
+    } else {
+      setNeedsCountryOnboarding(false);
     }
 
     try {
       const res = await api.supabaseSession(session.access_token, resolvedMeta);
       setAuthToken(res.token);
-      writeSavedAccountHint({
+      const savedAvatar =
+        (resolvedMeta?.avatarUrl && !isGooglePhotoUrl(resolvedMeta.avatarUrl)
+          ? resolvedMeta.avatarUrl
+          : '') ||
+        (existingProfile?.avatar && !isGooglePhotoUrl(existingProfile.avatar)
+          ? existingProfile.avatar
+          : '');
+      const sanitizedResUser: User = {
         ...res.user,
-        phone: res.user.email || res.user.phone,
+        avatar:
+          savedAvatar ||
+          (isGooglePhotoUrl(res.user.avatar) ? '' : res.user.avatar),
+      };
+      writeSavedAccountHint({
+        ...sanitizedResUser,
+        phone: sanitizedResUser.email || sanitizedResUser.phone,
       });
       setState((prev) => {
         const mergedById = new Map<string, VideoPost>();
@@ -1993,23 +2097,31 @@ export default function App() {
         }
         const synced = walletSyncedRef.current;
         const sanitizedUsers = (res.state.users || []).map((u) => {
+          const isMe = u.id === res.user.id;
+          const nextAvatar = isMe
+            ? sanitizedResUser.avatar
+            : isGooglePhotoUrl(u.avatar)
+              ? ''
+              : u.avatar;
           if (synced && synced.userId === u.id) {
             return {
               ...u,
+              avatar: nextAvatar,
               coins: synced.coins,
               earnedCoins: synced.earnedCoins,
               totalCoinsGifted: synced.totalCoinsGifted,
             };
           }
-          if (u.id === res.user.id) {
+          if (isMe) {
             return {
               ...u,
+              avatar: nextAvatar,
               coins: 0,
               earnedCoins: 0,
               totalCoinsGifted: 0,
             };
           }
-          return u;
+          return { ...u, avatar: nextAvatar };
         });
         return {
           ...res.state,
@@ -2048,7 +2160,13 @@ export default function App() {
       if (resolvedMeta?.name?.trim()) mapped.name = resolvedMeta.name.trim();
       if (resolvedMeta?.phone?.trim()) mapped.phone = resolvedMeta.phone.trim();
       if (resolvedMeta?.role) mapped.role = resolvedMeta.role;
-      if (resolvedMeta?.avatarUrl) mapped.avatar = resolvedMeta.avatarUrl;
+      if (resolvedMeta?.avatarUrl && !isGooglePhotoUrl(resolvedMeta.avatarUrl)) {
+        mapped.avatar = resolvedMeta.avatarUrl;
+      } else if (existingProfile?.avatar && !isGooglePhotoUrl(existingProfile.avatar)) {
+        mapped.avatar = existingProfile.avatar;
+      } else if (isGooglePhotoUrl(mapped.avatar)) {
+        mapped.avatar = '';
+      }
       writeSavedAccountHint({
         ...mapped,
         phone: mapped.email || mapped.phone,
@@ -2071,7 +2189,18 @@ export default function App() {
               phone: resolvedMeta?.phone?.trim() || existing.phone,
               email: mapped.email || existing.email,
               country: resolvedMeta?.country || existing.country,
-              avatar: resolvedMeta?.avatarUrl || supaAvatar || existing.avatar || '',
+              role: resolvedMeta?.role || existing.role,
+              // Never overwrite existing saved avatar with Google photo
+              avatar:
+                (resolvedMeta?.avatarUrl && !isGooglePhotoUrl(resolvedMeta.avatarUrl)
+                  ? resolvedMeta.avatarUrl
+                  : '') ||
+                (existingProfile?.avatar && !isGooglePhotoUrl(existingProfile.avatar)
+                  ? existingProfile.avatar
+                  : '') ||
+                (existing.avatar && !isGooglePhotoUrl(existing.avatar)
+                  ? existing.avatar
+                  : ''),
               online: true,
               lastSeen: 'Online',
             }
@@ -2660,14 +2789,18 @@ export default function App() {
     api.post(`/api/videos/${videoId}/share`).catch(() => {});
   };
 
-  const handleDownloadVideo = (video: VideoPost) => {
+  const handleDownloadVideo = async (video: VideoPost) => {
     // Prevent duplicate concurrent exports for the same video while allowing free app browsing
     if (activeDownloadVideoIdsRef.current.has(video.id)) return;
     activeDownloadVideoIdsRef.current.add(video.id);
 
-    const creator = state.users.find((u) => u.id === video.creatorId);
-    const creatorHandle = creator?.handle || '@spark';
-    const creatorName = creator?.name || 'Creator';
+    const creator =
+      state.users.find((u) => u.id === video.creatorId) ||
+      (currentUser?.id === video.creatorId ? currentUser : undefined);
+
+    let creatorHandle = creator?.handle || '@spark';
+    let creatorName = creator?.name || 'Creator';
+
     const taskId = `dl-${video.id}-${Date.now()}`;
     const videoTitle = video.title || video.caption || 'SPARK Video';
 
@@ -2679,9 +2812,24 @@ export default function App() {
         videoTitle,
         progress: 0,
         stage: 'fetching',
-        message: 'Downloading in background...',
+        message: 'Preparing watermark & video...',
       },
     ]);
+
+    if (!creator && video.creatorId) {
+      try {
+        const fetched = await Promise.race([
+          fetchProfileFromSupabase(video.creatorId),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1500)),
+        ]);
+        if (fetched) {
+          if (fetched.handle) creatorHandle = fetched.handle;
+          if (fetched.name) creatorName = fetched.name;
+        }
+      } catch {
+        // Proceed with fallback handle/name if network is slow
+      }
+    }
 
     void downloadBrandedSparkVideo(
       video,
@@ -2905,6 +3053,11 @@ export default function App() {
           setSupabaseActionError(res.error);
         }
       });
+      if (updates.country !== undefined && supabase) {
+        void supabase.auth
+          .updateUser({ data: { country: updates.country } })
+          .catch(() => {});
+      }
     }
     api.patch('/api/profile', updates).catch(() => {});
   };
@@ -3220,16 +3373,49 @@ export default function App() {
     if (!Number.isFinite(durationSec) || durationSec <= 0) {
       return { ok: false, error: 'Could not read video duration.' };
     }
-    if (durationSec > 60) {
-      return {
-        ok: false,
-        error: `Status videos must be 1 minute (60s) or below. This video is ${Math.ceil(durationSec)}s.`,
-      };
+
+    let uploadFile = file;
+    let finalDurationSec = durationSec;
+
+    if (durationSec > MAX_STATUS_VIDEO_DURATION_SEC) {
+      const formatCheck = validateVideoFileForUpload(file);
+      if (
+        !formatCheck.ok &&
+        formatCheck.error !== 'Video too large, choose smaller video'
+      ) {
+        const errMsg = formatCheck.error || 'Unsupported status video.';
+        console.error('[SPARK Status Video Validation]', errMsg, file);
+        setSupabaseActionError(errMsg);
+        return { ok: false, error: errMsg };
+      }
+
+      const trimmed = await trimVideoToMaxDuration(file, MAX_STATUS_VIDEO_DURATION_SEC).catch(
+        (err) => {
+          console.error('[SPARK Status Video Trim Error]', err);
+          return null;
+        }
+      );
+      if (!trimmed?.file) {
+        const errMsg = 'Could not trim video to 6 minutes in this browser. Please pick a slightly smaller video file.';
+        setSupabaseActionError(errMsg);
+        return { ok: false, error: errMsg };
+      }
+      uploadFile = trimmed.file;
+      finalDurationSec = MAX_STATUS_VIDEO_DURATION_SEC;
     }
 
-    const uploaded = await uploadMediaToSupabaseStorageWithError(file, currentUser.id, 'videos');
+    const validation = validateVideoFileForUpload(uploadFile);
+    if (!validation.ok) {
+      const errMsg = validation.error || 'Unsupported status video.';
+      console.error('[SPARK Status Video Validation]', errMsg, uploadFile);
+      setSupabaseActionError(errMsg);
+      return { ok: false, error: errMsg };
+    }
+
+    const uploaded = await uploadMediaToSupabaseStorageWithError(uploadFile, currentUser.id, 'videos');
     if (!uploaded.url) {
       const errMsg = uploaded.error || 'Failed to upload status video to Supabase storage.';
+      console.error('[SPARK Status Storage Error]', uploaded);
       setSupabaseActionError(errMsg);
       return { ok: false, error: errMsg };
     }
@@ -3238,10 +3424,11 @@ export default function App() {
       userId: currentUser.id,
       videoUrl: uploaded.url,
       caption,
-      durationSec,
+      durationSec: finalDurationSec,
     });
     if (!created.ok || !created.status) {
       const errMsg = created.error || 'Failed to save status video in Supabase.';
+      console.error('[SPARK Status DB Insert Error]', created);
       setSupabaseActionError(errMsg);
       return { ok: false, error: errMsg };
     }
@@ -3250,7 +3437,11 @@ export default function App() {
       created.status!,
       ...prev.filter((s) => s.id !== created.status!.id),
     ]);
-    setPostBannerToast('Status video posted (expires in 24h)');
+    setPostBannerToast(
+      durationSec > MAX_STATUS_VIDEO_DURATION_SEC
+        ? 'Status video trimmed to 6 minutes and posted! Visible to everyone for 24h.'
+        : 'Status video posted! Visible to everyone for 24h.'
+    );
     window.setTimeout(() => setPostBannerToast(null), 2600);
     return { ok: true };
   };
@@ -4234,7 +4425,8 @@ export default function App() {
       file.type.startsWith('video/') ||
       /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
 
-    const openPreviewAndPost = () => {
+    const openPreviewAndPost = (durSec?: number) => {
+      const needsAutoCut = Boolean(durSec && durSec > MAX_FEED_VIDEO_DURATION_SEC);
       setShowPlusChooser(false);
       setDuetTargetVideo(null);
       setCapturedMedia({
@@ -4245,6 +4437,13 @@ export default function App() {
         playbackRate: 1,
         qualityLabel: 'Original',
         overlays: [],
+        ...(needsAutoCut
+          ? {
+              trimStartSec: 0,
+              trimEndSec: MAX_FEED_VIDEO_DURATION_SEC,
+              originalDurationSec: durSec,
+            }
+          : {}),
       });
       setPostInitialStep('post');
       setStudioOverlay('edit');
@@ -4261,12 +4460,7 @@ export default function App() {
     probe.onloadedmetadata = () => {
       const dur = probe.duration;
       probe.src = '';
-      if (Number.isFinite(dur) && dur > 360) {
-        URL.revokeObjectURL(url);
-        setPlusUploadError('Video is longer than 6 minutes. Please choose a video up to 6:00.');
-        return;
-      }
-      openPreviewAndPost();
+      openPreviewAndPost(Number.isFinite(dur) && dur > 0 ? dur : undefined);
     };
     probe.onerror = () => {
       probe.src = '';
@@ -4333,96 +4527,202 @@ export default function App() {
       probe.src = mediaUrl;
     });
 
+  const clearJobTimer = (jobId: string) => {
+    const existing = uploadCompleteTimersRef.current.get(jobId);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      uploadCompleteTimersRef.current.delete(jobId);
+    }
+  };
+
   const runBackgroundUploadJob = async (
     jobId: string,
     payload: PostVideoPayload,
     uploaderUserId: string,
     resumeCheckpoint?: {
+      videoId?: string;
+      preUploadedVideoUrl?: string;
+      preUploadedCoverUrl?: string;
       uploadSessionId?: string;
       resumeFile?: File;
       compressedReady?: boolean;
       progress?: number;
     }
   ) => {
-    let latestProgress = resumeCheckpoint?.progress ?? 4;
+    const stableVideoId =
+      resumeCheckpoint?.videoId || payload.videoId || `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    let knownUploadedVideoUrl = resumeCheckpoint?.preUploadedVideoUrl || payload.preUploadedVideoUrl;
+    let knownUploadedCoverUrl = resumeCheckpoint?.preUploadedCoverUrl || payload.preUploadedCoverUrl;
+    let latestProgress = resumeCheckpoint?.progress ?? (knownUploadedVideoUrl ? 88 : 4);
+
+    const isStillActive = () => activeUploadIdsRef.current.has(jobId);
+
+    const isDurableUrl = (url?: string) =>
+      Boolean(
+        url &&
+          !url.startsWith('blob:') &&
+          !url.startsWith('data:') &&
+          !url.includes('/uploads/') &&
+          isValidRemoteVideoUrl(url)
+      );
 
     const updateJob = (patch: Partial<BackgroundUploadJob>) => {
-      if (uploadRunIdRef.current !== jobId) return;
+      if (!isStillActive()) return;
       if (typeof patch.progress === 'number') {
         latestProgress = Math.max(latestProgress, patch.progress);
       }
-      setBackgroundUpload((prev) => {
-        if (!prev || prev.id !== jobId) return prev;
-        const mergedProgress =
-          typeof patch.progress === 'number'
-            ? Math.max(prev.progress, patch.progress)
-            : prev.progress;
-        return { ...prev, ...patch, progress: mergedProgress };
-      });
+      setBackgroundUploads((prev) =>
+        prev.map((job) => {
+          if (job.id !== jobId) return job;
+          const mergedProgress =
+            typeof patch.progress === 'number'
+              ? Math.max(job.progress, patch.progress)
+              : job.progress;
+          return { ...job, ...patch, progress: mergedProgress };
+        })
+      );
     };
 
-    const failJob = (msg: string, extra?: Partial<BackgroundUploadJob>) => {
+    const failJob = (
+      msg: string,
+      extra?: Partial<BackgroundUploadJob>
+    ) => {
       handleAnalyticsEvent('upload_fail');
+      const durableVideoUrl = isDurableUrl(extra?.preUploadedVideoUrl || knownUploadedVideoUrl)
+        ? (extra?.preUploadedVideoUrl || knownUploadedVideoUrl)
+        : undefined;
+      const durableCoverUrl = isDurableUrl(extra?.preUploadedCoverUrl || knownUploadedCoverUrl)
+        ? (extra?.preUploadedCoverUrl || knownUploadedCoverUrl)
+        : undefined;
+      const failStage = extra?.stage || (durableVideoUrl ? 'insert' : 'storage');
       updateJob({
         status: 'error',
+        stage: failStage,
         errorMessage: msg,
+        preUploadedVideoUrl: durableVideoUrl,
+        preUploadedCoverUrl: durableCoverUrl,
+        retryPayload: {
+          ...payload,
+          videoId: stableVideoId,
+          preUploadedVideoUrl: durableVideoUrl,
+          preUploadedCoverUrl: durableCoverUrl,
+          sourceFile: durableVideoUrl ? undefined : (extra?.resumeFile || payload.sourceFile),
+        },
         ...extra,
       });
     };
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      failJob('Tap to Resume');
+      failJob('You are offline. Tap Retry when back online.', {
+        stage: knownUploadedVideoUrl ? 'insert' : 'storage',
+      });
       return;
     }
 
     try {
-      let postMediaUrl = payload.mediaUrl;
-      let postSourceFile = resumeCheckpoint?.resumeFile || payload.sourceFile;
-      let isCompressedReady = Boolean(resumeCheckpoint?.compressedReady);
+      let postMediaUrl = knownUploadedVideoUrl || payload.mediaUrl;
+      let postSourceFile = knownUploadedVideoUrl
+        ? undefined
+        : (resumeCheckpoint?.resumeFile || payload.sourceFile);
+      let postCoverUrl = knownUploadedCoverUrl || payload.coverUrl;
+      let isCompressedReady = Boolean(resumeCheckpoint?.compressedReady || knownUploadedVideoUrl);
       let trimmedInClientFile = false;
 
-      // Step 1: Compress video to 480p BEFORE chunked upload (skip if resuming already-compressed file)
-      if (payload.isVideoFile && !isCompressedReady) {
-        const compressed480 = await compressVideoTo480p({
+      // Extract a quick thumbnail immediately so the floating top-left card shows the real frame
+      if (
+        !postCoverUrl &&
+        payload.isVideoFile &&
+        !knownUploadedCoverUrl &&
+        payload.mediaUrl
+      ) {
+        void extractQuickThumbnail(payload.mediaUrl)
+          .then((thumb) => {
+            if (thumb && isStillActive()) {
+              updateJob({ thumbnailUrl: thumb });
+            }
+          })
+          .catch(() => undefined);
+      }
+
+      // Optional client trim / HDR->SDR / Data Saver pass ONLY if requested and not yet uploaded
+      if (
+        payload.isVideoFile &&
+        payload.needsClientProcess &&
+        !knownUploadedVideoUrl &&
+        !isCompressedReady
+      ) {
+        const isTrimming = Boolean(
+          (payload.trimStartSec && payload.trimStartSec > 0.1) ||
+            (payload.trimEndSec && payload.trimEndSec > 0)
+        );
+        updateJob({
+          progress: Math.max(latestProgress, 6),
+          stageLabel: isTrimming ? 'Cutting video...' : 'Processing...',
+        });
+        const processed = await trimAndCompressVideo({
           mediaUrl: payload.mediaUrl,
           sourceFile: postSourceFile,
           trimStartSec: payload.trimStartSec ?? 0,
           trimEndSec: payload.trimEndSec ?? 0,
+          compressDataSaver: Boolean(payload.compressDataSaver),
+          target480p: Boolean(payload.compressDataSaver),
           hdrInfo: payload.hdrInfo,
           onProgress: (pct) => {
-            updateJob({ progress: Math.max(4, Math.min(18, Math.round(4 + pct * 0.14))) });
+            updateJob({
+              progress: Math.max(6, Math.min(18, Math.round(6 + pct * 0.12))),
+              stageLabel: isTrimming ? 'Cutting video...' : 'Processing...',
+            });
           },
-        }).catch(() => null);
+        }).catch((err) => {
+          console.error('[SPARK Client Video Process Warning]', err);
+          return null;
+        });
 
-        if (compressed480) {
-          trimmedInClientFile = compressed480.file !== postSourceFile && compressed480.objectUrl !== payload.mediaUrl;
-          postMediaUrl = compressed480.objectUrl;
-          postSourceFile = compressed480.file;
+        if (!isStillActive()) return;
+        if (processed?.file) {
+          trimmedInClientFile = true;
+          postMediaUrl = processed.objectUrl;
+          postSourceFile = processed.file;
           isCompressedReady = true;
           updateJob({
-            resumeFile: compressed480.file,
-            compressedReady: true,
-          });
-        } else if (postSourceFile) {
-          isCompressedReady = true;
-          updateJob({
-            resumeFile: postSourceFile,
+            resumeFile: processed.file,
             compressedReady: true,
           });
         }
       }
 
-      if (uploadRunIdRef.current !== jobId) return;
+      if (payload.isVideoFile && postSourceFile && !knownUploadedVideoUrl) {
+        const finalValidation = validateVideoFileForUpload(postSourceFile);
+        if (!finalValidation.ok) {
+          failJob(finalValidation.error || 'Invalid video file.', { stage: 'validation' });
+          return;
+        }
+      }
+
+      if (!postCoverUrl && payload.isVideoFile && !knownUploadedVideoUrl) {
+        postCoverUrl = await extractQuickThumbnail(payload.mediaUrl).catch(() => undefined);
+        if (postCoverUrl && isStillActive()) {
+          updateJob({ thumbnailUrl: postCoverUrl });
+        }
+      }
+
+      if (!isStillActive()) return;
+
+      const uploaderCountry =
+        usersRef.current.find((u) => u.id === uploaderUserId)?.country ||
+        currentUser?.country ||
+        'Uganda';
 
       const baseVideo: VideoPost = {
-        id: `vid-${Date.now()}`,
+        id: stableVideoId,
         creatorId: uploaderUserId,
+        country: uploaderCountry,
         title: payload.title,
         caption: payload.caption,
         hashtags: payload.hashtags,
         category: payload.category,
         mediaUrl: postMediaUrl,
-        coverUrl: payload.coverUrl,
+        coverUrl: postCoverUrl,
         isVideoFile: payload.isVideoFile,
         likesCount: 0,
         viewsCount: 0,
@@ -4442,7 +4742,7 @@ export default function App() {
         originalVolume: payload.originalVolume,
         soundStartSec: payload.soundStartSec,
         filterId: payload.filterId,
-        qualityLabel: payload.isVideoFile ? '480p' : payload.qualityLabel,
+        qualityLabel: payload.qualityLabel || 'Original',
         privacy: payload.privacy,
         textOverlays: payload.textOverlays,
         stickers: payload.stickers,
@@ -4452,138 +4752,134 @@ export default function App() {
         duetFromCreatorHandle: payload.duetFromCreatorHandle,
       };
 
-      const needsServerUpload = Boolean(
-        postSourceFile ||
-          postMediaUrl.startsWith('blob:') ||
-          postMediaUrl.startsWith('data:')
-      );
+      let finalVideo: VideoPost = baseVideo;
 
-      let normalizedSourceFile = postSourceFile;
-      let normalizedCoverUrl = payload.coverUrl;
-      let serverUploadSucceeded = !needsServerUpload;
+      if (isSupabaseConfigured) {
+        // Primary direct Supabase Storage + public.videos insert path (preserves full clarity,
+        // country, caption, cover thumbnail, stable ID, and full error diagnostics).
+        updateJob({
+          progress: Math.max(latestProgress, knownUploadedVideoUrl ? 90 : 8),
+          stageLabel: knownUploadedVideoUrl ? 'Saving post...' : 'Uploading 8%',
+        });
 
-      // Step 2: 5MB Chunked / Resumable Upload (auto-retries 3x with 3s wait per chunk)
-      if (payload.isVideoFile && needsServerUpload) {
-        const chunkRes = await uploadVideoChunkedResumable({
-          fileOrUrl: postSourceFile || postMediaUrl,
-          authToken: getAuthToken(),
-          existingSessionId: resumeCheckpoint?.uploadSessionId,
-          initialProgressPct: latestProgress,
-          progressBasePct: 18,
-          progressCeilingPct: 92,
-          shouldAbort: () => uploadRunIdRef.current !== jobId,
-          onSessionCreated: ({ uploadSessionId, totalChunks, resumeFile }) => {
-            postSourceFile = resumeFile;
-            normalizedSourceFile = resumeFile;
-            isCompressedReady = true;
+        const remoteRes = await saveVideoToSupabase(baseVideo, postSourceFile, {
+          preUploadedVideoUrl: knownUploadedVideoUrl,
+          preUploadedCoverUrl: knownUploadedCoverUrl,
+          onProgress: (pct, label) => {
+            const clamped = Math.max(8, Math.min(96, Math.round(pct)));
             updateJob({
-              uploadSessionId,
-              totalChunks,
-              resumeFile,
-              compressedReady: true,
-            });
-          },
-          onProgress: (pct, info) => {
-            updateJob({
-              progress: Math.min(98, Math.max(latestProgress, pct)),
-              ...(info
-                ? {
-                    nextChunkIndex: info.nextChunkIndex,
-                    totalChunks: info.totalChunks,
-                  }
-                : {}),
+              progress: clamped,
+              stageLabel: clamped >= 90 ? 'Saving post...' : label ? label.replace(/\.\.\./g, '') : `Uploading ${clamped}%`,
             });
           },
         });
 
-        if (uploadRunIdRef.current !== jobId) return;
-        serverUploadSucceeded = true;
-        baseVideo.mediaUrl = chunkRes.url;
-        if (chunkRes.fallbackMediaUrl) {
-          baseVideo.fallbackMediaUrl = chunkRes.fallbackMediaUrl;
+        if (isDurableUrl(remoteRes.videoUrl)) {
+          knownUploadedVideoUrl = remoteRes.videoUrl;
         }
-        if (!normalizedCoverUrl && chunkRes.coverUrl) {
-          normalizedCoverUrl = chunkRes.coverUrl;
-          baseVideo.coverUrl = chunkRes.coverUrl;
-          updateJob({ thumbnailUrl: chunkRes.coverUrl });
+        if (isDurableUrl(remoteRes.coverUrl)) {
+          knownUploadedCoverUrl = remoteRes.coverUrl;
         }
-        if (chunkRes.file) {
-          normalizedSourceFile = chunkRes.file;
+
+        if (!isStillActive()) return;
+
+        if (!remoteRes.savedRemote || !remoteRes.savedVideo) {
+          const errMsg = remoteRes.error || 'Could not save post in Supabase.';
+          const failStage =
+            remoteRes.stage ||
+            (remoteRes.storageSucceeded || knownUploadedVideoUrl ? 'insert' : 'storage');
+          failJob(errMsg, {
+            stage: failStage,
+            preUploadedVideoUrl: knownUploadedVideoUrl,
+            preUploadedCoverUrl: knownUploadedCoverUrl,
+            thumbnailUrl: knownUploadedCoverUrl || postCoverUrl,
+          });
+          return;
         }
-      } else if (!payload.isVideoFile && needsServerUpload) {
-        updateJob({ progress: 55 });
-        const imgRes = await uploadImageToServer(
-          postSourceFile || postMediaUrl,
-          getAuthToken()
+
+        finalVideo = {
+          ...baseVideo,
+          ...remoteRes.savedVideo,
+          creatorId: remoteRes.savedVideo.creatorId || uploaderUserId,
+          country: remoteRes.savedVideo.country || uploaderCountry,
+          mediaUrl: remoteRes.videoUrl,
+          coverUrl: remoteRes.coverUrl || postCoverUrl,
+        };
+      } else {
+        // Local/server-only fallback when Supabase is not configured
+        const needsServerUpload = Boolean(
+          postSourceFile || postMediaUrl.startsWith('blob:') || postMediaUrl.startsWith('data:')
         );
-        if (uploadRunIdRef.current !== jobId) return;
-        if (imgRes?.url) {
-          serverUploadSucceeded = true;
-          baseVideo.mediaUrl = imgRes.url;
+        if (payload.isVideoFile && needsServerUpload && !knownUploadedVideoUrl) {
+          const chunkRes = await uploadVideoChunkedResumable({
+            fileOrUrl: postSourceFile || postMediaUrl,
+            authToken: getAuthToken(),
+            existingSessionId: resumeCheckpoint?.uploadSessionId,
+            initialProgressPct: latestProgress,
+            progressBasePct: 12,
+            progressCeilingPct: 92,
+            shouldAbort: () => !isStillActive(),
+            onSessionCreated: ({ uploadSessionId, totalChunks, resumeFile }) => {
+              postSourceFile = resumeFile;
+              isCompressedReady = true;
+              updateJob({
+                uploadSessionId,
+                totalChunks,
+                resumeFile,
+                compressedReady: true,
+              });
+            },
+            onProgress: (pct, info) => {
+              const clamped = Math.min(92, Math.max(latestProgress, Math.round(pct)));
+              updateJob({
+                progress: clamped,
+                stageLabel: `Uploading ${clamped}%`,
+                ...(info
+                  ? {
+                      nextChunkIndex: info.nextChunkIndex,
+                      totalChunks: info.totalChunks,
+                    }
+                  : {}),
+              });
+            },
+          });
+          if (!isStillActive()) return;
+          knownUploadedVideoUrl = chunkRes.url;
+          finalVideo.mediaUrl = chunkRes.url;
+          if (chunkRes.fallbackMediaUrl) finalVideo.fallbackMediaUrl = chunkRes.fallbackMediaUrl;
+          if (!finalVideo.coverUrl && chunkRes.coverUrl) {
+            finalVideo.coverUrl = chunkRes.coverUrl;
+            knownUploadedCoverUrl = chunkRes.coverUrl;
+            updateJob({ thumbnailUrl: chunkRes.coverUrl });
+          }
+        } else if (!payload.isVideoFile && needsServerUpload && !knownUploadedVideoUrl) {
+          updateJob({ progress: 50, stageLabel: 'Uploading 50%' });
+          const imgRes = await uploadImageToServer(postSourceFile || postMediaUrl, getAuthToken());
+          if (!isStillActive()) return;
+          if (!imgRes?.url) {
+            failJob('Failed to upload photo to server.', { stage: 'storage' });
+            return;
+          }
+          knownUploadedVideoUrl = imgRes.url;
+          finalVideo.mediaUrl = imgRes.url;
         }
       }
 
-      if (normalizedCoverUrl && (normalizedCoverUrl.startsWith('blob:') || normalizedCoverUrl.startsWith('data:'))) {
-        const covRes = await uploadImageToServer(normalizedCoverUrl, getAuthToken());
-        if (uploadRunIdRef.current !== jobId) return;
-        if (covRes?.url) {
-          normalizedCoverUrl = covRes.url;
-          baseVideo.coverUrl = covRes.url;
-          updateJob({ thumbnailUrl: covRes.url });
-        }
-      }
-
-      updateJob({ progress: 98 });
-      const remoteRes = await saveVideoToSupabase(baseVideo, normalizedSourceFile);
-      if (uploadRunIdRef.current !== jobId) return;
-
-      if (isSupabaseConfigured && !remoteRes.savedRemote) {
-        failJob(remoteRes.error || 'Could not save this video to Supabase. Please try again.');
-        return;
-      }
-
-      // A server-local /uploads path is temporary on serverless hosts. Never publish it
-      // unless the storage layer has replaced it with a durable public URL.
-      if (remoteRes.videoUrl.startsWith('/uploads/')) {
-        failJob('SPARK could not save this video to permanent storage. Please try again.');
-        return;
-      }
-
-      if (needsServerUpload && !serverUploadSucceeded && !remoteRes.savedRemote) {
-        failJob(remoteRes.error || 'Tap to Resume');
-        return;
-      }
-
-      let sharedMediaUrl = remoteRes.videoUrl;
-      if (sharedMediaUrl.startsWith('blob:')) {
-        sharedMediaUrl = await fileOrBlobUrlToDataUrl(sharedMediaUrl, normalizedSourceFile);
-      }
-
-      if (sharedMediaUrl.startsWith('blob:')) {
-        failJob('Tap to Resume');
-        return;
-      }
-
-      let finalVideo: VideoPost = {
-        ...baseVideo,
-        ...(remoteRes.savedVideo ? { creatorId: remoteRes.savedVideo.creatorId } : {}),
-        mediaUrl: sharedMediaUrl,
-        coverUrl: remoteRes.coverUrl || normalizedCoverUrl,
-      };
-
-      updateJob({ progress: 99 });
+      updateJob({ progress: 97, stageLabel: 'Publishing...' });
       try {
         const serverRes = await api.post<{ video: VideoPost }>('/api/videos', finalVideo);
-        if (uploadRunIdRef.current !== jobId) return;
-        if (serverRes?.video) {
+        if (!isStillActive()) return;
+        if (serverRes?.video && !isSupabaseConfigured) {
           finalVideo = {
             ...finalVideo,
             ...serverRes.video,
             creatorId: finalVideo.creatorId,
           };
         }
-      } catch {
-        // Already saved permanently in Supabase; keep Supabase record as source of truth
+      } catch (apiErr) {
+        if (!isSupabaseConfigured) {
+          throw apiErr;
+        }
       }
 
       clearPendingUpload();
@@ -4604,29 +4900,32 @@ export default function App() {
         if (!r.ok && r.error) setNotificationsError(r.error);
       });
 
+      // Immediately make the new post available in feed & profile without interrupting what the user is watching.
+      setState((prev) => ({
+        ...prev,
+        videos: [finalVideo, ...prev.videos.filter((v) => v.id !== finalVideo.id)],
+      }));
+
       updateJob({
         progress: 100,
         status: 'complete',
-        thumbnailUrl: finalVideo.coverUrl || normalizedCoverUrl,
+        stageLabel: 'Posted',
+        savedVideo: finalVideo,
+        thumbnailUrl: finalVideo.coverUrl || postCoverUrl || knownUploadedCoverUrl,
       });
 
-      if (uploadCompleteTimerRef.current !== null) {
-        window.clearTimeout(uploadCompleteTimerRef.current);
-      }
-      uploadCompleteTimerRef.current = window.setTimeout(() => {
-        if (uploadRunIdRef.current !== jobId) return;
-        setBackgroundUpload(null);
-        setDeepLinkedVideoId(null);
-        setState((prev) => ({
-          ...prev,
-          videos: [finalVideo, ...prev.videos.filter((v) => v.id !== finalVideo.id)],
-        }));
-        setActiveTab('home');
-        setPinnedPostedVideoSignal({ videoId: finalVideo.id, nonce: Date.now() });
-      }, 1000);
+      // Keep "Posted" card visible briefly so user can tap it to open the new video, then auto-dismiss
+      clearJobTimer(jobId);
+      const timerId = window.setTimeout(() => {
+        activeUploadIdsRef.current.delete(jobId);
+        uploadCompleteTimersRef.current.delete(jobId);
+        setBackgroundUploads((prev) => prev.filter((j) => j.id !== jobId));
+      }, 4500);
+      uploadCompleteTimersRef.current.set(jobId, timerId);
     } catch (err) {
       if (err instanceof ResumableUploadError) {
-        failJob('Tap to Resume', {
+        failJob(err.message || 'Upload interrupted. Tap Retry.', {
+          stage: knownUploadedVideoUrl ? 'insert' : 'storage',
           progress: Math.max(latestProgress, err.lastProgressPct),
           uploadSessionId: err.uploadSessionId,
           nextChunkIndex: err.nextChunkIndex,
@@ -4636,7 +4935,10 @@ export default function App() {
         });
         return;
       }
-      failJob('Tap to Resume');
+      const errMsg = err instanceof Error && err.message ? err.message : 'Upload interrupted.';
+      failJob(errMsg, {
+        stage: knownUploadedVideoUrl ? 'insert' : 'storage',
+      });
     }
   };
 
@@ -4668,6 +4970,7 @@ export default function App() {
       const newVideo: VideoPost = {
         id: `vid-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         creatorId: currentUser.id,
+        country: currentUser.country || 'Uganda',
         title: cleanTitle,
         caption: cleanTitle,
         hashtags: ['#spark'],
@@ -4728,108 +5031,150 @@ export default function App() {
     }
   };
 
-  // Create & Post Video (TikTok-style immediate return to feed + background upload)
+  // Create & Post Video or Photo — TikTok-style background upload: immediately returns user to Home feed
   const handlePostVideo = async (
     payload: PostVideoPayload
-  ): Promise<{ ok: boolean; error?: string }> => {
+  ): Promise<PostSubmitResult> => {
     if (!currentUser) {
-      return { ok: false, error: 'Please log in first.' };
+      const msg = 'Please log in first.';
+      setSupabaseActionError(msg);
+      return { ok: false, error: msg };
     }
 
-    const jobId = `upload-${Date.now()}`;
-    uploadRunIdRef.current = jobId;
-    if (uploadCompleteTimerRef.current !== null) {
-      window.clearTimeout(uploadCompleteTimerRef.current);
-      uploadCompleteTimerRef.current = null;
+    // Validate video type (mp4/webm/mov only) & max size BEFORE leaving composer
+    if (payload.isVideoFile && payload.sourceFile && !payload.preUploadedVideoUrl) {
+      const validation = validateVideoFileForUpload(payload.sourceFile);
+      if (
+        !validation.ok &&
+        !(payload.needsClientProcess && validation.error === 'Video too large, choose smaller video')
+      ) {
+        const valMsg = validation.error || 'Invalid video file.';
+        console.error('[SPARK Video Validation Error]', valMsg, payload.sourceFile);
+        return { ok: false, stage: 'validation', error: valMsg };
+      }
     }
 
-    savePendingUpload({
-      id: jobId,
-      title: payload.title || payload.caption.slice(0, 40),
-      caption: payload.caption,
-      hashtags: payload.hashtags,
-      category: payload.category,
-      mediaUrl: payload.mediaUrl,
-      isVideoFile: payload.isVideoFile,
-      soundId: payload.soundId,
-      soundName: payload.soundName || 'Original sound',
-      soundPreviewUrl: payload.soundPreviewUrl,
-      soundDurationSec: payload.soundDurationSec,
-      soundVolume: payload.soundVolume ?? 85,
-      originalVolume: payload.originalVolume ?? 100,
-      soundStartSec: payload.soundStartSec ?? 0,
-      qualityLabel: payload.isVideoFile ? '480p' : payload.qualityLabel || 'Original',
-      savedAt: Date.now(),
-      attempts: 1,
-    });
-    setPendingUploadDraft(null);
+    const videoId =
+      payload.videoId || `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const jobId = `upload-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const normalizedPayload: PostVideoPayload = {
+      ...payload,
+      videoId,
+    };
 
-    const initialThumb =
-      payload.coverUrl || (!payload.isVideoFile ? payload.mediaUrl : undefined);
-
-    setBackgroundUpload({
+    const newJob: BackgroundUploadJob = {
       id: jobId,
-      title: payload.title || payload.caption.slice(0, 40) || 'New video',
-      thumbnailUrl: initialThumb,
-      mediaUrl: payload.mediaUrl,
+      videoId,
+      title: (payload.title || payload.caption || 'New SPARK video').trim().slice(0, 60),
+      thumbnailUrl:
+        payload.preUploadedCoverUrl ||
+        payload.coverUrl ||
+        (!payload.isVideoFile ? payload.preUploadedVideoUrl || payload.mediaUrl : undefined),
+      mediaUrl: payload.preUploadedVideoUrl || payload.mediaUrl,
       isVideoFile: payload.isVideoFile,
-      progress: 4,
+      progress: payload.preUploadedVideoUrl ? 88 : 4,
+      stageLabel: payload.preUploadedVideoUrl ? 'Saving post...' : 'Uploading 4%',
       status: 'uploading',
-      retryPayload: payload,
-      resumeFile: payload.sourceFile,
-    });
+      preUploadedVideoUrl: payload.preUploadedVideoUrl,
+      preUploadedCoverUrl: payload.preUploadedCoverUrl,
+      retryPayload: normalizedPayload,
+      createdAt: Date.now(),
+    };
 
-    // Immediately return user to Following / For You feed without blocking
+    // Enqueue / stack without cancelling any existing upload!
+    activeUploadIdsRef.current.add(jobId);
+    setBackgroundUploads((prev) => [...prev, newJob]);
+    setSupabaseActionError(null);
+
+    // Immediately return user to Home feed (TikTok-style)
     setStudioOverlay('none');
     setCapturedMedia(null);
     setDuetTargetVideo(null);
     setActiveTab('home');
 
-    if (!initialThumb && payload.isVideoFile) {
-      void extractQuickThumbnail(payload.mediaUrl).then((thumb) => {
-        if (!thumb || uploadRunIdRef.current !== jobId) return;
-        setBackgroundUpload((prev) =>
-          prev && prev.id === jobId && !prev.thumbnailUrl
-            ? { ...prev, thumbnailUrl: thumb }
-            : prev
-        );
-      });
-    }
+    // Run upload & Supabase insert in background
+    void runBackgroundUploadJob(jobId, normalizedPayload, currentUser.id, {
+      videoId,
+      preUploadedVideoUrl: payload.preUploadedVideoUrl,
+      preUploadedCoverUrl: payload.preUploadedCoverUrl,
+      progress: newJob.progress,
+    });
 
-    void runBackgroundUploadJob(jobId, payload, currentUser.id);
-    return { ok: true };
+    return { ok: true, videoId };
   };
 
-  const handleRetryBackgroundUpload = () => {
-    if (!currentUser || !backgroundUpload || backgroundUpload.status !== 'error') return;
-    const jobId = backgroundUpload.id;
-    uploadRunIdRef.current = jobId;
-    const retryPayload = backgroundUpload.retryPayload;
-    const resumeProgress = Math.max(4, backgroundUpload.progress);
-    setBackgroundUpload({
-      ...backgroundUpload,
-      progress: resumeProgress,
-      status: 'uploading',
-      errorMessage: undefined,
-    });
+  const handleRetryBackgroundUpload = (jobId: string) => {
+    if (!currentUser) return;
+    const job = backgroundUploads.find((j) => j.id === jobId);
+    if (!job || job.status !== 'error') return;
+
+    clearJobTimer(jobId);
+    activeUploadIdsRef.current.add(jobId);
+    const resumeProgress = job.preUploadedVideoUrl
+      ? 88
+      : Math.max(4, job.progress);
+    const retryPayload: PostVideoPayload = {
+      ...job.retryPayload,
+      videoId: job.videoId || job.retryPayload.videoId,
+      preUploadedVideoUrl: job.preUploadedVideoUrl || job.retryPayload.preUploadedVideoUrl,
+      preUploadedCoverUrl: job.preUploadedCoverUrl || job.retryPayload.preUploadedCoverUrl,
+      sourceFile: job.preUploadedVideoUrl ? undefined : (job.resumeFile || job.retryPayload.sourceFile),
+    };
+
+    setBackgroundUploads((prev) =>
+      prev.map((item) =>
+        item.id === jobId
+          ? {
+              ...item,
+              progress: resumeProgress,
+              stageLabel: job.preUploadedVideoUrl ? 'Retrying save...' : `Uploading ${resumeProgress}%`,
+              status: 'uploading',
+              errorMessage: undefined,
+              retryPayload,
+            }
+          : item
+      )
+    );
+
     void runBackgroundUploadJob(jobId, retryPayload, currentUser.id, {
-      uploadSessionId: backgroundUpload.uploadSessionId,
-      resumeFile: backgroundUpload.resumeFile,
-      compressedReady: backgroundUpload.compressedReady,
+      videoId: job.videoId,
+      preUploadedVideoUrl: job.preUploadedVideoUrl,
+      preUploadedCoverUrl: job.preUploadedCoverUrl,
+      uploadSessionId: job.uploadSessionId,
+      resumeFile: job.preUploadedVideoUrl ? undefined : job.resumeFile,
+      compressedReady: job.compressedReady || Boolean(job.preUploadedVideoUrl),
       progress: resumeProgress,
     });
   };
 
-  const handleDismissBackgroundUpload = () => {
-    uploadRunIdRef.current = null;
-    if (uploadCompleteTimerRef.current !== null) {
-      window.clearTimeout(uploadCompleteTimerRef.current);
-      uploadCompleteTimerRef.current = null;
+  const handleOpenUploadedVideo = (jobId: string) => {
+    const job = backgroundUploads.find((j) => j.id === jobId);
+    if (!job) return;
+    const targetVideo = job.savedVideo;
+    const targetId = targetVideo?.id || job.videoId;
+    if (targetVideo) {
+      setState((prev) => ({
+        ...prev,
+        videos: [targetVideo, ...prev.videos.filter((v) => v.id !== targetVideo.id)],
+      }));
     }
-    setBackgroundUpload(null);
+    clearJobTimer(jobId);
+    activeUploadIdsRef.current.delete(jobId);
+    setBackgroundUploads((prev) => prev.filter((item) => item.id !== jobId));
+    if (targetId) {
+      setDeepLinkedVideoId(null);
+      setActiveTab('home');
+      setPinnedPostedVideoSignal({ videoId: targetId, nonce: Date.now() });
+    }
   };
 
-  // Post 24-Hour SPARK Story
+  const handleDismissBackgroundUpload = (jobId: string) => {
+    activeUploadIdsRef.current.delete(jobId);
+    clearJobTimer(jobId);
+    setBackgroundUploads((prev) => prev.filter((item) => item.id !== jobId));
+  };
+
+  // Post 24-Hour SPARK Story (always visible to everyone)
   const handlePostStory = async (payload: {
     mediaUrl: string;
     isVideoFile: boolean;
@@ -4849,16 +5194,17 @@ export default function App() {
     try {
       const res = await api.post<{ story: AppState['stories'][number] }>('/api/stories', {
         ...payload,
+        privacy: 'Everyone',
         mediaUrl: shareableUrl,
       });
       setState((prev) => ({
         ...prev,
         stories: prev.stories.some((s) => s.id === res.story.id)
           ? prev.stories
-          : [res.story, ...prev.stories],
+          : [{ ...res.story, privacy: 'Everyone' }, ...prev.stories],
       }));
-    } catch {
-      // Ignore error cleanly
+    } catch (err) {
+      console.error('[SPARK Post Story Error]', err);
     }
     setStudioOverlay('none');
     setCapturedMedia(null);
@@ -5042,7 +5388,31 @@ export default function App() {
     api.post(`/api/live/${liveId}/comment`, { id, text: trimmed }).catch(() => {});
   };
 
-  const handlePinLiveComment = (liveId: string, commentId: string | null) => {
+  const handlePinLiveComment = (
+    liveId: string,
+    commentId: string | null,
+    commentObj?: LiveComment
+  ) => {
+    let updatedStream: LiveStream | null = null;
+    setState((prev) => ({
+      ...prev,
+      liveStreams: prev.liveStreams.map((l) => {
+        if (l.id !== liveId) return l;
+        const found = commentId
+          ? l.comments.find((c) => c.id === commentId) || commentObj || null
+          : null;
+        const nextPinned =
+          !commentId || l.pinnedComment?.id === commentId ? null : found;
+        updatedStream = {
+          ...l,
+          pinnedComment: nextPinned,
+        };
+        return updatedStream;
+      }),
+    }));
+    if (updatedStream) {
+      void broadcastLiveRoomEvent({ action: 'update', stream: updatedStream });
+    }
     api.post(`/api/live/${liveId}/pin`, { commentId }).catch(() => {});
   };
 
@@ -5060,15 +5430,77 @@ export default function App() {
     ) {
       return false;
     }
+    let updatedStream: LiveStream | null = null;
+    const optimisticGuest = {
+      id: `lg-${Date.now()}-${guest.userId}`,
+      userId: guest.userId,
+      name: guest.name,
+      avatar: guest.avatar,
+      isMuted: false,
+      isSpeaking: false,
+      joinedAt: Date.now(),
+      status: 'joined' as const,
+      mode: 'video' as const,
+    };
+    setState((prev) => ({
+      ...prev,
+      liveStreams: prev.liveStreams.map((l) => {
+        if (l.id !== liveId) return l;
+        const existing = l.guests || [];
+        if (existing.some((g) => g.userId === guest.userId)) return l;
+        updatedStream = {
+          ...l,
+          guests: [...existing, optimisticGuest],
+        };
+        return updatedStream;
+      }),
+    }));
+    if (updatedStream) {
+      void broadcastLiveRoomEvent({ action: 'update', stream: updatedStream });
+    }
     api.post(`/api/live/${liveId}/cohost/invite`, guest).catch(() => {});
     return true;
   };
 
   const handleToggleMuteLiveGuest = (liveId: string, guestId: string) => {
+    let updatedStream: LiveStream | null = null;
+    setState((prev) => ({
+      ...prev,
+      liveStreams: prev.liveStreams.map((l) => {
+        if (l.id !== liveId) return l;
+        updatedStream = {
+          ...l,
+          guests: (l.guests || []).map((g) =>
+            g.id === guestId
+              ? { ...g, isMuted: !g.isMuted, isSpeaking: !g.isMuted ? false : g.isSpeaking }
+              : g
+          ),
+        };
+        return updatedStream;
+      }),
+    }));
+    if (updatedStream) {
+      void broadcastLiveRoomEvent({ action: 'update', stream: updatedStream });
+    }
     api.post(`/api/live/${liveId}/cohost/mute`, { guestId }).catch(() => {});
   };
 
   const handleRemoveLiveGuest = (liveId: string, guestId: string) => {
+    let updatedStream: LiveStream | null = null;
+    setState((prev) => ({
+      ...prev,
+      liveStreams: prev.liveStreams.map((l) => {
+        if (l.id !== liveId) return l;
+        updatedStream = {
+          ...l,
+          guests: (l.guests || []).filter((g) => g.id !== guestId),
+        };
+        return updatedStream;
+      }),
+    }));
+    if (updatedStream) {
+      void broadcastLiveRoomEvent({ action: 'update', stream: updatedStream });
+    }
     api.post(`/api/live/${liveId}/cohost/remove`, { guestId }).catch(() => {});
   };
 
@@ -5333,17 +5765,20 @@ export default function App() {
   useEffect(() => {
     if (authHydrating || !currentUser || showPushPrompt) return;
     if (isNamePromptDismissed(currentUser.id)) return;
-    if (needsDisplayNamePrompt(currentUser)) {
+    if (needsDisplayNamePrompt(currentUser) || needsCountryOnboarding) {
       setShowNamePrompt(true);
     }
-  }, [authHydrating, currentUser?.id, currentUser?.name, showPushPrompt]);
+  }, [authHydrating, currentUser?.id, currentUser?.name, showPushPrompt, needsCountryOnboarding]);
 
   const handleSavePromptedName = async (
-    trimmedName: string
+    trimmedName: string,
+    selectedCountry: CountryCode
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!currentUser) return { ok: false, error: 'Please sign in first.' };
+    const cleanCountry = (selectedCountry || currentUser.country || 'Uganda').trim() || 'Uganda';
     const syncRes = await syncProfileMetadataToSupabase(currentUser.id, {
       name: trimmedName,
+      country: cleanCountry,
     });
     if (!syncRes.ok && syncRes.error) {
       return { ok: false, error: syncRes.error };
@@ -5351,7 +5786,7 @@ export default function App() {
     if (supabase) {
       try {
         await supabase.auth.updateUser({
-          data: { name: trimmedName, full_name: trimmedName },
+          data: { name: trimmedName, full_name: trimmedName, country: cleanCountry },
         });
       } catch {
         // Non-blocking metadata sync
@@ -5360,7 +5795,9 @@ export default function App() {
     setState((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
-        u.id === currentUser.id ? { ...u, name: trimmedName } : u
+        u.id === currentUser.id
+          ? { ...u, name: trimmedName, country: cleanCountry }
+          : u
       ),
     }));
     writeSavedAccountHint({
@@ -5368,8 +5805,9 @@ export default function App() {
       name: trimmedName,
       phone: currentUser.email || currentUser.phone,
     });
-    void api.patch('/api/profile', { name: trimmedName }).catch(() => {});
+    void api.patch('/api/profile', { name: trimmedName, country: cleanCountry }).catch(() => {});
     markNamePromptDismissed(currentUser.id);
+    setNeedsCountryOnboarding(false);
     setShowNamePrompt(false);
     return { ok: true };
   };
@@ -5722,12 +6160,6 @@ export default function App() {
             src={currentUser.avatar}
             name={currentUser.name}
             email={currentUser.email}
-            hasActiveStatus={activeStatusUserIds.has(currentUser.id)}
-            onStatusClick={
-              activeStatusUserIds.has(currentUser.id)
-                ? () => setStatusViewerUserId(currentUser.id)
-                : undefined
-            }
             className="h-10 w-10 rounded-full object-cover"
           />
           <div className="min-w-0">
@@ -5747,7 +6179,7 @@ export default function App() {
       {/* Main Content Stage */}
       <main className="flex-1 min-h-0 relative overflow-hidden">
         {supabaseActionError && (
-          <div className="absolute top-3 left-3 right-3 z-50 rounded-2xl bg-red-950/95 border border-red-500/60 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-2xl">
+          <div className="absolute top-16 sm:top-3 left-3 right-3 z-50 rounded-2xl bg-red-950/95 border border-red-500/60 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-2xl">
             <p className="text-xs font-semibold text-red-200 break-words">
               {supabaseActionError}
             </p>
@@ -5761,7 +6193,7 @@ export default function App() {
             </button>
           </div>
         )}
-        {pendingUploadDraft && !backgroundUpload && activeTab !== 'create' && studioOverlay === 'none' && (
+        {pendingUploadDraft && backgroundUploads.length === 0 && activeTab !== 'create' && studioOverlay === 'none' && (
           <div className="absolute top-3 left-3 right-3 z-30 rounded-2xl bg-zinc-950/95 border border-[#FF8A00]/50 px-3.5 py-2.5 flex items-center justify-between gap-3 shadow-xl">
             <div className="min-w-0">
               <p className="text-xs font-bold text-white truncate">
@@ -5797,6 +6229,17 @@ export default function App() {
           </div>
         )}
 
+        {/* Global floating upload stack stays visible when switching Discover, Inbox, Business, Me */}
+        {backgroundUploads.length > 0 && activeTab !== 'home' && studioOverlay === 'none' && (
+          <BackgroundUploadStack
+            jobs={backgroundUploads}
+            positionClassName="left-3 sm:left-4 top-3"
+            onRetry={handleRetryBackgroundUpload}
+            onDismiss={handleDismissBackgroundUpload}
+            onOpenVideo={handleOpenUploadedVideo}
+          />
+        )}
+
         {activeTab === 'home' && (
           <HomeFeed
             currentUser={currentUser}
@@ -5807,9 +6250,10 @@ export default function App() {
             liveStreams={publicLiveStreams}
             unreadNotificationsCount={unreadNotificationsCount}
             activeVideoId={deepLinkedVideoId}
-            backgroundUpload={backgroundUpload}
+            backgroundUploads={backgroundUploads}
             onRetryBackgroundUpload={handleRetryBackgroundUpload}
             onDismissBackgroundUpload={handleDismissBackgroundUpload}
+            onOpenUploadedVideo={handleOpenUploadedVideo}
             pinnedPostedVideoSignal={pinnedPostedVideoSignal}
             openCommentsSignal={openCommentsSignal}
             onToggleLike={handleToggleLike}
@@ -5863,6 +6307,7 @@ export default function App() {
             videosLoading={videosLoading}
             videosError={videosError}
             onRetryLoadVideos={() => void loadRemoteVideosFromSupabase(currentUser.id)}
+            activeStatusVideos={activeStatusVideos}
             activeStatusUserIds={activeStatusUserIds}
             onOpenStatus={(uid) => setStatusViewerUserId(uid)}
             dataSaver={dataSaver}
@@ -6021,6 +6466,11 @@ export default function App() {
             activeStatuses={activeStatusVideos}
             activeStatusUserIds={activeStatusUserIds}
             onOpenStatus={(uid) => setStatusViewerUserId(uid)}
+            onOpenCamera={() => {
+              setCapturedMedia(null);
+              setDuetTargetVideo(null);
+              setStudioOverlay('camera');
+            }}
             onUploadStatusVideo={handleUploadStatusVideo}
           />
         )}
@@ -6104,7 +6554,6 @@ export default function App() {
             src={currentUser.avatar}
             name={currentUser.name}
             email={currentUser.email}
-            hasActiveStatus={activeStatusUserIds.has(currentUser.id)}
             className={`h-6 w-6 rounded-full object-cover ${
               activeTab === 'profile' ? 'ring-2 ring-white' : 'opacity-85'
             }`}
@@ -6263,9 +6712,11 @@ export default function App() {
           initialName={
             needsDisplayNamePrompt(currentUser) ? '' : currentUser.name
           }
+          initialCountry={currentUser.country || 'Uganda'}
           onSave={handleSavePromptedName}
           onDismiss={() => {
             markNamePromptDismissed(currentUser.id);
+            setNeedsCountryOnboarding(false);
             setShowNamePrompt(false);
           }}
         />
@@ -6460,7 +6911,7 @@ export default function App() {
                 </div>
                 <div>
                   <p className="text-sm font-bold">Record Video with Camera</p>
-                  <p className="text-[11px] text-zinc-400">15s, 60s, or 3m · Filters, Effects &amp; Music</p>
+                  <p className="text-[11px] text-zinc-400">15s, 60s, 3m, or 6m · Filters, Effects &amp; Music</p>
                 </div>
               </button>
 

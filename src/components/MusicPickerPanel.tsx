@@ -19,7 +19,12 @@ import {
 import { MUSIC_SOUND_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getAuthToken } from '../lib/realtime';
 import { soundEngine, SoundPlayerSnapshot } from '../lib/soundPlayer';
-import { saveSoundToSupabase, supabase } from '../lib/supabase';
+import {
+  fetchSoundFavouritesFromSupabase,
+  saveSoundToSupabase,
+  supabase,
+  toggleSoundFavouriteInSupabase,
+} from '../lib/supabase';
 import { SoundTrack } from '../types';
 
 interface MusicPickerPanelProps {
@@ -90,9 +95,8 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
         const userId = data.user?.id;
         if (!userId || !alive) return;
         setFavouriteUserId(userId);
-        const { data: rows, error } = await supabase.from('sound_favourites').select('sound_id').eq('user_id', userId);
-        if (!error && rows && alive) {
-          const ids = rows.map((row: { sound_id: string }) => row.sound_id);
+        const ids = await fetchSoundFavouritesFromSupabase(userId);
+        if (ids && alive) {
           setFavouriteIds(ids);
           localStorage.setItem(`spark_sound_favourites_${userId}`, JSON.stringify(ids));
         }
@@ -108,23 +112,25 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
     setFavouriteIds(next);
     try {
       localStorage.setItem(favouriteUserId ? `spark_sound_favourites_${favouriteUserId}` : 'spark_sound_favourites', JSON.stringify(next));
-      if (supabase && favouriteUserId) {
-        if (saved) await supabase.from('sound_favourites').delete().eq('user_id', favouriteUserId).eq('sound_id', track.id);
-        else await supabase.from('sound_favourites').upsert({ user_id: favouriteUserId, sound_id: track.id }, { onConflict: 'user_id,sound_id' });
+      if (favouriteUserId) {
+        await toggleSoundFavouriteInSupabase(favouriteUserId, track.id, saved);
       }
     } catch { /* Keep local bookmark. */ }
   };
 
   // Load persisted user-uploaded full songs from backend
   useEffect(() => {
-    fetch('/api/sounds')
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 10000);
+    fetch('/api/sounds', { signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { sounds?: SoundTrack[] } | null) => {
         if (Array.isArray(data?.sounds)) {
           setUploadedTracks(data.sounds);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => window.clearTimeout(timer));
   }, []);
 
   const filteredSpark = useMemo(() => {
@@ -172,7 +178,16 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
       if (query.trim()) params.set('q', query.trim());
       if (category) params.set('category', category);
 
-      const res = await fetch(`/api/music/search?${params.toString()}`);
+      const ctrl = new AbortController();
+      const timeoutId = window.setTimeout(() => ctrl.abort(), 12000);
+      let res: Response;
+      try {
+        res = await fetch(`/api/music/search?${params.toString()}`, {
+          signal: ctrl.signal,
+        });
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
       if (seq !== fetchSeqRef.current) return;
 
       const data = (await res.json().catch(() => null)) as {
@@ -357,7 +372,9 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
 
   const renderTrackRow = (track: SoundTrack) => {
     const isSelected = selectedSound?.id === track.id;
-    const isPlaying = playerSnap.activeId === track.id && playerSnap.isPlaying;
+    const isActiveTrack = playerSnap.activeId === track.id;
+    const isPlaying = isActiveTrack && playerSnap.isPlaying;
+    const isLoadingAudio = isActiveTrack && playerSnap.isLoading;
     const fullSong = isTrackFullSong(track);
 
     return (
@@ -376,6 +393,9 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
               alt={`${track.title} cover`}
               className="h-full w-full object-cover"
               referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+              }}
             />
           ) : (
             <Music2 className="h-5 w-5 text-[#A78BFA]" />
@@ -386,7 +406,13 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
             aria-label={isPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
             className="absolute inset-0 bg-black/45 hover:bg-[#8000FF]/75 text-white flex items-center justify-center transition-colors"
           >
-            {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
+            {isLoadingAudio ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : isPlaying ? (
+              <Pause className="h-4 w-4" />
+            ) : (
+              <Play className="h-4 w-4 ml-0.5" />
+            )}
           </button>
         </div>
 
@@ -514,7 +540,9 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
                     : 'Play song'
                 }
               >
-                {playerSnap.activeId === activePlayerTrack.id && playerSnap.isPlaying ? (
+                {playerSnap.activeId === activePlayerTrack.id && playerSnap.isLoading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : playerSnap.activeId === activePlayerTrack.id && playerSnap.isPlaying ? (
                   <Pause className="h-3.5 w-3.5" />
                 ) : (
                   <Play className="h-3.5 w-3.5 ml-0.5" />
@@ -569,6 +597,9 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
               aria-label="Seek song position"
               className="w-full h-1.5 accent-white cursor-pointer"
             />
+            {playerSnap.error && (
+              <p className="text-[11px] text-amber-300 font-medium">{playerSnap.error}</p>
+            )}
           </div>
         </div>
       )}
@@ -576,17 +607,17 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
       <div className="px-4 pt-3 shrink-0 border-b border-zinc-800"><div className="flex gap-7">
         {(['discover', 'favourites'] as const).map((tab) => <button key={tab} type="button" onClick={() => setPageTab(tab)} className={`pb-2.5 text-sm font-bold capitalize border-b-2 ${pageTab === tab ? 'text-white border-[#A855F7]' : 'text-zinc-500 border-transparent'}`}>{tab === 'discover' ? 'Discover' : 'Favourites'}</button>)}
       </div></div>
-      <div className="hidden">
+      <div className={`px-4 pt-2.5 grid grid-cols-3 gap-1.5 shrink-0 ${pageTab === 'favourites' ? 'hidden' : ''}`}>
           <button
             type="button"
             onClick={() => {
               setManualSparkTabLock(true);
               setActiveTab('spark');
             }}
-            className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
+            className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors border ${
               activeTab === 'spark'
-                ? 'bg-[#8000FF] text-white'
-                : 'text-zinc-400 hover:text-white'
+                ? 'bg-[#8000FF] text-white border-[#8000FF]'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
             }`}
           >
             <Sparkles className="h-3 w-3 shrink-0" />
@@ -595,10 +626,10 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('uploaded')}
-            className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
+            className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors border ${
               activeTab === 'uploaded'
-                ? 'bg-emerald-600 text-white'
-                : 'text-zinc-400 hover:text-white'
+                ? 'bg-emerald-600 text-white border-emerald-600'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
             }`}
           >
             <Upload className="h-3 w-3 shrink-0" />
@@ -610,10 +641,10 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
               setManualSparkTabLock(false);
               setActiveTab('all');
             }}
-            className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
+            className={`min-h-[34px] px-2 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors border ${
               activeTab === 'all'
-                ? 'bg-[#8000FF] text-white'
-                : 'text-zinc-400 hover:text-white'
+                ? 'bg-[#8000FF] text-white border-[#8000FF]'
+                : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
             }`}
           >
             <Globe className="h-3 w-3 shrink-0" />

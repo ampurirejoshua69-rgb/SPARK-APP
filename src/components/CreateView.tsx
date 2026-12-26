@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Camera,
   Check,
   Film,
@@ -10,6 +11,7 @@ import {
   Play,
   Radio,
   RefreshCw,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -20,8 +22,28 @@ import {
 } from 'lucide-react';
 import { CATEGORIES, LIVE_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getFilterClassName, NATURAL_BRIGHT_CLASS, soundEngine, VIDEO_FILTERS } from '../lib/soundPlayer';
-import { isValidRemoteVideoUrl, saveVideoToSupabase } from '../lib/supabase';
-import { LiveCategory, SoundTrack, User, VideoCategory, VideoFilterId, VideoPost, VideoQualityPreset } from '../types';
+import {
+  formatFileSizeMb,
+  isValidRemoteVideoUrl,
+  MAX_VIDEO_UPLOAD_MB,
+  saveVideoToSupabase,
+  validateVideoFileForUpload,
+} from '../lib/supabase';
+import {
+  MAX_FEED_VIDEO_DURATION_SEC,
+  trimVideoToMaxDuration,
+} from '../lib/mediaCompression';
+import {
+  LiveCategory,
+  PostSubmitResult,
+  PostVideoPayload,
+  SoundTrack,
+  User,
+  VideoCategory,
+  VideoFilterId,
+  VideoPost,
+  VideoQualityPreset,
+} from '../types';
 import { MusicPickerPanel } from './MusicPickerPanel';
 import { UserAvatar } from './UserAvatar';
 
@@ -33,26 +55,7 @@ interface CreateViewProps {
   remixSource?: VideoPost | null;
   remixType?: 'duet' | 'stitch' | null;
   remixCreatorName?: string;
-  onPostVideo: (payload: {
-    title: string;
-    caption: string;
-    hashtags: string[];
-    category: VideoCategory;
-    mediaUrl: string;
-    sourceFile?: File;
-    isVideoFile: boolean;
-    soundId?: string;
-    soundName?: string;
-    soundPreviewUrl?: string;
-    soundDurationSec?: number;
-    soundVolume?: number;
-    originalVolume?: number;
-    soundStartSec?: number;
-    filterId?: VideoFilterId;
-    qualityLabel?: string;
-    remixType?: 'duet' | 'stitch';
-    remixSourceId?: string;
-  }) => void;
+  onPostVideo: (payload: PostVideoPayload) => Promise<PostSubmitResult> | PostSubmitResult | void;
   onStartLive: (
     title: string,
     category: LiveCategory,
@@ -179,7 +182,13 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
   const [previewMuted, setPreviewMuted] = useState(false);
   const [uploadedDurationSec, setUploadedDurationSec] = useState<number>(360);
+  const [originalDurationSec, setOriginalDurationSec] = useState<number | null>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
+  const [videoErrorStage, setVideoErrorStage] = useState<'validation' | 'storage' | 'insert' | null>(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStageLabel, setUploadStageLabel] = useState('');
+  const cachedUploadRef = useRef<{ videoId?: string; videoUrl?: string; coverUrl?: string } | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   // Camera Recorder state
@@ -671,14 +680,29 @@ export const CreateView: React.FC<CreateViewProps> = ({
       file.type.startsWith('video/') ||
       /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
 
-    const acceptFile = (durSec = 360) => {
+    cachedUploadRef.current = null;
+    setVideoError(null);
+    setVideoErrorStage(null);
+
+    const acceptFile = (durSec = 360, origDur?: number, preValidationError?: string) => {
+      const willAutoTrim = Boolean(origDur && origDur > 360);
       setUploadedFile(file);
       setUploadedUrl(url);
       setIsVideoFile(detectedVideo);
       setUploadedDurationSec(durSec);
+      setOriginalDurationSec(willAutoTrim ? origDur! : null);
       setIsRemixRecordingOutput(false);
       setSourceTab('upload');
-      setVideoError(null);
+      if (
+        preValidationError &&
+        !(willAutoTrim && preValidationError === 'Video too large, choose smaller video')
+      ) {
+        setVideoError(preValidationError);
+        setVideoErrorStage('validation');
+      } else {
+        setVideoError(null);
+        setVideoErrorStage(null);
+      }
     };
 
     if (!detectedVideo) {
@@ -686,28 +710,54 @@ export const CreateView: React.FC<CreateViewProps> = ({
       return;
     }
 
+    const validation = validateVideoFileForUpload(file);
+    const preErr = validation.ok ? undefined : validation.error;
+
     const probe = document.createElement('video');
     probe.preload = 'metadata';
+    probe.muted = true;
     probe.onloadedmetadata = () => {
-      if (Number.isFinite(probe.duration) && probe.duration > 360) {
-        URL.revokeObjectURL(url);
-        setVideoError('Video is longer than 6 minutes. Please pick a video up to 6:00.');
+      const rawDur = probe.duration;
+      if (Number.isFinite(rawDur) && rawDur > 360) {
+        acceptFile(360, rawDur, preErr);
         return;
       }
       acceptFile(
-        Number.isFinite(probe.duration) && probe.duration > 0 ? Math.round(probe.duration) : 360
+        Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 360,
+        undefined,
+        preErr
       );
     };
-    probe.onerror = () => acceptFile(360);
+    probe.onerror = () => acceptFile(360, undefined, preErr);
     probe.src = url;
   };
 
-  const handlePost = (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitPost = async () => {
+    if (isUploading) return;
     setVideoError(null);
+    setVideoErrorStage(null);
+
     if (remixSource && remixType && !isRemixRecordingOutput) {
       setVideoError('For a Duet or Stitch, record your contribution with the camera so SPARK can combine it with the source clip.');
+      setVideoErrorStage('validation');
       return;
+    }
+
+    const mediaUrl = uploadedUrl || sampleUrl;
+    const isPostingVideo = uploadedUrl ? isVideoFile : false;
+    const needsAutoCut = Boolean(isPostingVideo && originalDurationSec && originalDurationSec > 360);
+
+    if (isPostingVideo && uploadedFile && !cachedUploadRef.current?.videoUrl) {
+      const validation = validateVideoFileForUpload(uploadedFile);
+      if (
+        !validation.ok &&
+        !(needsAutoCut && validation.error === 'Video too large, choose smaller video')
+      ) {
+        console.error('[SPARK CreateView Validation]', validation.error, uploadedFile);
+        setVideoError(validation.error || 'Invalid video file.');
+        setVideoErrorStage('validation');
+        return;
+      }
     }
 
     const parsedTags = hashtagsRaw
@@ -716,33 +766,95 @@ export const CreateView: React.FC<CreateViewProps> = ({
       .filter(Boolean)
       .map((t) => (t.startsWith('#') ? t : `#${t}`));
 
-    const mediaUrl = uploadedUrl || sampleUrl;
     const trimmedCaption = caption.trim();
     soundEngine.stop();
     setPlayingSoundId(null);
 
-    onPostVideo({
-      title: trimmedCaption ? trimmedCaption.slice(0, 40) : 'New SPARK video',
-      caption: trimmedCaption,
-      hashtags: parsedTags.length ? parsedTags : ['#SparkLive'],
-      category,
-      mediaUrl,
-      sourceFile: uploadedUrl ? uploadedFile : undefined,
-      isVideoFile: uploadedUrl ? isVideoFile : false,
-      soundId: selectedSound?.id,
-      soundName: selectedSound
-        ? `${selectedSound.title} - ${selectedSound.artist}`
-        : 'Original sound',
-      soundPreviewUrl: selectedSound?.previewUrl,
-      soundDurationSec: selectedSound?.durationSec,
-      soundVolume,
-      originalVolume,
-      soundStartSec,
-      filterId: selectedFilter,
-      qualityLabel: uploadedUrl ? detectedQuality : '1080p HD',
-      remixType: remixType || undefined,
-      remixSourceId: remixSource?.id,
-    });
+    setIsUploading(true);
+    setUploadProgress(2);
+    setUploadStageLabel(
+      cachedUploadRef.current?.videoUrl
+        ? 'Retrying post save...'
+        : isPostingVideo
+        ? 'Uploading video...'
+        : 'Uploading photo...'
+    );
+
+    try {
+      const draftVideoId = cachedUploadRef.current?.videoId || `vid-${Date.now()}`;
+      cachedUploadRef.current = {
+        ...cachedUploadRef.current,
+        videoId: draftVideoId,
+      };
+
+      const result = await onPostVideo({
+        videoId: draftVideoId,
+        title: trimmedCaption ? trimmedCaption.slice(0, 40) : 'New SPARK video',
+        caption: trimmedCaption,
+        hashtags: parsedTags.length ? parsedTags : ['#SparkLive'],
+        category,
+        mediaUrl: cachedUploadRef.current?.videoUrl || mediaUrl,
+        sourceFile: cachedUploadRef.current?.videoUrl
+          ? undefined
+          : uploadedUrl
+          ? uploadedFile
+          : undefined,
+        isVideoFile: isPostingVideo,
+        soundId: selectedSound?.id,
+        soundName: selectedSound
+          ? `${selectedSound.title} - ${selectedSound.artist}`
+          : 'Original sound',
+        soundPreviewUrl: selectedSound?.previewUrl,
+        soundDurationSec: selectedSound?.durationSec,
+        soundVolume,
+        originalVolume,
+        soundStartSec,
+        filterId: selectedFilter,
+        qualityLabel: uploadedUrl ? detectedQuality : '1080p HD',
+        ...(needsAutoCut && !cachedUploadRef.current?.videoUrl
+          ? {
+              trimStartSec: 0,
+              trimEndSec: 360,
+              needsClientProcess: true,
+            }
+          : {}),
+        preUploadedVideoUrl: cachedUploadRef.current?.videoUrl,
+        preUploadedCoverUrl: cachedUploadRef.current?.coverUrl,
+        onProgress: (pct, label) => {
+          setUploadProgress(Math.max(0, Math.min(100, Math.round(pct))));
+          if (label) setUploadStageLabel(label);
+        },
+      });
+
+      if (result && !result.ok) {
+        if (result.uploadedVideoUrl || result.videoId || cachedUploadRef.current?.videoUrl) {
+          cachedUploadRef.current = {
+            videoId: result.videoId || cachedUploadRef.current?.videoId || draftVideoId,
+            videoUrl: result.uploadedVideoUrl || cachedUploadRef.current?.videoUrl,
+            coverUrl: result.uploadedCoverUrl || cachedUploadRef.current?.coverUrl,
+          };
+        }
+        setVideoErrorStage(result.stage || (cachedUploadRef.current?.videoUrl ? 'insert' : 'storage'));
+        setVideoError(result.error || 'Upload failed. Tap Retry to try again.');
+        return;
+      }
+
+      cachedUploadRef.current = null;
+      setUploadedUrl('');
+      setUploadedFile(undefined);
+      setCaption('');
+    } catch (err) {
+      console.error('[SPARK CreateView Post Error]', err);
+      setVideoErrorStage('storage');
+      setVideoError(err instanceof Error ? err.message : 'Upload failed. Tap Retry to try again.');
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handlePost = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitPost();
   };
 
   const filterClass = getFilterClassName(selectedFilter);
@@ -1056,7 +1168,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
                       />
                     )}
                     <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 text-[10px] font-bold text-[#C4B5FD]">
-                      {uploadedUrl ? `${detectedQuality} · Lossless` : '1080p HD Studio'}
+                      {uploadedUrl
+                        ? `${detectedQuality}${uploadedFile ? ` · ${formatFileSizeMb(uploadedFile.size)}` : ''}`
+                        : '1080p HD Studio'}
                     </div>
                     <div className="absolute bottom-3 left-3 right-3">
                       <label className="w-full min-h-[44px] rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer hover:border-[#7C3AED]">
@@ -1336,17 +1450,85 @@ export const CreateView: React.FC<CreateViewProps> = ({
               />
             </div>
 
+            {uploadedFile && (
+              <div className="space-y-2">
+                <div className="rounded-xl bg-zinc-900/80 border border-zinc-800 px-3.5 py-2 flex items-center justify-between text-xs text-zinc-300">
+                  <span className="truncate pr-2 font-medium">{uploadedFile.name}</span>
+                  <span className="font-mono text-white font-semibold shrink-0">
+                    {formatFileSizeMb(uploadedFile.size)}
+                    {isVideoFile ? ` / ${MAX_VIDEO_UPLOAD_MB} MB` : ''}
+                  </span>
+                </div>
+                {originalDurationSec && originalDurationSec > 360 && (
+                  <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-3.5 py-2 text-xs text-[#E9D5FF]">
+                    Video is {Math.ceil(originalDurationSec)}s — it will be automatically cut to 6:00 (360s) when posted.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isUploading && (
+              <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-white">
+                  <span className="flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin text-[#C4B5FD]" />
+                    {uploadStageLabel || 'Uploading...'}
+                  </span>
+                  <span className="font-mono text-[#C4B5FD] tabular-nums">{uploadProgress}%</span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
+                  <div
+                    className="h-full bg-[#7C3AED] transition-all duration-200"
+                    style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
             {videoError && (
-              <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300">
-                {videoError}
+              <div className="rounded-xl bg-red-950/85 border border-red-500/50 p-3.5 space-y-2.5 text-xs text-red-200">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-bold text-red-100">
+                      {videoErrorStage === 'insert'
+                        ? 'Video uploaded to storage, but saving post failed:'
+                        : videoErrorStage === 'validation'
+                        ? 'Video check failed:'
+                        : 'Upload failed:'}
+                    </p>
+                    <p className="break-words whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-red-200">{videoError}</p>
+                  </div>
+                </div>
+                {videoErrorStage !== 'validation' && (
+                  <button
+                    type="button"
+                    disabled={isUploading}
+                    onClick={() => void submitPost()}
+                    className="w-full min-h-[40px] rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {cachedUploadRef.current?.videoUrl
+                      ? 'Retry Save Post (Video Already Uploaded)'
+                      : 'Retry Upload'}
+                  </button>
+                )}
               </div>
             )}
 
             <button
               type="submit"
-              className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold text-sm transition-colors"
+              disabled={isUploading}
+              className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
             >
-              Post to Home Feed &amp; Profile
+              {isUploading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Uploading {uploadProgress}%...
+                </>
+              ) : (
+                'Post to Home Feed & Profile'
+              )}
             </button>
           </form>
         ) : (
@@ -1470,28 +1652,74 @@ export const CreateView: React.FC<CreateViewProps> = ({
                     const file = e.target.files?.[0];
                     e.target.value = '';
                     if (!file) return;
+                    const preValidation = validateVideoFileForUpload(file);
+                    if (
+                      !preValidation.ok &&
+                      preValidation.error !== 'Video too large, choose smaller video'
+                    ) {
+                      setLiveVideoError(preValidation.error || 'Unsupported video file.');
+                      return;
+                    }
                     setLiveVideoError(null);
                     setLiveVideoUploading(true);
                     try {
+                      let uploadFile = file;
+                      let trimmedClip = false;
+                      const rawDur = await new Promise<number>((resolve) => {
+                        const probeUrl = URL.createObjectURL(file);
+                        const probe = document.createElement('video');
+                        probe.preload = 'metadata';
+                        probe.muted = true;
+                        const done = (d: number) => {
+                          URL.revokeObjectURL(probeUrl);
+                          resolve(d);
+                        };
+                        probe.onloadedmetadata = () =>
+                          done(Number.isFinite(probe.duration) ? probe.duration : 0);
+                        probe.onerror = () => done(0);
+                        probe.src = probeUrl;
+                      });
+
+                      if (rawDur > MAX_FEED_VIDEO_DURATION_SEC) {
+                        const trimmed = await trimVideoToMaxDuration(
+                          file,
+                          MAX_FEED_VIDEO_DURATION_SEC
+                        ).catch(() => null);
+                        if (trimmed?.file) {
+                          uploadFile = trimmed.file;
+                          trimmedClip = true;
+                        }
+                      }
+
+                      const validation = validateVideoFileForUpload(uploadFile);
+                      if (!validation.ok) {
+                        setLiveVideoError(validation.error || 'Unsupported video file.');
+                        return;
+                      }
+
                       const vidId = `vid-live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
                       const res = await saveVideoToSupabase(
                         {
                           id: vidId,
                           creatorId: currentUser.id,
-                          title: liveTitle.trim() || file.name.replace(/\.[^.]+$/, '') || 'Live Video',
+                          country: currentUser.country || 'Uganda',
+                          title: liveTitle.trim() || uploadFile.name.replace(/\.[^.]+$/, '') || 'Live Video',
                           caption: liveTitle.trim() || 'Live Video',
                           hashtags: ['#spark', '#live'],
                           category: 'Dance',
-                          mediaUrl: URL.createObjectURL(file),
+                          mediaUrl: URL.createObjectURL(uploadFile),
                           soundName: 'Original Sound',
                           isVideoFile: true,
+                          ...(rawDur > MAX_FEED_VIDEO_DURATION_SEC && !trimmedClip
+                            ? { trimStartSec: 0, trimEndSec: MAX_FEED_VIDEO_DURATION_SEC }
+                            : {}),
                           likesCount: 0,
                           likedByMe: false,
                           sharesCount: 0,
                           comments: [],
                           createdAt: new Date().toISOString(),
                         },
-                        file
+                        uploadFile
                       );
                       if (res.savedRemote && res.videoUrl) {
                         setLivePostVideoUrl(res.videoUrl);
@@ -1500,6 +1728,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
                         setLiveVideoError(res.error || 'Upload failed. Try pasting a direct video URL.');
                       }
                     } catch (err) {
+                      console.error('[SPARK Live Video Upload Error]', err);
                       setLiveVideoError(err instanceof Error ? err.message : 'Failed to upload video.');
                     } finally {
                       setLiveVideoUploading(false);

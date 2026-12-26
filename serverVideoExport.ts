@@ -102,13 +102,13 @@ function createWatermarkSvg(creatorHandle: string, creatorName?: string): string
   );
 
   const logoDataUri = readLogoAsDataUri();
-  const nameWidthEst = displayName.length * 10.8;
-  const handleWidthEst = displayHandle.length * 8.6 + 64;
-  const svgW = Math.min(440, Math.max(256, Math.round(78 + Math.max(nameWidthEst, handleWidthEst) + 18)));
+  const nameWidthEst = displayName.length * 11.4;
+  const handleWidthEst = (displayHandle.length + 8) * 9.0;
+  const svgW = Math.min(480, Math.max(268, Math.round(78 + Math.max(nameWidthEst, handleWidthEst) + 22)));
   const svgH = 76;
 
   return `<svg xmlns='http://www.w3.org/2000/svg' width='${svgW}' height='${svgH}' viewBox='0 0 ${svgW} ${svgH}'>
-  <rect x='1' y='1' width='${svgW - 2}' height='${svgH - 2}' rx='18' fill='rgba(0,0,0,0.60)' stroke='rgba(255,255,255,0.24)' stroke-width='1.5' />
+  <rect x='1' y='1' width='${svgW - 2}' height='${svgH - 2}' rx='18' fill='rgba(0,0,0,0.62)' stroke='rgba(255,255,255,0.26)' stroke-width='1.5' />
   <clipPath id='logoClip'><rect x='10' y='10' width='56' height='56' rx='14' /></clipPath>
   ${
     logoDataUri
@@ -208,6 +208,21 @@ function isPrivateOrBlockedHost(hostname: string): boolean {
 function resolveLocalStaticAsset(mediaUrl: string): string | null {
   const cleanUrl = mediaUrl.split('?')[0].split('#')[0];
   if (!cleanUrl.startsWith('/')) return null;
+
+  if (cleanUrl.startsWith('/uploads/')) {
+    const uploadsRoot = path.resolve(process.cwd(), '.spark-data', 'uploads');
+    const fileName = path.basename(cleanUrl);
+    if (fileName) {
+      const candidate = path.resolve(uploadsRoot, fileName);
+      if (
+        candidate.startsWith(uploadsRoot + path.sep) &&
+        fs.existsSync(candidate) &&
+        fs.statSync(candidate).isFile()
+      ) {
+        return candidate;
+      }
+    }
+  }
 
   const rel = cleanUrl.replace(/^\/+/, '');
   const roots = [
@@ -372,7 +387,7 @@ function probeMedia(inputPath: string): Promise<MediaProbe> {
             parseFrameRate(vStream.r_frame_rate) || { fpsStr: '30/1', fpsNum: 30 };
 
         const rawDuration = Number(vStream.duration || parsed.format?.duration || 0);
-        const durationSec = isStillImage
+        let durationSec = isStillImage
           ? 3.5
           : Number.isFinite(rawDuration) && rawDuration > 0
           ? rawDuration
@@ -391,16 +406,54 @@ function probeMedia(inputPath: string): Promise<MediaProbe> {
             pixFmt.includes('10le') ||
             pixFmt.includes('10be'));
 
-        resolve({
-          width: evenW,
-          height: evenH,
-          fpsStr: fpsInfo.fpsStr,
-          fpsNum: fpsInfo.fpsNum,
-          durationSec,
-          hasAudio: !isStillImage && Boolean(aStream),
-          isHdr,
-          isStillImage,
-        });
+        const finishResolve = (resolvedDur: number) => {
+          resolve({
+            width: evenW,
+            height: evenH,
+            fpsStr: fpsInfo.fpsStr,
+            fpsNum: fpsInfo.fpsNum,
+            durationSec: resolvedDur,
+            hasAudio: !isStillImage && Boolean(aStream),
+            isHdr,
+            isStillImage,
+          });
+        };
+
+        // Browser-recorded WebM or fragmented MP4s can omit container duration headers;
+        // inspect frame timestamps via ffprobe when header duration is missing.
+        if (durationSec <= 0 && !isStillImage) {
+          const pktProbe = spawn('ffprobe', [
+            '-v',
+            'error',
+            '-select_streams',
+            'v:0',
+            '-show_entries',
+            'packet=pts_time,duration_time',
+            '-of',
+            'csv=p=0',
+            inputPath,
+          ]);
+          let pktOut = '';
+          pktProbe.stdout.on('data', (chunk) => {
+            pktOut += String(chunk);
+          });
+          pktProbe.on('error', () => finishResolve(0));
+          pktProbe.on('close', () => {
+            const lines = pktOut.trim().split('\n').filter(Boolean);
+            const last = lines[lines.length - 1] || '';
+            const [ptsStr, durStr] = last.split(',');
+            const pts = Number(ptsStr);
+            const d = Number(durStr);
+            const est =
+              Number.isFinite(pts) && pts > 0
+                ? pts + (Number.isFinite(d) && d > 0 ? d : 1 / fpsInfo.fpsNum)
+                : 0;
+            finishResolve(est > 0 ? est : 0);
+          });
+          return;
+        }
+
+        finishResolve(durationSec);
       } catch (err) {
         reject(err instanceof Error ? err : new Error('Failed to inspect media metadata'));
       }

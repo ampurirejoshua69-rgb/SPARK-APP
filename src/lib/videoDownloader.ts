@@ -441,6 +441,20 @@ function pickRecorderMimeType(): string {
   return '';
 }
 
+async function fetchWithExportTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs = 20_000
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: ctrl.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 async function exportViaServerFfmpeg(
   video: VideoPost,
   filename: string,
@@ -449,6 +463,12 @@ async function exportViaServerFfmpeg(
   onProgress?: (info: DownloadProgressInfo) => void
 ): Promise<{ blob: Blob; filename: string } | null> {
   let jobId: string | null = null;
+  const candidateUrls = [
+    video.mediaUrl,
+    ...(video.fallbackMediaUrl && video.fallbackMediaUrl !== video.mediaUrl
+      ? [video.fallbackMediaUrl]
+      : []),
+  ];
 
   if (video.mediaUrl.startsWith('blob:')) {
     onProgress?.({
@@ -456,7 +476,7 @@ async function exportViaServerFfmpeg(
       stage: 'fetching',
       message: 'Preparing video 8%...',
     });
-    const res = await fetch(video.mediaUrl);
+    const res = await fetchWithExportTimeout(video.mediaUrl, {}, 30_000);
     if (!res.ok) return null;
     const rawBlob = await res.blob();
     const qs = new URLSearchParams({
@@ -480,13 +500,17 @@ async function exportViaServerFfmpeg(
       message: 'Adding SPARK watermark & 1.5s splash...',
     });
 
-    const uploadRes = await fetch(`/api/videos/export-blob?${qs.toString()}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': rawBlob.type || 'application/octet-stream',
+    const uploadRes = await fetchWithExportTimeout(
+      `/api/videos/export-blob?${qs.toString()}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': rawBlob.type || 'application/octet-stream',
+        },
+        body: rawBlob,
       },
-      body: rawBlob,
-    });
+      90_000
+    );
     if (!uploadRes.ok) return null;
     const data = (await uploadRes.json()) as { jobId?: string };
     jobId = data.jobId || null;
@@ -496,35 +520,65 @@ async function exportViaServerFfmpeg(
       stage: 'processing',
       message: 'Adding SPARK watermark & 1.5s splash...',
     });
-    const startRes = await fetch('/api/videos/export', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mediaUrl: video.mediaUrl,
-        filename,
-        creatorHandle: formattedHandle,
-        creatorName: displayName,
-        trimStartSec: video.trimStartSec,
-        trimEndSec: video.trimEndSec,
-        originalVolume: video.originalVolume,
-      }),
-    });
-    if (!startRes.ok) return null;
-    const data = (await startRes.json()) as { jobId?: string };
-    jobId = data.jobId || null;
+    for (const candidateUrl of candidateUrls) {
+      try {
+        const startRes = await fetchWithExportTimeout(
+          '/api/videos/export',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mediaUrl: candidateUrl,
+              filename,
+              creatorHandle: formattedHandle,
+              creatorName: displayName,
+              trimStartSec: video.trimStartSec,
+              trimEndSec: video.trimEndSec,
+              originalVolume: video.originalVolume,
+            }),
+          },
+          15_000
+        );
+        if (startRes.ok) {
+          const data = (await startRes.json()) as { jobId?: string };
+          if (data.jobId) {
+            jobId = data.jobId;
+            break;
+          }
+        }
+      } catch {
+        // Try next candidate URL
+      }
+    }
   }
 
   if (!jobId) return null;
 
   const startedAt = Date.now();
   let resolvedFilename = filename;
+  let consecutivePollErrors = 0;
 
   while (Date.now() - startedAt < EXPORT_MAX_WAIT_MS) {
     await new Promise((r) => window.setTimeout(r, EXPORT_POLL_INTERVAL_MS));
-    const statusRes = await fetch(`/api/videos/export/${encodeURIComponent(jobId)}/status`, {
-      cache: 'no-store',
-    });
-    if (!statusRes.ok) return null;
+    let statusRes: Response;
+    try {
+      statusRes = await fetchWithExportTimeout(
+        `/api/videos/export/${encodeURIComponent(jobId)}/status`,
+        { cache: 'no-store' },
+        10_000
+      );
+    } catch {
+      consecutivePollErrors++;
+      if (consecutivePollErrors >= 4) return null;
+      continue;
+    }
+    if (!statusRes.ok) {
+      if (statusRes.status === 404) return null;
+      consecutivePollErrors++;
+      if (consecutivePollErrors >= 4) return null;
+      continue;
+    }
+    consecutivePollErrors = 0;
     const statusData = (await statusRes.json()) as {
       status?: 'queued' | 'processing' | 'done' | 'error';
       progress?: number;
@@ -553,9 +607,11 @@ async function exportViaServerFfmpeg(
         stage: 'saving',
         message: 'Saving MP4 to gallery 94%...',
       });
-      const fileRes = await fetch(`/api/videos/export/${encodeURIComponent(jobId)}/file`, {
-        cache: 'no-store',
-      });
+      const fileRes = await fetchWithExportTimeout(
+        `/api/videos/export/${encodeURIComponent(jobId)}/file`,
+        { cache: 'no-store' },
+        90_000
+      );
       if (!fileRes.ok) return null;
       const mp4Blob = await fileRes.blob();
       if (!mp4Blob || mp4Blob.size < 1024) return null;
@@ -1007,6 +1063,9 @@ export async function downloadBrandedSparkVideo(
       ? 'video/mp4'
       : 'image/jpeg';
 
+    const resolvedExt = inferExtensionFromUrlOrMime(video.mediaUrl, resolvedMime, isVideo);
+    const outFilename = filename.replace(/\.mp4$/i, `.${resolvedExt}`);
+
     onProgress?.({
       progress: 95,
       stage: 'saving',
@@ -1018,7 +1077,7 @@ export async function downloadBrandedSparkVideo(
         ? finalBlob
         : new Blob([finalBlob], { type: resolvedMime });
 
-    triggerBrowserFileSave(saveBlob, filename);
+    triggerBrowserFileSave(saveBlob, outFilename);
 
     onProgress?.({
       progress: 100,
@@ -1028,13 +1087,24 @@ export async function downloadBrandedSparkVideo(
 
     return {
       ok: true,
-      filename,
+      filename: outFilename,
       bakedWatermarkAndOutro: Boolean(baked),
     };
   } catch {
+    const fallbackExt = inferExtensionFromUrlOrMime(video.mediaUrl, '', isVideo);
+    const fallbackName = filename.replace(/\.mp4$/i, `.${fallbackExt}`);
+    const downloadUrl =
+      video.mediaUrl.startsWith('http://') ||
+      video.mediaUrl.startsWith('https://') ||
+      video.mediaUrl.startsWith('/')
+        ? `/api/videos/raw-download?url=${encodeURIComponent(
+            video.mediaUrl
+          )}&filename=${encodeURIComponent(fallbackName)}`
+        : video.mediaUrl;
+
     const link = document.createElement('a');
-    link.href = video.mediaUrl;
-    link.download = filename;
+    link.href = downloadUrl;
+    link.download = fallbackName;
     link.style.display = 'none';
     document.body.appendChild(link);
     link.click();
@@ -1048,7 +1118,7 @@ export async function downloadBrandedSparkVideo(
 
     return {
       ok: true,
-      filename,
+      filename: fallbackName,
       bakedWatermarkAndOutro: false,
     };
   }

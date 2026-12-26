@@ -41,7 +41,7 @@ async function warmVideoHeadChunk(url: string, byteLimit: number): Promise<void>
 
   inFlightMediaUrls.add(url);
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 8000);
 
   try {
     const res = await fetch(url, {
@@ -77,9 +77,21 @@ async function warmVideoHeadChunk(url: string, byteLimit: number): Promise<void>
   }
 }
 
+export function isSlowNetworkConnection(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  };
+  const conn = nav.connection;
+  if (!conn) return false;
+  if (conn.saveData) return true;
+  const eff = String(conn.effectiveType || '').toLowerCase();
+  return eff === 'slow-2g' || eff === '2g' || eff === '3g';
+}
+
 /**
  * Batch-warms initial and upcoming videos in parallel like TikTok so swiping
- * between videos starts instantly with zero black screen.
+ * between videos starts instantly without starving slow connections.
  */
 export function warmFeedVideosBatch(
   videos: VideoPost[],
@@ -89,18 +101,20 @@ export function warmFeedVideosBatch(
 ): void {
   if (typeof window === 'undefined' || videos.length === 0) return;
 
-  const endIndex = Math.min(videos.length, startIndex + count);
+  const constrainNetwork = dataSaver || isSlowNetworkConnection();
+  const effectiveCount = constrainNetwork ? Math.min(count, 3) : count;
+  const endIndex = Math.min(videos.length, startIndex + effectiveCount);
   const slice = videos.slice(Math.max(0, startIndex), endIndex);
 
   // Immediately warm cover images across the spread
   slice.forEach((v) => warmCoverImage(v.coverUrl));
 
-  // Prioritize the immediate next video first with a larger head chunk so swipe is instant
-  const chunkBytes = dataSaver ? 262_143 : 786_431;
+  // Prioritize the immediate next video first without starving current stream on slow connections
+  const chunkBytes = constrainNetwork ? 131_071 : 655_359;
   const videoUrls = slice
     .filter((v) => v.isVideoFile && v.mediaUrl && !isImageMediaUrl(v.mediaUrl))
     .map((v) => {
-      if (dataSaver) {
+      if (constrainNetwork) {
         return v.fallbackMediaUrl || getCloudinary480pFallbackUrl(v.mediaUrl) || v.mediaUrl;
       }
       return v.mediaUrl;
@@ -114,7 +128,7 @@ export function warmFeedVideosBatch(
 
   if (videoUrls.length === 0) return;
 
-  const concurrency = dataSaver ? 2 : 4;
+  const concurrency = constrainNetwork ? 1 : 3;
   let cursor = 0;
 
   const runNext = () => {

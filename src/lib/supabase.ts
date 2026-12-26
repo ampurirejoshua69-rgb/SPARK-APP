@@ -75,7 +75,76 @@ export interface SupabaseVideoRow {
   cover_url?: string | null;
   likes?: number | null;
   views?: number | null;
+  country?: string | null;
   created_at: string;
+}
+
+const MISSING_COLUMN_TTL_MS = 5 * 60 * 1000;
+const missingColumnCache = new Map<string, number>();
+
+function isMissingColumnError(
+  error: { code?: string | null; message?: string | null } | null | undefined,
+  columnName: string
+): boolean {
+  if (!error) return false;
+  const msg = String(error.message || '');
+  const codeMatch = error.code === '42703' || error.code === 'PGRST204';
+  const nameRegex = new RegExp(`\\b${columnName}\\b`, 'i');
+  return (codeMatch || /column|schema cache|does not exist/i.test(msg)) && nameRegex.test(msg);
+}
+
+function isMissingColumnCached(key: string): boolean {
+  const ts = missingColumnCache.get(key);
+  if (ts && Date.now() - ts < MISSING_COLUMN_TTL_MS) return true;
+  if (ts) missingColumnCache.delete(key);
+  return false;
+}
+
+function markColumnMissing(key: string): void {
+  missingColumnCache.set(key, Date.now());
+}
+
+const MISSING_TABLE_TTL_MS = 5 * 60 * 1000;
+const missingTableCache = new Map<string, number>();
+
+function isMissingTableError(error: { code?: string | null; message?: string | null; status?: number | null } | null | undefined): boolean {
+  if (!error) return false;
+  if (error.code === 'PGRST205' || error.code === '42P01' || error.status === 404) return true;
+  const msg = String(error.message || '');
+  return /Could not find the table|relation .* does not exist|schema cache/i.test(msg);
+}
+
+function isMissingTableCached(tableName: string): boolean {
+  const memTs = missingTableCache.get(tableName);
+  if (memTs && Date.now() - memTs < MISSING_TABLE_TTL_MS) {
+    return true;
+  }
+  try {
+    const raw = typeof window !== 'undefined' ? window.localStorage.getItem(`spark_missing_tbl_${tableName}`) : null;
+    if (raw) {
+      const parsedTs = Number(raw);
+      if (Number.isFinite(parsedTs) && Date.now() - parsedTs < MISSING_TABLE_TTL_MS) {
+        missingTableCache.set(tableName, parsedTs);
+        return true;
+      }
+      window.localStorage.removeItem(`spark_missing_tbl_${tableName}`);
+    }
+  } catch {
+    // Ignore storage read issues
+  }
+  return false;
+}
+
+function markTableMissing(tableName: string): void {
+  const now = Date.now();
+  missingTableCache.set(tableName, now);
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(`spark_missing_tbl_${tableName}`, String(now));
+    }
+  } catch {
+    // Ignore storage write issues
+  }
 }
 
 export function isValidRemoteVideoUrl(url: string): boolean {
@@ -89,15 +158,141 @@ export function isValidRemoteVideoUrl(url: string): boolean {
   }
 }
 
+export const SUPABASE_VIDEOS_BUCKET = 'videos';
+export const MAX_VIDEO_UPLOAD_MB = 50;
+export const MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024;
+
+export function formatFileSizeMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
+  const mb = bytes / (1024 * 1024);
+  return mb < 0.1 ? `${mb.toFixed(2)} MB` : `${mb.toFixed(1)} MB`;
+}
+
+export function validateVideoFileForUpload(file?: File | null): {
+  ok: boolean;
+  sizeMb: number;
+  error?: string;
+  mimeType?: string;
+} {
+  if (!file) {
+    return { ok: true, sizeMb: 0 };
+  }
+  const sizeMb = file.size / (1024 * 1024);
+  const nameLower = (file.name || '').toLowerCase();
+  const typeLower = (file.type || '').toLowerCase().split(';')[0].trim();
+
+  const extMatch = nameLower.match(/\.(mp4|webm|mov)$/);
+  const allowedMimes = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
+  const isAllowedType =
+    allowedMimes.has(typeLower) || (Boolean(extMatch) && (!typeLower || typeLower.startsWith('video/') || typeLower === 'application/octet-stream'));
+
+  if (!isAllowedType) {
+    return {
+      ok: false,
+      sizeMb,
+      error: `Unsupported video format (${typeLower || extMatch?.[1] || 'unknown'}). Please choose an MP4, WebM, or MOV video.`,
+    };
+  }
+
+  if (file.size > MAX_VIDEO_UPLOAD_BYTES) {
+    return {
+      ok: false,
+      sizeMb,
+      error: 'Video too large, choose smaller video',
+    };
+  }
+
+  const resolvedMime =
+    allowedMimes.has(typeLower)
+      ? typeLower
+      : extMatch?.[1] === 'webm'
+      ? 'video/webm'
+      : extMatch?.[1] === 'mov'
+      ? 'video/quicktime'
+      : 'video/mp4';
+
+  return { ok: true, sizeMb, mimeType: resolvedMime };
+}
+
+function resolveUploadContentTypeAndExt(
+  fileOrBlobUrl: File | string,
+  blob: Blob,
+  folder: 'videos' | 'covers'
+): { ext: string; contentType: string } {
+  const fileName = fileOrBlobUrl instanceof File ? fileOrBlobUrl.name : '';
+  const nameParts = fileName.split('.');
+  let ext =
+    nameParts.length > 1
+      ? nameParts[nameParts.length - 1].toLowerCase().replace(/[^a-z0-9]/g, '')
+      : '';
+
+  const rawType = (
+    (fileOrBlobUrl instanceof File ? fileOrBlobUrl.type : '') ||
+    blob.type ||
+    ''
+  )
+    .toLowerCase()
+    .split(';')[0]
+    .trim();
+
+  if (!ext) {
+    if (rawType === 'video/webm') ext = 'webm';
+    else if (rawType === 'video/quicktime') ext = 'mov';
+    else if (rawType === 'video/mp4') ext = 'mp4';
+    else if (rawType === 'image/png') ext = 'png';
+    else if (rawType === 'image/webp') ext = 'webp';
+    else if (rawType === 'image/gif') ext = 'gif';
+    else if (rawType.startsWith('image/')) ext = 'jpg';
+    else ext = folder === 'covers' ? 'jpg' : 'mp4';
+  }
+
+  let contentType = rawType;
+  if (!contentType || contentType === 'application/octet-stream') {
+    if (ext === 'mp4') contentType = 'video/mp4';
+    else if (ext === 'webm') contentType = 'video/webm';
+    else if (ext === 'mov') contentType = 'video/quicktime';
+    else if (ext === 'png') contentType = 'image/png';
+    else if (ext === 'webp') contentType = 'image/webp';
+    else if (ext === 'gif') contentType = 'image/gif';
+    else if (ext === 'jpg' || ext === 'jpeg') contentType = 'image/jpeg';
+    else contentType = folder === 'covers' ? 'image/jpeg' : 'video/mp4';
+  }
+
+  return { ext, contentType };
+}
+
+function mapStorageUploadErrorMessage(rawErr: unknown): string {
+  const obj = rawErr as { message?: string; error?: string; statusCode?: string | number; status?: number } | null;
+  const msg =
+    obj && typeof obj === 'object'
+      ? [
+          obj.statusCode || obj.status ? `[${obj.statusCode || obj.status}]` : '',
+          obj.message || obj.error || 'Storage upload denied.',
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : typeof rawErr === 'string'
+      ? rawErr
+      : 'Storage upload failed.';
+
+  if (
+    /payload too large|maximum allowed size|exceeded the maximum|entity too large|\b413\b/i.test(msg)
+  ) {
+    return 'Video too large, choose smaller video';
+  }
+  return msg;
+}
+
 export async function uploadMediaToSupabaseStorageWithError(
   fileOrBlobUrl: File | string,
   userId: string,
-  folder: 'videos' | 'covers'
+  folder: 'videos' | 'covers',
+  onProgress?: (pct: number) => void
 ): Promise<{ url: string | null; error?: string }> {
   if (!supabase) return { url: null, error: 'Supabase is not configured.' };
+  if (!userId) return { url: null, error: 'You must be logged in to upload media.' };
   try {
     let blob: Blob;
-    let ext = folder === 'covers' ? 'jpg' : 'mp4';
 
     if (typeof fileOrBlobUrl === 'string') {
       if (
@@ -105,6 +300,7 @@ export async function uploadMediaToSupabaseStorageWithError(
         !fileOrBlobUrl.startsWith('data:') &&
         !fileOrBlobUrl.startsWith('/uploads/')
       ) {
+        onProgress?.(100);
         return { url: fileOrBlobUrl };
       }
       const sourceUrl = fileOrBlobUrl.startsWith('/uploads/')
@@ -115,33 +311,114 @@ export async function uploadMediaToSupabaseStorageWithError(
         return { url: null, error: `Could not read temporary media file (${res.status}).` };
       }
       blob = await res.blob();
-      if (blob.type.includes('webm')) ext = 'webm';
-      else if (blob.type.includes('quicktime')) ext = 'mov';
-      else if (blob.type.includes('png')) ext = 'png';
     } else {
       blob = fileOrBlobUrl;
-      const parts = fileOrBlobUrl.name.split('.');
-      if (parts.length > 1) ext = parts[parts.length - 1].toLowerCase();
     }
 
-    const filePath = `${folder}/${userId}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const { ext, contentType } = resolveUploadContentTypeAndExt(fileOrBlobUrl, blob, folder);
+    const safeUserFolder = userId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const filePath =
+      folder === 'covers'
+        ? `${safeUserFolder}/covers/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`
+        : `${safeUserFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+
+    if (
+      onProgress &&
+      typeof XMLHttpRequest !== 'undefined' &&
+      supabaseUrl &&
+      supabaseAnonKey
+    ) {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData?.session?.access_token || supabaseAnonKey;
+      const uploadEndpoint = `${supabaseUrl.replace(/\/$/, '')}/storage/v1/object/${SUPABASE_VIDEOS_BUCKET}/${filePath}`;
+
+      const xhrResult = await new Promise<
+        { ok: true } | { ok: false; networkFallback?: boolean; rawError: unknown }
+      >((resolve) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', uploadEndpoint, true);
+        xhr.setRequestHeader('apikey', supabaseAnonKey);
+        xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
+        xhr.setRequestHeader('x-upsert', 'false');
+        xhr.setRequestHeader('Content-Type', contentType);
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            onProgress(Math.max(1, Math.min(99, Math.round((ev.loaded / ev.total) * 100))));
+          }
+        };
+
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            onProgress(100);
+            resolve({ ok: true });
+            return;
+          }
+          let parsed: unknown = { statusCode: xhr.status, message: xhr.statusText || `HTTP ${xhr.status}` };
+          try {
+            const json = JSON.parse(xhr.responseText);
+            if (json && typeof json === 'object') {
+              parsed = { statusCode: xhr.status, ...json };
+            }
+          } catch {
+            if (xhr.responseText) {
+              parsed = { statusCode: xhr.status, message: xhr.responseText };
+            }
+          }
+          resolve({ ok: false, rawError: parsed });
+        };
+
+        xhr.onerror = () => {
+          resolve({
+            ok: false,
+            networkFallback: true,
+            rawError: new Error('Network error during storage upload.'),
+          });
+        };
+        xhr.ontimeout = () => {
+          resolve({
+            ok: false,
+            rawError: new Error('Storage upload timed out. Please check your connection and retry.'),
+          });
+        };
+        xhr.send(blob);
+      });
+
+      if (xhrResult.ok) {
+        const { data } = supabase.storage.from(SUPABASE_VIDEOS_BUCKET).getPublicUrl(filePath);
+        return {
+          url: data?.publicUrl || null,
+          error: data?.publicUrl ? undefined : 'Storage public URL was not returned.',
+        };
+      }
+
+      if (!xhrResult.networkFallback) {
+        console.error('[SPARK Storage Upload Error]', xhrResult.rawError);
+        return { url: null, error: mapStorageUploadErrorMessage(xhrResult.rawError) };
+      }
+    }
+
+    onProgress?.(25);
     const { error } = await supabase.storage
-      .from('videos')
-      .upload(filePath, blob, { upsert: false, contentType: blob.type || undefined });
+      .from(SUPABASE_VIDEOS_BUCKET)
+      .upload(filePath, blob, { upsert: false, contentType });
 
     if (error) {
-      return { url: null, error: error.message || 'Storage upload denied.' };
+      console.error('[SPARK Storage Upload Error]', error);
+      return { url: null, error: mapStorageUploadErrorMessage(error) };
     }
 
-    const { data } = supabase.storage.from('videos').getPublicUrl(filePath);
+    onProgress?.(100);
+    const { data } = supabase.storage.from(SUPABASE_VIDEOS_BUCKET).getPublicUrl(filePath);
     return {
       url: data?.publicUrl || null,
       error: data?.publicUrl ? undefined : 'Storage public URL was not returned.',
     };
   } catch (err) {
+    console.error('[SPARK Storage Upload Exception]', err);
     return {
       url: null,
-      error: err instanceof Error ? err.message : 'Storage upload failed.',
+      error: mapStorageUploadErrorMessage(err),
     };
   }
 }
@@ -287,22 +564,144 @@ export async function uploadAndNormalizeVideoToServer(
 
 import { getCloudinary480pFallbackUrl, isCloudinaryUrl, isImageMediaUrl } from './cloudinary';
 
+function isTransientFetchError(
+  err: { message?: string | null; details?: string | null; code?: string | null } | unknown
+): boolean {
+  const obj = err as { message?: string | null; details?: string | null; code?: string | null } | null;
+  const text =
+    err instanceof Error
+      ? err.message
+      : [obj?.message, obj?.details].filter(Boolean).join(' ');
+  return /failed to fetch|networkerror|load failed|fetch failed|err_network|timeout|timed out/i.test(
+    String(text || '')
+  );
+}
+
+function getSupabaseHost(): string {
+  try {
+    return supabaseUrl ? new URL(supabaseUrl).host : 'unknown-host';
+  } catch {
+    return supabaseUrl || 'unknown-host';
+  }
+}
+
+function formatSupabasePostError(
+  rawError: unknown,
+  context: {
+    stage: 'auth' | 'validation' | 'storage' | 'insert';
+    videoId: string;
+    userId?: string;
+    payloadKeys?: string[];
+  }
+): string {
+  const errObj = rawError as {
+    code?: string | number | null;
+    message?: string | null;
+    details?: string | null;
+    hint?: string | null;
+    status?: number | null;
+  } | null;
+
+  const code = errObj?.code != null && String(errObj.code).trim() ? String(errObj.code).trim() : '';
+  const status = errObj?.status != null ? String(errObj.status) : '';
+  const rawMessage =
+    rawError instanceof Error
+      ? rawError.message
+      : typeof errObj?.message === 'string' && errObj.message.trim()
+      ? errObj.message.trim()
+      : typeof rawError === 'string'
+      ? rawError
+      : 'Failed to save video in Supabase.';
+  const details =
+    typeof errObj?.details === 'string' && errObj.details.trim() && errObj.details.trim() !== rawMessage
+      ? errObj.details.trim()
+      : '';
+  const hint = typeof errObj?.hint === 'string' && errObj.hint.trim() ? errObj.hint.trim() : '';
+  const isNetwork = isTransientFetchError(rawError);
+  const host = getSupabaseHost();
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+  const parts = [
+    code ? `[${code}]` : isNetwork ? '[NETWORK]' : status ? `[HTTP ${status}]` : '',
+    rawMessage,
+    details ? `Details: ${details}` : '',
+    hint ? `Hint: ${hint}` : '',
+  ].filter(Boolean);
+
+  if (isNetwork) {
+    const stepLabel =
+      context.stage === 'auth'
+        ? 'checking login session'
+        : context.stage === 'storage'
+        ? 'uploading media to storage'
+        : 'saving post row to public.videos';
+    parts.push(
+      `Stage: ${stepLabel} (${host}).${
+        isOffline
+          ? ' Device appears offline.'
+          : ' Check internet connection, VPN/ad-blocker, or Supabase project availability.'
+      }`
+    );
+  }
+
+  console.error('[SPARK Video Post Error Details]', {
+    stage: context.stage,
+    code: code || (isNetwork ? 'NETWORK' : null),
+    status: status || null,
+    message: rawMessage,
+    details: details || null,
+    hint: hint || null,
+    host,
+    table: 'public.videos',
+    videoId: context.videoId,
+    userId: context.userId || null,
+    payloadKeys: context.payloadKeys || [],
+    online: typeof navigator !== 'undefined' ? navigator.onLine : null,
+    rawError,
+  });
+
+  return parts.join(' | ');
+}
+
 export async function saveVideoToSupabase(
   video: VideoPost,
-  sourceFile?: File
+  sourceFile?: File,
+  options?: {
+    preUploadedVideoUrl?: string;
+    preUploadedCoverUrl?: string;
+    onProgress?: (pct: number, stageLabel?: string) => void;
+  }
 ): Promise<{
   savedRemote: boolean;
+  storageSucceeded?: boolean;
+  stage?: 'validation' | 'storage' | 'insert';
   videoUrl: string;
   coverUrl?: string;
   savedVideo?: VideoPost;
   error?: string;
 }> {
-  let finalVideoUrl = video.mediaUrl.trim();
-  let finalCoverUrl = video.coverUrl?.trim();
+  let finalVideoUrl = options?.preUploadedVideoUrl?.trim() || video.mediaUrl.trim();
+  let finalCoverUrl = options?.preUploadedCoverUrl?.trim() || video.coverUrl?.trim();
+
+  const isPermanentRemoteUrl = (url: string) =>
+    Boolean(
+      url &&
+        (isCloudinaryUrl(url) ||
+          (isValidRemoteVideoUrl(url) &&
+            !url.startsWith('blob:') &&
+            !url.startsWith('data:') &&
+            !url.includes('/uploads/')))
+    );
+
+  let storageSucceeded = isPermanentRemoteUrl(finalVideoUrl);
+  let activeStage: 'validation' | 'storage' | 'insert' = storageSucceeded ? 'insert' : 'storage';
+  let authedUserId = '';
 
   if (!supabase) {
     return {
       savedRemote: false,
+      storageSucceeded,
+      stage: storageSucceeded ? 'insert' : 'storage',
       videoUrl: finalVideoUrl,
       coverUrl: finalCoverUrl,
       error: 'Supabase is not configured. Video was not saved.',
@@ -310,41 +709,128 @@ export async function saveVideoToSupabase(
   }
 
   try {
-    const { data: authData, error: authError } = await supabase.auth.getUser();
-    const authedUserId = authData?.user?.id || '';
-    if (authError || !authedUserId) {
+    // Prefer locally cached session first to avoid a redundant /auth/v1/user network fetch
+    // that can fail with "TypeError: Failed to fetch" on flaky mobile connections.
+    let sessionAuthError: unknown = null;
+    try {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      if (sessionErr) sessionAuthError = sessionErr;
+      authedUserId = sessionData?.session?.user?.id || '';
+    } catch (err) {
+      sessionAuthError = err;
+    }
+
+    if (!authedUserId) {
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError) sessionAuthError = authError;
+      authedUserId = authData?.user?.id || '';
+    }
+
+    if (!authedUserId) {
+      const formattedAuthErr = sessionAuthError
+        ? formatSupabasePostError(sessionAuthError, {
+            stage: 'auth',
+            videoId: video.id,
+          })
+        : 'You must be logged in to save videos.';
       return {
         savedRemote: false,
+        storageSucceeded,
+        stage: storageSucceeded ? 'insert' : 'validation',
         videoUrl: finalVideoUrl,
         coverUrl: finalCoverUrl,
-        error: 'You must be logged in to save videos.',
+        error: formattedAuthErr,
       };
     }
 
-    const hasPermanentUrl =
-      isCloudinaryUrl(finalVideoUrl) ||
-      (isValidRemoteVideoUrl(finalVideoUrl) && !finalVideoUrl.startsWith('blob:'));
-
+    const hasPermanentUrl = isPermanentRemoteUrl(finalVideoUrl);
+    storageSucceeded = hasPermanentUrl;
     let storageUploadError: string | undefined;
+
     if (!hasPermanentUrl) {
+      activeStage = 'storage';
+      if (video.isVideoFile && sourceFile) {
+        const validation = validateVideoFileForUpload(sourceFile);
+        if (!validation.ok) {
+          console.error('[SPARK Video Validation Error]', validation.error, sourceFile);
+          return {
+            savedRemote: false,
+            storageSucceeded: false,
+            stage: 'validation',
+            videoUrl: finalVideoUrl,
+            coverUrl: finalCoverUrl,
+            error: validation.error,
+          };
+        }
+      }
+
       if (sourceFile) {
-        const uploaded = await uploadMediaToSupabaseStorageWithError(sourceFile, authedUserId, 'videos');
-        if (uploaded.url) finalVideoUrl = uploaded.url;
-        else if (uploaded.error) storageUploadError = uploaded.error;
+        const uploaded = await uploadMediaToSupabaseStorageWithError(
+          sourceFile,
+          authedUserId,
+          'videos',
+          (pct) =>
+            options?.onProgress?.(
+              Math.max(8, Math.min(82, Math.round(8 + pct * 0.74))),
+              `Uploading ${video.isVideoFile ? 'video' : 'photo'}... ${Math.round(pct)}%`
+            )
+        );
+        if (uploaded.url) {
+          finalVideoUrl = uploaded.url;
+          storageSucceeded = true;
+        } else if (uploaded.error) {
+          storageUploadError = uploaded.error;
+        }
       } else if (
         finalVideoUrl.startsWith('blob:') ||
         finalVideoUrl.startsWith('data:') ||
         finalVideoUrl.startsWith('/uploads/')
       ) {
-        const uploaded = await uploadMediaToSupabaseStorageWithError(finalVideoUrl, authedUserId, 'videos');
-        if (uploaded.url) finalVideoUrl = uploaded.url;
-        else if (uploaded.error) storageUploadError = uploaded.error;
+        const uploaded = await uploadMediaToSupabaseStorageWithError(
+          finalVideoUrl,
+          authedUserId,
+          'videos',
+          (pct) =>
+            options?.onProgress?.(
+              Math.max(8, Math.min(82, Math.round(8 + pct * 0.74))),
+              `Uploading ${video.isVideoFile ? 'video' : 'photo'}... ${Math.round(pct)}%`
+            )
+        );
+        if (uploaded.url) {
+          finalVideoUrl = uploaded.url;
+          storageSucceeded = true;
+        } else if (uploaded.error) {
+          storageUploadError = uploaded.error;
+        }
       }
+    } else {
+      options?.onProgress?.(82, 'Media ready in storage...');
     }
 
-    if (finalCoverUrl && (finalCoverUrl.startsWith('blob:') || finalCoverUrl.startsWith('data:'))) {
-      const uploadedCover = await uploadMediaToSupabaseStorage(finalCoverUrl, authedUserId, 'covers');
-      if (uploadedCover) finalCoverUrl = uploadedCover;
+    // Only attempt cover upload when we do not already have a permanent remote cover URL.
+    // Cover upload failure is non-fatal so it never blocks saving the video post row.
+    if (
+      finalCoverUrl &&
+      !isPermanentRemoteUrl(finalCoverUrl) &&
+      (finalCoverUrl.startsWith('blob:') || finalCoverUrl.startsWith('data:'))
+    ) {
+      options?.onProgress?.(85, 'Uploading thumbnail...');
+      try {
+        const uploadedCover = await uploadMediaToSupabaseStorageWithError(
+          finalCoverUrl,
+          authedUserId,
+          'covers'
+        );
+        if (uploadedCover.url) {
+          finalCoverUrl = uploadedCover.url;
+        } else if (uploadedCover.error) {
+          console.warn('[SPARK Cover Upload Warning - continuing without cover]', uploadedCover.error);
+          finalCoverUrl = undefined;
+        }
+      } catch (coverErr) {
+        console.warn('[SPARK Cover Upload Exception - continuing without cover]', coverErr);
+        finalCoverUrl = undefined;
+      }
     }
 
     const persistableUrl =
@@ -357,13 +843,16 @@ export async function saveVideoToSupabase(
         : finalVideoUrl;
 
     if (!persistableUrl || !isValidRemoteVideoUrl(persistableUrl)) {
+      if (storageUploadError) {
+        console.error('[SPARK Video Storage Error]', storageUploadError);
+      }
       return {
         savedRemote: false,
+        storageSucceeded: false,
+        stage: 'storage',
         videoUrl: finalVideoUrl,
         coverUrl: finalCoverUrl,
-        error: storageUploadError
-          ? `Video storage upload failed: ${storageUploadError}`
-          : 'Enter a valid http(s) video URL or wait for upload to complete.',
+        error: storageUploadError || 'Storage upload did not return a valid URL.',
       };
     }
 
@@ -374,74 +863,184 @@ export async function saveVideoToSupabase(
         ? finalCoverUrl
         : null;
 
+    activeStage = 'insert';
+    options?.onProgress?.(92, 'Saving post to database...');
+
     const cleanTitle = (video.title || video.caption || 'Untitled Video').trim().slice(0, 160);
     const createdIso = new Date().toISOString();
+    const safeHashtags = Array.isArray(video.hashtags)
+      ? video.hashtags.map((t) => String(t || '').trim()).filter(Boolean)
+      : [];
+    const finalHashtags = safeHashtags.length > 0 ? safeHashtags : ['#spark'];
 
-    const canonicalPayload = {
+    // Resolve creator's country from passed video.country (or profiles.country), default Uganda
+    let resolvedCountry: CountryCode = (video.country || '').trim();
+    if (!resolvedCountry) {
+      try {
+        const creatorProfile = await fetchProfileFromSupabase(authedUserId);
+        resolvedCountry = (creatorProfile?.country || '').trim();
+      } catch {
+        // Fallback below
+      }
+    }
+    if (!resolvedCountry) resolvedCountry = 'Uganda';
+
+    const includeCountryCol = !isMissingColumnCached('videos.country');
+
+    const canonicalPayload: Record<string, unknown> = {
       id: video.id,
       user_id: authedUserId,
       title: cleanTitle,
       video_url: persistableUrl,
       thumbnail_url: persistableThumb,
       created_at: createdIso,
+      ...(includeCountryCol ? { country: resolvedCountry } : {}),
     };
 
-    const legacyBasePayload = {
+    const legacyBasePayload: Record<string, unknown> = {
       id: video.id,
       user_id: authedUserId,
       video_url: persistableUrl,
-      caption: video.caption || cleanTitle,
-      hashtags: video.hashtags,
+      caption: (video.caption || cleanTitle).trim() || 'New SPARK video',
+      hashtags: finalHashtags,
       music: video.soundName || 'No music',
       cover_url: persistableThumb,
       likes: 0,
       views: 0,
       created_at: createdIso,
+      ...(includeCountryCol ? { country: resolvedCountry } : {}),
     };
 
-    // Match the public.videos schema (id, user_id, title, video_url, thumbnail_url, created_at) first.
+    const runInsertWithNetworkRetry = async (payload: Record<string, unknown>) => {
+      let attemptRes = await supabase.from('videos').insert(payload);
+      if (attemptRes.error && isTransientFetchError(attemptRes.error)) {
+        console.warn('[SPARK Video Insert] Transient network error, retrying once with same ID...', {
+          videoId: video.id,
+          error: attemptRes.error,
+        });
+        await new Promise((r) => window.setTimeout(r, 650));
+        attemptRes = await supabase.from('videos').insert(payload);
+      }
+      return attemptRes;
+    };
+
+    // Match the live public.videos schema (id, user_id, video_url, caption, hashtags, music, cover_url, likes, views, created_at, country).
     // Use INSERT (not UPSERT) so Postgres does not require UPDATE privileges for new video uploads.
-    let { error } = await supabase
-      .from('videos')
-      .insert(canonicalPayload);
-    if (error && /(title|thumbnail_url)/i.test(error.message) && /column|schema cache|does not exist/i.test(error.message)) {
-      const retryLegacy = await supabase
-        .from('videos')
-        .insert(legacyBasePayload);
-      error = retryLegacy.error;
+    let activePayload = legacyBasePayload;
+    let { error } = await runInsertWithNetworkRetry(legacyBasePayload);
+
+    if (error && isMissingColumnError(error, 'country')) {
+      markColumnMissing('videos.country');
+      console.warn(
+        '[SPARK] public.videos.country column does not exist yet. Run ALTER TABLE public.videos ADD COLUMN IF NOT EXISTS country TEXT DEFAULT \'Uganda\'; in Supabase SQL Editor. Retrying post insert without country.'
+      );
+      const { country: _dropped, ...withoutCountry } = legacyBasePayload;
+      activePayload = withoutCountry;
+      const retryNoCountry = await runInsertWithNetworkRetry(withoutCountry);
+      error = retryNoCountry.error;
+    }
+
+    if (
+      error &&
+      (error.code === '42703' ||
+        error.code === 'PGRST204' ||
+        (/does not exist|schema cache/i.test(error.message || '') &&
+          /(caption|cover_url|hashtags|music|likes|views)/i.test(error.message || '')))
+    ) {
+      activePayload = canonicalPayload;
+      let retryCanonical = await runInsertWithNetworkRetry(canonicalPayload);
+      if (retryCanonical.error && isMissingColumnError(retryCanonical.error, 'country')) {
+        markColumnMissing('videos.country');
+        const { country: _dropped, ...canonicalNoCountry } = canonicalPayload;
+        activePayload = canonicalNoCountry;
+        retryCanonical = await runInsertWithNetworkRetry(canonicalNoCountry);
+      }
+      error = retryCanonical.error;
     } else if (error?.code === '23505') {
-      const retryUpdate = await supabase
-        .from('videos')
-        .update({
-          title: cleanTitle,
+      // Duplicate PK on Retry means a previous attempt already inserted this exact row!
+      // Verify ownership via SELECT first so Retry succeeds cleanly without needing UPDATE grants.
+      try {
+        const { data: existingRow } = await supabase
+          .from('videos')
+          .select('id, user_id, video_url, cover_url')
+          .eq('id', video.id)
+          .maybeSingle();
+        if (existingRow && existingRow.user_id === authedUserId) {
+          console.info('[SPARK Video Insert] Row already saved for same video ID, treating retry as success.', {
+            videoId: video.id,
+          });
+          error = null;
+        }
+      } catch (selectErr) {
+        console.warn('[SPARK Video Insert] Could not verify existing row after 23505', selectErr);
+      }
+
+      if (error) {
+        const updatePatch: Record<string, unknown> = {
           video_url: persistableUrl,
-          thumbnail_url: persistableThumb,
-        })
-        .eq('id', video.id)
-        .eq('user_id', authedUserId);
-      error = retryUpdate.error;
+          caption: (video.caption || cleanTitle).trim() || 'New SPARK video',
+          hashtags: finalHashtags,
+          music: video.soundName || 'No music',
+          cover_url: persistableThumb,
+          ...(!isMissingColumnCached('videos.country') ? { country: resolvedCountry } : {}),
+        };
+        let retryUpdate = await supabase
+          .from('videos')
+          .update(updatePatch)
+          .eq('id', video.id)
+          .eq('user_id', authedUserId);
+        if (retryUpdate.error && isMissingColumnError(retryUpdate.error, 'country')) {
+          markColumnMissing('videos.country');
+          const { country: _dropped, ...updateNoCountry } = updatePatch;
+          retryUpdate = await supabase
+            .from('videos')
+            .update(updateNoCountry)
+            .eq('id', video.id)
+            .eq('user_id', authedUserId);
+        }
+        error = retryUpdate.error;
+        if (error && (error.code === '42703' || /does not exist/i.test(error.message || ''))) {
+          const retryCanonicalUpdate = await supabase
+            .from('videos')
+            .update({
+              title: cleanTitle,
+              video_url: persistableUrl,
+              thumbnail_url: persistableThumb,
+            })
+            .eq('id', video.id)
+            .eq('user_id', authedUserId);
+          error = retryCanonicalUpdate.error;
+        }
+      }
     }
 
     if (error) {
-      const parts = [
-        error.code ? `[${error.code}]` : '',
-        error.message || 'Failed to save video in Supabase.',
-        error.details ? `(${error.details})` : '',
-        error.hint ? `Hint: ${error.hint}` : '',
-      ].filter(Boolean);
+      // Do NOT delete the uploaded video from storage when DB post insert fails.
+      const formattedErr = formatSupabasePostError(error, {
+        stage: 'insert',
+        videoId: video.id,
+        userId: authedUserId,
+        payloadKeys: Object.keys(activePayload),
+      });
       return {
         savedRemote: false,
+        storageSucceeded: true,
+        stage: 'insert',
         videoUrl: persistableUrl,
         coverUrl: persistableThumb || undefined,
-        error: parts.join(' '),
+        error: formattedErr,
       };
     }
+
+    options?.onProgress?.(100, 'Posted!');
 
     const savedVideo: VideoPost = {
       ...video,
       creatorId: authedUserId,
+      country: resolvedCountry,
       title: cleanTitle,
-      caption: video.caption || cleanTitle,
+      caption: (video.caption || cleanTitle).trim() || 'New SPARK video',
+      hashtags: finalHashtags,
       mediaUrl: persistableUrl,
       coverUrl: persistableThumb || undefined,
       isVideoFile: !isImageMediaUrl(persistableUrl),
@@ -450,16 +1049,24 @@ export async function saveVideoToSupabase(
 
     return {
       savedRemote: true,
+      storageSucceeded: true,
       videoUrl: persistableUrl,
       coverUrl: persistableThumb || undefined,
       savedVideo,
     };
   } catch (err) {
+    const formattedErr = formatSupabasePostError(err, {
+      stage: activeStage,
+      videoId: video.id,
+      userId: authedUserId,
+    });
     return {
       savedRemote: false,
+      storageSucceeded,
+      stage: storageSucceeded ? 'insert' : activeStage,
       videoUrl: finalVideoUrl,
       coverUrl: finalCoverUrl,
-      error: err instanceof Error ? err.message : 'Failed to save video in Supabase.',
+      error: formattedErr,
     };
   }
 }
@@ -473,7 +1080,7 @@ export async function saveSoundToSupabase(sound: {
   durationSec: number;
   category?: string;
 }): Promise<boolean> {
-  if (!supabase || !sound.audioUrl) return false;
+  if (!supabase || !sound.audioUrl || isMissingTableCached('sounds')) return false;
   try {
     const { error } = await supabase.from('sounds').upsert({
       id: sound.id,
@@ -485,6 +1092,10 @@ export async function saveSoundToSupabase(sound: {
       category: sound.category || 'Music',
       created_at: new Date().toISOString(),
     });
+    if (isMissingTableError(error)) {
+      markTableMissing('sounds');
+      return false;
+    }
     return !error;
   } catch {
     return false;
@@ -498,7 +1109,7 @@ function formatSoundClock(sec?: number | null): string {
 }
 
 export async function fetchSoundsFromSupabase(limitCount = 50): Promise<SoundTrack[]> {
-  if (!supabase) return [];
+  if (!supabase || isMissingTableCached('sounds')) return [];
   try {
     const { data, error } = await supabase
       .from('sounds')
@@ -506,7 +1117,11 @@ export async function fetchSoundsFromSupabase(limitCount = 50): Promise<SoundTra
       .order('created_at', { ascending: false })
       .limit(limitCount);
 
-    if (error || !Array.isArray(data)) return [];
+    if (error) {
+      if (isMissingTableError(error)) markTableMissing('sounds');
+      return [];
+    }
+    if (!Array.isArray(data)) return [];
     const seen = new Set<string>();
     const results: SoundTrack[] = [];
     for (const row of data as Array<{
@@ -547,6 +1162,42 @@ export async function fetchSoundsFromSupabase(limitCount = 50): Promise<SoundTra
   }
 }
 
+export async function fetchSoundFavouritesFromSupabase(userId: string): Promise<string[] | null> {
+  if (!supabase || !userId || isMissingTableCached('sound_favourites')) return null;
+  try {
+    const { data, error } = await supabase
+      .from('sound_favourites')
+      .select('sound_id')
+      .eq('user_id', userId);
+    if (error) {
+      if (isMissingTableError(error)) markTableMissing('sound_favourites');
+      return null;
+    }
+    if (!Array.isArray(data)) return null;
+    return data.map((r: { sound_id?: string }) => r.sound_id || '').filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
+export async function toggleSoundFavouriteInSupabase(
+  userId: string,
+  soundId: string,
+  remove: boolean
+): Promise<void> {
+  if (!supabase || !userId || !soundId || isMissingTableCached('sound_favourites')) return;
+  try {
+    const res = remove
+      ? await supabase.from('sound_favourites').delete().eq('user_id', userId).eq('sound_id', soundId)
+      : await supabase.from('sound_favourites').upsert({ user_id: userId, sound_id: soundId }, { onConflict: 'user_id,sound_id' });
+    if (isMissingTableError(res.error)) {
+      markTableMissing('sound_favourites');
+    }
+  } catch {
+    // Fallback remains in localStorage
+  }
+}
+
 function mapSupabaseVideoRows(
   data: SupabaseVideoRow[],
   soundById: Map<string, SoundTrack>,
@@ -558,6 +1209,9 @@ function mapSupabaseVideoRows(
       if (
         !row?.id ||
         !row?.video_url ||
+        row.id.startsWith('vid-test-') ||
+        row.user_id === 'user-demo' ||
+        /res\.cloudinary\.com\/test\.mp4/i.test(row.video_url) ||
         row.video_url.startsWith('blob:') ||
         row.video_url.startsWith('data:') ||
         /^https?:\/\/(example\.com|localhost|127\.0\.0\.1)/i.test(row.video_url) ||
@@ -595,6 +1249,9 @@ function mapSupabaseVideoRows(
       return {
         id: row.id,
         creatorId: row.user_id,
+        ...(typeof row.country === 'string' && row.country.trim()
+          ? { country: row.country.trim() as CountryCode }
+          : {}),
         title: resolvedTitle,
         caption: (row.caption && row.caption.trim()) || resolvedTitle,
         hashtags: tags,
@@ -642,12 +1299,30 @@ export async function fetchVideosFromSupabaseWithStatus(
       return await query;
     };
 
-    // Query public.videos canonical columns first (id, user_id, title, video_url, thumbnail_url, created_at).
-    let res = await runSelect('id, user_id, title, video_url, thumbnail_url, created_at');
-    if (res.error && /(title|thumbnail_url)/i.test(res.error.message) && /column|schema cache|does not exist/i.test(res.error.message)) {
+    // Query actual public.videos columns (including country when present) and fall back cleanly if country column isn't added yet.
+    const selectCols = isMissingColumnCached('videos.country')
+      ? 'id, user_id, video_url, caption, hashtags, music, cover_url, likes, views, created_at'
+      : 'id, user_id, video_url, caption, hashtags, music, cover_url, likes, views, country, created_at';
+    let res = await runSelect(selectCols);
+    if (res.error && isMissingColumnError(res.error, 'country')) {
+      markColumnMissing('videos.country');
       res = await runSelect(
         'id, user_id, video_url, caption, hashtags, music, cover_url, likes, views, created_at'
       );
+    }
+    if (
+      res.error &&
+      (res.error.code === '42703' || (/column|schema cache|does not exist/i.test(res.error.message) && /(caption|cover_url)/i.test(res.error.message)))
+    ) {
+      res = await runSelect(
+        isMissingColumnCached('videos.country')
+          ? 'id, user_id, title, video_url, thumbnail_url, created_at'
+          : 'id, user_id, title, video_url, thumbnail_url, country, created_at'
+      );
+      if (res.error && isMissingColumnError(res.error, 'country')) {
+        markColumnMissing('videos.country');
+        res = await runSelect('id, user_id, title, video_url, thumbnail_url, created_at');
+      }
     }
 
     if (res.error) {
@@ -925,6 +1600,9 @@ export function mapSupabaseAuthUserToSparkUser(
     (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
     (typeof meta.picture === 'string' && meta.picture.trim()) ||
     '';
+  const isGoogleMetaAvatar =
+    metaAvatar.toLowerCase().includes('googleusercontent.com') ||
+    metaAvatar.toLowerCase().includes('ggpht.com');
   const slug =
     rawName
       .toLowerCase()
@@ -943,7 +1621,8 @@ export function mapSupabaseAuthUserToSparkUser(
     email: email || undefined,
     role,
     country,
-    avatar: metaAvatar,
+    // Always let public.profiles.avatar_url be the source of truth; never seed Google photos
+    avatar: role === 'hirer' || isGoogleMetaAvatar ? '' : metaAvatar,
     bio:
       role === 'creator'
         ? 'New creator on SPARK. Available for bookings and collaborations!'
@@ -1157,6 +1836,17 @@ export async function saveSupabaseUserProfile(payload: {
       .replace(/[^a-z0-9]/g, '')
       .slice(0, 18) || 'user';
 
+  const cleanAvatarUrl = (payload.avatarUrl || '').trim();
+  const isGoogleAvatar =
+    cleanAvatarUrl.toLowerCase().includes('googleusercontent.com') ||
+    cleanAvatarUrl.toLowerCase().includes('ggpht.com');
+  const safeExplicitAvatar =
+    cleanAvatarUrl && !isGoogleAvatar ? cleanAvatarUrl : '';
+  const safeAuthMetaAvatar =
+    safeExplicitAvatar && !safeExplicitAvatar.startsWith('data:')
+      ? safeExplicitAvatar
+      : '';
+
   const { data, error } = await supabase.auth.updateUser({
     data: {
       name: cleanName,
@@ -1165,7 +1855,7 @@ export async function saveSupabaseUserProfile(payload: {
       phone: payload.phone.trim(),
       role: payload.role || 'creator',
       handle: `@${slug}`,
-      ...(payload.avatarUrl ? { avatar_url: payload.avatarUrl } : {}),
+      ...(safeAuthMetaAvatar ? { avatar_url: safeAuthMetaAvatar } : {}),
     },
   });
 
@@ -1173,19 +1863,29 @@ export async function saveSupabaseUserProfile(payload: {
     return { user: null, error: error.message };
   }
 
-  // Best-effort sync into public.profiles if the project defines that table
+  // Best-effort sync into public.profiles without ever overwriting avatar_url with null or Google photo
   const uid = data.user?.id;
   if (uid) {
     try {
-      await supabase.from('profiles').upsert({
+      const cleanCountry = (payload.country || 'Uganda').trim() || 'Uganda';
+      const profilePatch: Record<string, unknown> = {
         id: uid,
-        name: cleanName,
-        country: payload.country.trim(),
-        phone: payload.phone.trim(),
-        email: data.user?.email || null,
-        avatar_url: payload.avatarUrl || null,
-        updated_at: new Date().toISOString(),
-      });
+        account_name: cleanName,
+        ...(!isMissingColumnCached('profiles.country') ? { country: cleanCountry } : {}),
+      };
+      if (safeExplicitAvatar) {
+        profilePatch.avatar_url = safeExplicitAvatar;
+      }
+      let upsertRes = await supabase
+        .from('profiles')
+        .upsert(profilePatch, { onConflict: 'id' });
+      if (upsertRes.error && isMissingColumnError(upsertRes.error, 'country')) {
+        markColumnMissing('profiles.country');
+        const { country: _dropped, ...patchNoCountry } = profilePatch;
+        upsertRes = await supabase
+          .from('profiles')
+          .upsert(patchNoCountry, { onConflict: 'id' });
+      }
     } catch {
       // Ignore cleanly if public.profiles table is not provisioned
     }
@@ -1344,13 +2044,13 @@ export async function syncWatchSignalToSupabase(signal: {
   followedCreator?: boolean;
   notInterested?: boolean;
 }): Promise<void> {
-  if (!supabase) return;
+  if (!supabase || isMissingTableCached('video_watch_signals')) return;
   try {
     const { data } = await supabase.auth.getSession();
     const uid = data.session?.user?.id;
     if (!uid || !UUID_PATTERN.test(uid)) return;
 
-    await supabase.from('video_watch_signals').upsert({
+    const { error } = await supabase.from('video_watch_signals').upsert({
       user_id: uid,
       video_id: signal.videoId,
       creator_id: signal.creatorId,
@@ -1370,6 +2070,9 @@ export async function syncWatchSignalToSupabase(signal: {
       last_watched_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     });
+    if (isMissingTableError(error)) {
+      markTableMissing('video_watch_signals');
+    }
   } catch {
     // Migration table may not be applied yet; ignore cleanly
   }
@@ -2929,7 +3632,6 @@ export async function saveNotificationPreferencesToSupabase(
         .from('profiles')
         .update({
           notifications_enabled: prefs.masterEnabled,
-          updated_at: new Date().toISOString(),
         })
         .eq('id', userId);
       if (profileErr) {
@@ -3343,6 +4045,8 @@ export function subscribeToLiveRoomChat(
     };
   }
   const client = supabase;
+  let isSubscribed = false;
+  const pendingMsgs: LiveChatBroadcastPayload[] = [];
   const channel = client
     .channel(`spark-live-chat-${liveId}`, {
       config: { broadcast: { self: false } },
@@ -3353,10 +4057,28 @@ export function subscribeToLiveRoomChat(
         onMessage(msg);
       }
     })
-    .subscribe();
+    .subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        isSubscribed = true;
+        while (pendingMsgs.length > 0) {
+          const queued = pendingMsgs.shift();
+          if (queued) {
+            void channel.send({
+              type: 'broadcast',
+              event: 'live_chat_message',
+              payload: queued,
+            });
+          }
+        }
+      }
+    });
 
   return {
     send: async (msg: LiveChatBroadcastPayload) => {
+      if (!isSubscribed) {
+        pendingMsgs.push(msg);
+        return;
+      }
       try {
         await channel.send({
           type: 'broadcast',
@@ -3368,6 +4090,8 @@ export function subscribeToLiveRoomChat(
       }
     },
     unsubscribe: () => {
+      isSubscribed = false;
+      pendingMsgs.length = 0;
       void client.removeChannel(channel);
     },
   };
@@ -3379,20 +4103,42 @@ export interface LiveRoomBroadcastPayload {
   liveId?: string;
 }
 
+let sharedLiveRoomPubChannel: RealtimeChannel | null = null;
+let sharedLiveRoomPubReady: Promise<void> | null = null;
+
+function ensureLiveRoomPubChannel(): Promise<RealtimeChannel | null> {
+  if (!supabase) return Promise.resolve(null);
+  if (sharedLiveRoomPubChannel && sharedLiveRoomPubReady) {
+    return sharedLiveRoomPubReady.then(() => sharedLiveRoomPubChannel);
+  }
+  const client = supabase;
+  sharedLiveRoomPubChannel = client.channel('spark-live-rooms', {
+    config: { broadcast: { self: false } },
+  });
+  sharedLiveRoomPubReady = new Promise<void>((resolve) => {
+    const timer = window.setTimeout(() => resolve(), 2500);
+    sharedLiveRoomPubChannel!.subscribe((status) => {
+      if (status === 'SUBSCRIBED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        window.clearTimeout(timer);
+        resolve();
+      }
+    });
+  });
+  return sharedLiveRoomPubReady.then(() => sharedLiveRoomPubChannel);
+}
+
 export async function broadcastLiveRoomEvent(
   event: LiveRoomBroadcastPayload
 ): Promise<void> {
   if (!supabase) return;
   try {
-    const channel = supabase.channel('spark-live-rooms', {
-      config: { broadcast: { self: false } },
-    });
+    const channel = await ensureLiveRoomPubChannel();
+    if (!channel) return;
     await channel.send({
       type: 'broadcast',
       event: 'live_room_event',
       payload: event,
     });
-    void supabase.removeChannel(channel);
   } catch {
     // Best-effort live room broadcast
   }
@@ -3422,33 +4168,33 @@ export function subscribeToLiveRoomsRealtime(
 
 interface SupabaseProfileRow {
   id?: string;
+  account_name?: string | null;
   name?: string | null;
   avatar_url?: string | null;
   country?: string | null;
-  phone?: string | null;
-  email?: string | null;
   followers_count?: number | string | null;
   is_verified?: boolean | null;
+  notifications_enabled?: boolean | null;
 }
 
 function mapSupabaseProfileRow(row: SupabaseProfileRow, fallbackId = ''): Partial<User> {
   const id = row.id || fallbackId;
-  const name = row.name?.trim() || 'SPARK Creator';
+  const rawName = (row.account_name ?? row.name ?? '').trim();
   const handleSlug =
-    name
+    rawName
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '')
       .slice(0, 16) || 'creator';
   const followersCount = Math.max(0, Number(row.followers_count ?? 0) || 0);
   const isVerified = Boolean(row.is_verified) || followersCount >= 1_000_000;
+  const cleanCountry = typeof row.country === 'string' ? row.country.trim() : '';
   return {
     id,
-    name,
-    handle: `@${handleSlug}`,
-    avatar: row.avatar_url || '',
-    country: (row.country as CountryCode) || 'Uganda',
-    phone: row.phone || '',
-    email: row.email || undefined,
+    ...(rawName ? { name: rawName, handle: `@${handleSlug}` } : {}),
+    ...('avatar_url' in row
+      ? { avatar: typeof row.avatar_url === 'string' ? row.avatar_url.trim() : '' }
+      : {}),
+    ...(cleanCountry ? { country: cleanCountry as CountryCode } : {}),
     followersCount,
     isVerified,
   };
@@ -3459,15 +4205,31 @@ export async function fetchProfileFromSupabase(
 ): Promise<Partial<User> | null> {
   if (!supabase || !userId) return null;
   try {
-    let res = await supabase
-      .from('profiles')
-      .select('id, name, avatar_url, country, phone, email, followers_count, is_verified')
-      .eq('id', userId)
-      .maybeSingle();
-    if (res.error && /(followers_count|is_verified)/i.test(res.error.message)) {
+    const withCountry = !isMissingColumnCached('profiles.country');
+    const primaryCols = withCountry
+      ? 'id, account_name, avatar_url, country, followers_count, is_verified, notifications_enabled'
+      : 'id, account_name, avatar_url, followers_count, is_verified, notifications_enabled';
+    let res: { data: unknown; error: { message?: string; code?: string; hint?: string; details?: string } | null } =
+      await supabase
+        .from('profiles')
+        .select(primaryCols)
+        .eq('id', userId)
+        .maybeSingle();
+    if (res.error && isMissingColumnError(res.error, 'country')) {
+      markColumnMissing('profiles.country');
       res = await supabase
         .from('profiles')
-        .select('id, name, avatar_url, country, phone, email')
+        .select('id, account_name, avatar_url, followers_count, is_verified, notifications_enabled')
+        .eq('id', userId)
+        .maybeSingle();
+    }
+    if (res.error && /(followers_count|is_verified|notifications_enabled)/i.test(res.error.message || '')) {
+      const minimalCols = isMissingColumnCached('profiles.country')
+        ? 'id, account_name, avatar_url'
+        : 'id, account_name, avatar_url, country';
+      res = await supabase
+        .from('profiles')
+        .select(minimalCols)
         .eq('id', userId)
         .maybeSingle();
     }
@@ -3485,15 +4247,31 @@ export async function fetchAllProfilesFromSupabase(
   try {
     let rows: SupabaseProfileRow[] = [];
     let queryError: { message?: string; code?: string; hint?: string; details?: string } | null = null;
-    const primaryRes = await supabase
-      .from('profiles')
-      .select('id, name, avatar_url, country, phone, email, followers_count, is_verified')
-      .order('followers_count', { ascending: false })
-      .limit(limitCount);
-    if (primaryRes.error && /(followers_count|is_verified)/i.test(primaryRes.error.message)) {
+    const withCountry = !isMissingColumnCached('profiles.country');
+    const primaryCols = withCountry
+      ? 'id, account_name, avatar_url, country, followers_count, is_verified, notifications_enabled'
+      : 'id, account_name, avatar_url, followers_count, is_verified, notifications_enabled';
+    let primaryRes: { data: unknown; error: { message?: string; code?: string; hint?: string; details?: string } | null } =
+      await supabase
+        .from('profiles')
+        .select(primaryCols)
+        .order('followers_count', { ascending: false })
+        .limit(limitCount);
+    if (primaryRes.error && isMissingColumnError(primaryRes.error, 'country')) {
+      markColumnMissing('profiles.country');
+      primaryRes = await supabase
+        .from('profiles')
+        .select('id, account_name, avatar_url, followers_count, is_verified, notifications_enabled')
+        .order('followers_count', { ascending: false })
+        .limit(limitCount);
+    }
+    if (primaryRes.error && /(followers_count|is_verified|notifications_enabled)/i.test(primaryRes.error.message || '')) {
+      const minimalCols = isMissingColumnCached('profiles.country')
+        ? 'id, account_name, avatar_url'
+        : 'id, account_name, avatar_url, country';
       const fallbackRes = await supabase
         .from('profiles')
-        .select('id, name, avatar_url, country, phone, email')
+        .select(minimalCols)
         .limit(limitCount);
       queryError = fallbackRes.error;
       rows = Array.isArray(fallbackRes.data) ? (fallbackRes.data as SupabaseProfileRow[]) : [];
@@ -3813,7 +4591,7 @@ export async function deleteLiveGuestInSupabase(
 }
 
 // ============================================================================
-// FEATURE 3: WhatsApp-style Status Videos (<= 60s, 24h expiry, Supabase likes)
+// FEATURE 3: WhatsApp-style Status Videos (<= 360s / 6 min, 24h expiry, Supabase likes)
 // ============================================================================
 
 interface SupabaseStatusVideoRow {
@@ -3895,12 +4673,7 @@ export async function createStatusVideoInSupabase(payload: {
   if (!Number.isFinite(payload.durationSec) || payload.durationSec <= 0) {
     return { ok: false, error: 'Could not determine video duration.' };
   }
-  if (payload.durationSec > 60) {
-    return {
-      ok: false,
-      error: `Status videos must be 1 minute (60 seconds) or below. Selected video is ${Math.ceil(payload.durationSec)}s.`,
-    };
-  }
+  const clampedDurationSec = Math.min(360, Math.round(payload.durationSec * 10) / 10);
   try {
     const expiresAtIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const { data, error } = await supabase
@@ -3909,7 +4682,7 @@ export async function createStatusVideoInSupabase(payload: {
         user_id: payload.userId,
         video_url: payload.videoUrl,
         caption: (payload.caption || '').trim(),
-        duration_sec: Math.round(payload.durationSec * 10) / 10,
+        duration_sec: clampedDurationSec,
         expires_at: expiresAtIso,
       })
       .select('id, user_id, video_url, caption, duration_sec, likes_count, created_at, expires_at')
@@ -4025,18 +4798,31 @@ export async function ensureProfileRowInSupabase(profile: {
 }): Promise<{ ok: boolean; error?: string }> {
   if (!supabase || !profile.id) return { ok: false };
   try {
-    const { error } = await supabase.from('profiles').upsert(
-      {
-        id: profile.id,
-        name: profile.name || 'SPARK User',
-        avatar_url: profile.avatarUrl || null,
-        country: profile.country || 'Uganda',
-        phone: profile.phone || null,
-        email: profile.email || null,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: 'id', ignoreDuplicates: true }
-    );
+    const cleanAvatar = (profile.avatarUrl || '').trim();
+    const isGoogleAvatar =
+      cleanAvatar.toLowerCase().includes('googleusercontent.com') ||
+      cleanAvatar.toLowerCase().includes('ggpht.com');
+    const safeAvatar = cleanAvatar && !isGoogleAvatar ? cleanAvatar : null;
+    const cleanCountry = (profile.country || 'Uganda').trim() || 'Uganda';
+    const rowPayload: Record<string, unknown> = {
+      id: profile.id,
+      account_name: (profile.name || '').trim() || 'Spark User',
+      avatar_url: safeAvatar,
+      ...(!isMissingColumnCached('profiles.country') ? { country: cleanCountry } : {}),
+    };
+    let { error } = await supabase.from('profiles').upsert(rowPayload, {
+      onConflict: 'id',
+      ignoreDuplicates: true,
+    });
+    if (error && isMissingColumnError(error, 'country')) {
+      markColumnMissing('profiles.country');
+      const { country: _dropped, ...withoutCountry } = rowPayload;
+      const retry = await supabase.from('profiles').upsert(withoutCountry, {
+        onConflict: 'id',
+        ignoreDuplicates: true,
+      });
+      error = retry.error;
+    }
     if (error) {
       return { ok: false, error: formatSupabaseError(error) };
     }
@@ -4058,15 +4844,41 @@ export async function syncProfileMetadataToSupabase(
   }
 ): Promise<{ ok: boolean; error?: string }> {
   if (!supabase || !userId) return { ok: false };
-  const patch: Record<string, unknown> = {
-    updated_at: new Date().toISOString(),
-  };
-  if (updates.name !== undefined) patch.name = updates.name.trim();
-  if (updates.avatarUrl !== undefined) patch.avatar_url = updates.avatarUrl || null;
-  if (updates.country !== undefined) patch.country = updates.country;
-  if (Object.keys(patch).length <= 1) return { ok: true };
+  const patch: Record<string, unknown> = {};
+  if (updates.name !== undefined) patch.account_name = updates.name.trim();
+  if (updates.country !== undefined && !isMissingColumnCached('profiles.country')) {
+    patch.country = updates.country.trim() || 'Uganda';
+  }
+  if (updates.avatarUrl !== undefined) {
+    const cleanAvatar = updates.avatarUrl.trim();
+    const isGoogleAvatar =
+      cleanAvatar.toLowerCase().includes('googleusercontent.com') ||
+      cleanAvatar.toLowerCase().includes('ggpht.com');
+    // Never write a Google account photo into public.profiles.avatar_url
+    if (!isGoogleAvatar) {
+      patch.avatar_url = cleanAvatar || null;
+    }
+  }
+  if (Object.keys(patch).length === 0) return { ok: true };
   try {
-    const { error } = await supabase.from('profiles').update(patch).eq('id', userId);
+    let { error } =
+      updates.name !== undefined
+        ? await supabase
+            .from('profiles')
+            .upsert({ id: userId, ...patch }, { onConflict: 'id' })
+        : await supabase.from('profiles').update(patch).eq('id', userId);
+    if (error && isMissingColumnError(error, 'country')) {
+      markColumnMissing('profiles.country');
+      const { country: _dropped, ...patchNoCountry } = patch;
+      if (Object.keys(patchNoCountry).length === 0) return { ok: true };
+      const retry =
+        updates.name !== undefined
+          ? await supabase
+              .from('profiles')
+              .upsert({ id: userId, ...patchNoCountry }, { onConflict: 'id' })
+          : await supabase.from('profiles').update(patchNoCountry).eq('id', userId);
+      error = retry.error;
+    }
     if (error) {
       return { ok: false, error: formatSupabaseError(error) };
     }

@@ -62,6 +62,31 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+async function fetchWithUploadTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 20_000
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function extractUploadErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const json = (await res.json()) as { error?: string; message?: string };
+    if (json?.error) return json.error;
+    if (json?.message) return json.message;
+  } catch {
+    // Ignore non-JSON bodies
+  }
+  return `${fallback} (${res.status})`;
+}
+
 async function resolveUploadFile(fileOrUrl: File | string): Promise<File | string> {
   if (typeof fileOrUrl !== 'string') {
     return fileOrUrl;
@@ -109,19 +134,27 @@ async function initUploadSession(params: {
       if (params.authToken) {
         headers.Authorization = `Bearer ${params.authToken}`;
       }
-      const res = await fetch('/api/videos/upload/init', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          uploadId: params.existingSessionId,
-          fileName: params.fileName,
-          mimeType: params.mimeType,
-          totalBytes: params.totalBytes,
-          totalChunks: params.totalChunks,
-        }),
-      });
+      const res = await fetchWithUploadTimeout(
+        '/api/videos/upload/init',
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            uploadId: params.existingSessionId,
+            fileName: params.fileName,
+            mimeType: params.mimeType,
+            totalBytes: params.totalBytes,
+            totalChunks: params.totalChunks,
+          }),
+        },
+        20_000
+      );
       if (!res.ok) {
-        throw new Error(`Upload init failed (${res.status})`);
+        const msg = await extractUploadErrorMessage(res, 'Upload init failed');
+        if (res.status === 401 || res.status === 403 || res.status === 400) {
+          throw new Error(msg);
+        }
+        throw new Error(msg);
       }
       return (await res.json()) as {
         uploadId: string;
@@ -231,16 +264,17 @@ async function completeUploadSession(
       if (authToken) {
         headers.Authorization = `Bearer ${authToken}`;
       }
-      const res = await fetch(
+      const res = await fetchWithUploadTimeout(
         `/api/videos/upload/complete/${encodeURIComponent(uploadId)}`,
         {
           method: 'POST',
           headers,
           body: JSON.stringify({ totalChunks }),
-        }
+        },
+        25_000
       );
       if (!res.ok) {
-        throw new Error(`Upload complete failed (${res.status})`);
+        throw new Error(await extractUploadErrorMessage(res, 'Upload complete failed'));
       }
       triggerData = (await res.json()) as CompleteStatusPayload;
       break;
@@ -284,12 +318,13 @@ async function completeUploadSession(
       if (authToken) {
         headers.Authorization = `Bearer ${authToken}`;
       }
-      const statusRes = await fetch(
+      const statusRes = await fetchWithUploadTimeout(
         `/api/videos/upload/status/${encodeURIComponent(uploadId)}`,
-        { headers }
+        { headers },
+        15_000
       );
       if (!statusRes.ok) {
-        throw new Error(`Status poll failed (${statusRes.status})`);
+        throw new Error(await extractUploadErrorMessage(statusRes, 'Status poll failed'));
       }
       consecutiveFailures = 0;
       const statusJson = (await statusRes.json()) as CompleteStatusPayload;
@@ -310,7 +345,7 @@ async function completeUploadSession(
         throw err;
       }
       consecutiveFailures++;
-      if (consecutiveFailures > 5) {
+      if (consecutiveFailures > 8) {
         throw err instanceof Error ? err : new Error('Status poll timed out');
       }
     }
@@ -347,15 +382,32 @@ export async function uploadImageToServer(
       headers.Authorization = `Bearer ${authToken}`;
     }
 
-    const upRes = await fetch('/api/images/upload', {
-      method: 'POST',
-      headers,
-      body: blob,
-    });
-    if (!upRes.ok) return null;
-    const data = (await upRes.json()) as { url?: string; mimeType?: string };
-    if (!data?.url) return null;
-    return { url: data.url, mimeType: data.mimeType || 'image/jpeg' };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const upRes = await fetchWithUploadTimeout(
+          '/api/images/upload',
+          {
+            method: 'POST',
+            headers,
+            body: blob,
+          },
+          45_000
+        );
+        if (upRes.ok) {
+          const data = (await upRes.json()) as { url?: string; mimeType?: string };
+          if (data?.url) {
+            return { url: data.url, mimeType: data.mimeType || 'image/jpeg' };
+          }
+        }
+        if (upRes.status >= 400 && upRes.status < 500 && upRes.status !== 408 && upRes.status !== 429) {
+          return null;
+        }
+      } catch {
+        // Retry transient network failure
+      }
+      if (attempt < 2) await sleep(2000);
+    }
+    return null;
   } catch {
     return null;
   }

@@ -50,6 +50,7 @@ import { CATEGORIES, UGX_PER_COIN } from '../data/seedData';
 import {
   COUNTRIES,
   COUNTRY_CONFIGS,
+  WORLD_COUNTRIES,
   convertUgxAmount,
   formatLocalMoney,
   formatMoneyFromUgx,
@@ -67,6 +68,8 @@ import {
 } from '../lib/recommendationAlgorithm';
 import { getPushEnvironmentStatus } from '../lib/pushNotifications';
 import { getFilterClassName } from '../lib/soundPlayer';
+import { formatFileSizeMb, validateVideoFileForUpload } from '../lib/supabase';
+import { MAX_STATUS_VIDEO_DURATION_SEC, trimVideoToMaxDuration } from '../lib/mediaCompression';
 import {
   BusinessEnquiry,
   BusinessServiceItem,
@@ -100,7 +103,7 @@ const readStatusVideoDurationSec = (file: File): Promise<number> =>
     };
     probe.onerror = () => {
       URL.revokeObjectURL(objectUrl);
-      reject(new Error('Could not load video metadata. Please choose an MP4 or WebM video under 1 minute.'));
+      reject(new Error('Could not load video metadata. Please choose an MP4, MOV, or WebM video.'));
     };
     probe.src = objectUrl;
   });
@@ -225,6 +228,7 @@ interface ProfileViewProps {
   activeStatuses?: StatusVideoItem[];
   activeStatusUserIds?: Set<string>;
   onOpenStatus?: (userId: string) => void;
+  onOpenCamera?: () => void;
   onUploadStatusVideo?: (
     file: File,
     durationSec: number,
@@ -295,6 +299,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   activeStatuses = [],
   activeStatusUserIds,
   onOpenStatus,
+  onOpenCamera,
   onUploadStatusVideo,
 }) => {
   const [localTab, setLocalTab] = useState<ProfileSubTab>(activeSubTab || 'videos');
@@ -331,6 +336,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [statusUploading, setStatusUploading] = useState(false);
   const [statusUploadError, setStatusUploadError] = useState<string | null>(null);
   const [statusUploadNotice, setStatusUploadNotice] = useState<string | null>(null);
+  const [statusTrimProgress, setStatusTrimProgress] = useState<number | null>(null);
   const statusInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const handleStatusFileSelected = async (
@@ -341,34 +347,81 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     if (!file || !onUploadStatusVideo) return;
     setStatusUploadError(null);
     setStatusUploadNotice(null);
+    setStatusTrimProgress(null);
 
     if (!file.type.startsWith('video/')) {
-      setStatusUploadError('Please select a video file (1 minute or below) for your status.');
+      setStatusUploadError('Please select a video file for your status.');
+      return;
+    }
+
+    const preValidation = validateVideoFileForUpload(file);
+    if (
+      !preValidation.ok &&
+      preValidation.error !== 'Video too large, choose smaller video'
+    ) {
+      setStatusUploadError(
+        `${preValidation.error || 'Invalid video file.'} (${formatFileSizeMb(file.size)})`
+      );
       return;
     }
 
     setStatusUploading(true);
     try {
-      const durationSec = await readStatusVideoDurationSec(file);
-      if (durationSec > 60) {
+      const rawDurationSec = await readStatusVideoDurationSec(file);
+      let fileToUpload = file;
+      let finalDurationSec = rawDurationSec;
+
+      if (rawDurationSec > MAX_STATUS_VIDEO_DURATION_SEC) {
+        setStatusTrimProgress(1);
+        setStatusUploadNotice(
+          `Video is ${Math.ceil(rawDurationSec)}s — trimming to 6 minutes (360s) for status...`
+        );
+        const trimmed = await trimVideoToMaxDuration(
+          file,
+          MAX_STATUS_VIDEO_DURATION_SEC,
+          (pct) => setStatusTrimProgress(pct)
+        );
+        if (!trimmed?.file) {
+          setStatusUploadNotice(null);
+          setStatusUploadError(
+            'Could not trim video to 6 minutes in this browser. Please pick a slightly smaller video file.'
+          );
+          return;
+        }
+        fileToUpload = trimmed.file;
+        finalDurationSec = MAX_STATUS_VIDEO_DURATION_SEC;
+      }
+
+      const finalValidation = validateVideoFileForUpload(fileToUpload);
+      if (!finalValidation.ok) {
+        setStatusUploadNotice(null);
         setStatusUploadError(
-          `Status videos must be 1 minute (60 seconds) or below. This video is ${Math.ceil(durationSec)} seconds.`
+          `${finalValidation.error || 'Invalid video file.'} (${formatFileSizeMb(fileToUpload.size)})`
         );
         return;
       }
-      const res = await onUploadStatusVideo(file, durationSec, statusCaption.trim());
+
+      setStatusTrimProgress(null);
+      const res = await onUploadStatusVideo(fileToUpload, finalDurationSec, statusCaption.trim());
       if (!res.ok) {
+        setStatusUploadNotice(null);
         setStatusUploadError(res.error || 'Failed to upload status video to Supabase.');
         return;
       }
       setStatusCaption('');
-      setStatusUploadNotice('Status video posted! Visible for 24 hours.');
+      setStatusUploadNotice(
+        rawDurationSec > MAX_STATUS_VIDEO_DURATION_SEC
+          ? 'Video trimmed to 6 minutes and posted! Visible to everyone for 24 hours.'
+          : 'Status video posted! Visible to everyone for 24 hours.'
+      );
       setTimeout(() => setStatusUploadNotice(null), 3500);
     } catch (err) {
+      setStatusUploadNotice(null);
       setStatusUploadError(
         err instanceof Error ? err.message : 'Unable to process status video.'
       );
     } finally {
+      setStatusTrimProgress(null);
       setStatusUploading(false);
     }
   };
@@ -806,19 +859,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
 
         {/* Profile Summary */}
-        <div className="rounded-3xl bg-zinc-950 border border-zinc-800/90 p-5 sm:p-6 flex flex-col sm:flex-row items-center sm:items-start gap-5">
-          <UserAvatar
-            src={currentUser.avatar}
-            name={currentUser.name}
-            email={currentUser.email}
-            hasActiveStatus={activeStatuses.length > 0}
-            onStatusClick={
-              activeStatuses.length > 0 && onOpenStatus
-                ? () => onOpenStatus(currentUser.id)
-                : undefined
-            }
-            className="h-24 w-24 rounded-full object-cover border-2 border-[#7C3AED] shrink-0"
-          />
+        {(() => {
+          const hasOwnStatus = activeStatuses.some((s) => s.userId === currentUser.id);
+          return (
+            <div className="rounded-3xl bg-zinc-950 border border-zinc-800/90 p-5 sm:p-6 flex flex-col sm:flex-row items-center sm:items-start gap-5">
+              <UserAvatar
+                src={currentUser.avatar}
+                name={currentUser.name}
+                email={currentUser.email}
+                hasActiveStatus={hasOwnStatus}
+                onStatusClick={
+                  hasOwnStatus && onOpenStatus
+                    ? () => onOpenStatus(currentUser.id)
+                    : undefined
+                }
+                className="h-24 w-24 rounded-full object-cover border-2 border-[#7C3AED] shrink-0"
+              />
           <div className="flex-1 text-center sm:text-left space-y-2.5">
             <div>
                 <div className="flex items-center justify-center sm:justify-start gap-1.5">
@@ -885,85 +941,139 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             </div>
           </div>
-        </div>
-
-        {/* 24-Hour Status Video Bar (Max 1 Minute) */}
-        <div className="rounded-2xl bg-zinc-950 border border-zinc-800/90 p-4 space-y-3">
-          <input
-            ref={statusInputRef}
-            type="file"
-            accept="video/*"
-            onChange={handleStatusFileSelected}
-            className="hidden"
-          />
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="min-w-0">
-              <p className="text-sm font-bold text-white flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#8000FF]" />
-                Status Videos (24h · Max 1 min)
-              </p>
-              <p className="text-xs text-zinc-400">
-                {activeStatuses.length > 0
-                  ? `${activeStatuses.length} active status ${activeStatuses.length === 1 ? 'video' : 'videos'} · Tap your profile photo to watch`
-                  : 'Post a short status video (60s max). Disappears after 24 hours.'}
-              </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {activeStatuses.length > 0 && onOpenStatus && (
-                <button
-                  type="button"
-                  onClick={() => onOpenStatus(currentUser.id)}
-                  className="min-h-[38px] px-3 rounded-xl bg-zinc-900 border border-[#8000FF]/60 hover:bg-[#8000FF]/15 text-xs font-bold text-[#E9D5FF] flex items-center gap-1.5"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  View ({activeStatuses.length})
-                </button>
-              )}
-              {onUploadStatusVideo && (
-                <button
-                  type="button"
-                  disabled={statusUploading}
-                  onClick={() => statusInputRef.current?.click()}
-                  className="min-h-[38px] px-3.5 rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  {statusUploading ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Posting...
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="h-3.5 w-3.5" />
-                      Post Status Video
-                    </>
+          );
+        })()}
+
+        {/* 24-Hour Status Video Bar (Max 6 Minutes · Visible to Everyone) */}
+        {(() => {
+          const myStatuses = activeStatuses.filter((s) => s.userId === currentUser.id);
+          const uniqueStatusUsers = Array.from(
+            new Set(activeStatuses.map((s) => s.userId).filter(Boolean))
+          );
+          return (
+            <div className="rounded-2xl bg-zinc-950 border border-zinc-800/90 p-4 space-y-3">
+              <input
+                ref={statusInputRef}
+                type="file"
+                accept="video/mp4,video/webm,video/quicktime,video/*"
+                onChange={handleStatusFileSelected}
+                className="hidden"
+              />
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-white flex items-center gap-2">
+                    <span className="h-2.5 w-2.5 rounded-full bg-[#8000FF]" />
+                    Status Videos (24h · Max 6 min · Public)
+                  </p>
+                  <p className="text-xs text-zinc-400">
+                    {myStatuses.length > 0
+                      ? `You have ${myStatuses.length} active status ${myStatuses.length === 1 ? 'video' : 'videos'} visible to everyone`
+                      : 'Post a status video (up to 6 minutes — longer videos auto-trim to 6m). Visible for 24 hours.'}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                  {myStatuses.length > 0 && onOpenStatus && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenStatus(currentUser.id)}
+                      className="min-h-[38px] px-3 rounded-xl bg-zinc-900 border border-[#8000FF]/60 hover:bg-[#8000FF]/15 text-xs font-bold text-[#E9D5FF] flex items-center gap-1.5"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      Your Status ({myStatuses.length})
+                    </button>
                   )}
-                </button>
+                  {onOpenCamera && (
+                    <button
+                      type="button"
+                      onClick={onOpenCamera}
+                      className="min-h-[38px] px-3 rounded-xl bg-zinc-900 border border-[#A78BFA]/60 hover:border-[#A78BFA] text-xs font-bold text-white flex items-center gap-1.5"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-[#A78BFA]" />
+                      Add Story
+                    </button>
+                  )}
+                  {onUploadStatusVideo && (
+                    <button
+                      type="button"
+                      disabled={statusUploading}
+                      onClick={() => statusInputRef.current?.click()}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#8000FF] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      {statusUploading ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          {statusTrimProgress !== null
+                            ? `Cutting (${statusTrimProgress}%)...`
+                            : 'Posting...'}
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-3.5 w-3.5" />
+                          Add Status
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {onUploadStatusVideo && (
+                <input
+                  type="text"
+                  value={statusCaption}
+                  onChange={(e) => setStatusCaption(e.target.value)}
+                  disabled={statusUploading}
+                  placeholder="Optional status caption before choosing a video (auto-trims > 6 min)..."
+                  className="w-full h-9 px-3 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+                />
+              )}
+
+              {uniqueStatusUsers.length > 0 && onOpenStatus && (
+                <div className="pt-1 flex items-center gap-3 overflow-x-auto no-scrollbar">
+                  {uniqueStatusUsers.map((uid) => {
+                    const u =
+                      uid === currentUser.id
+                        ? currentUser
+                        : allUsers.find((user) => user.id === uid);
+                    const count = activeStatuses.filter((s) => s.userId === uid).length;
+                    return (
+                      <button
+                        key={uid}
+                        type="button"
+                        onClick={() => onOpenStatus(uid)}
+                        className="shrink-0 flex flex-col items-center gap-1"
+                      >
+                        <div className="p-0.5 rounded-full bg-gradient-to-tr from-[#8000FF] via-[#A78BFA] to-fuchsia-500">
+                          <UserAvatar
+                            src={u?.avatar || ''}
+                            name={u?.name || 'SPARK User'}
+                            email={u?.email}
+                            className="h-11 w-11 rounded-full object-cover border-2 border-black"
+                          />
+                        </div>
+                        <span className="text-[10px] font-semibold text-zinc-200 max-w-[60px] truncate">
+                          {uid === currentUser.id ? 'You' : u?.name || 'SPARK User'} ({count})
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {statusUploadError && (
+                <div className="rounded-xl bg-red-950/80 border border-red-500/50 px-3 py-2 text-xs font-semibold text-red-200">
+                  {statusUploadError}
+                </div>
+              )}
+              {statusUploadNotice && (
+                <div className="rounded-xl bg-emerald-950/80 border border-emerald-500/40 px-3 py-2 text-xs font-semibold text-emerald-300">
+                  {statusUploadNotice}
+                </div>
               )}
             </div>
-          </div>
-
-          {onUploadStatusVideo && (
-            <input
-              type="text"
-              value={statusCaption}
-              onChange={(e) => setStatusCaption(e.target.value)}
-              disabled={statusUploading}
-              placeholder="Optional status caption before choosing a video (<= 60s)..."
-              className="w-full h-9 px-3 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
-            />
-          )}
-
-          {statusUploadError && (
-            <div className="rounded-xl bg-red-950/80 border border-red-500/50 px-3 py-2 text-xs font-semibold text-red-200">
-              {statusUploadError}
-            </div>
-          )}
-          {statusUploadNotice && (
-            <div className="rounded-xl bg-emerald-950/80 border border-emerald-500/40 px-3 py-2 text-xs font-semibold text-emerald-300">
-              {statusUploadNotice}
-            </div>
-          )}
-        </div>
+          );
+        })()}
 
         {/* Install Spark PWA Button */}
         <PWAInstallButton showIosHint />
@@ -1844,11 +1954,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
             <form onSubmit={handleSaveProfile} className="space-y-4">
               <div className="flex items-center gap-4">
-                <img
+                <UserAvatar
                   src={editAvatar}
-                  alt={editName}
-                  className="h-16 w-16 rounded-full object-cover border-2 border-[#7C3AED]"
-                  referrerPolicy="no-referrer"
+                  name={editName}
+                  email={currentUser.email}
+                  className="h-16 w-16 rounded-full object-cover border-2 border-[#7C3AED] shrink-0"
                 />
                 <label className="min-h-[40px] px-3.5 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-[#7C3AED] text-xs font-semibold text-white flex items-center gap-2 cursor-pointer">
                   <Camera className="h-4 w-4 text-[#A78BFA]" />
@@ -1904,13 +2014,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   Country &amp; Currency
                 </label>
                 <select
-                  value={editCountry}
+                  value={editCountry || 'Uganda'}
                   onChange={(e) => setEditCountry(e.target.value as CountryCode)}
                   className="w-full min-h-[44px] rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 text-sm text-white focus:outline-none focus:border-[#7C3AED]"
                 >
                   {COUNTRIES.map((c) => (
                     <option key={c} value={c} className="bg-zinc-900 text-white">
-                      {c} ({COUNTRY_CONFIGS[c].currency})
+                      {getCountryFlag(c)} {c} ({COUNTRY_CONFIGS[c].currency})
+                    </option>
+                  ))}
+                  {WORLD_COUNTRIES.filter((wc) => !COUNTRIES.includes(wc.name)).map((wc) => (
+                    <option key={wc.name} value={wc.name} className="bg-zinc-900 text-white">
+                      {wc.flag} {wc.name} (USD)
                     </option>
                   ))}
                 </select>

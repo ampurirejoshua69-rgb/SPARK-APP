@@ -1,22 +1,29 @@
 import React, { useState } from 'react';
-import { Briefcase, Loader2, User as UserIcon } from 'lucide-react';
-import { UserRole } from '../types';
+import { Briefcase, Globe, Loader2, User as UserIcon } from 'lucide-react';
+import { COUNTRIES, COUNTRY_CONFIGS, WORLD_COUNTRIES, getCountryFlag } from '../lib/currency';
+import { CountryCode, UserRole } from '../types';
 
 interface NamePromptModalProps {
   role: UserRole;
   initialName?: string;
-  onSave: (trimmedName: string) => Promise<{ ok: boolean; error?: string }>;
+  initialCountry?: CountryCode;
+  onSave: (
+    trimmedName: string,
+    selectedCountry: CountryCode
+  ) => Promise<{ ok: boolean; error?: string }>;
   onDismiss: () => void;
 }
 
 export const NamePromptModal: React.FC<NamePromptModalProps> = ({
   role,
   initialName = '',
+  initialCountry = 'Uganda',
   onSave,
   onDismiss,
 }) => {
   const isBusiness = role === 'hirer';
   const [value, setValue] = useState(initialName);
+  const [country, setCountry] = useState<CountryCode>(initialCountry || 'Uganda');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -31,13 +38,13 @@ export const NamePromptModal: React.FC<NamePromptModalProps> = ({
     setError(null);
     setSaving(true);
     try {
-      const res = await onSave(trimmed);
+      const res = await onSave(trimmed, country || 'Uganda');
       if (!res.ok) {
-        setError(res.error || 'Could not save your name. Please try again.');
+        setError(res.error || 'Could not save your profile. Please try again.');
       }
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Could not save your name. Please try again.'
+        err instanceof Error ? err.message : 'Could not save your profile. Please try again.'
       );
     } finally {
       setSaving(false);
@@ -68,12 +75,12 @@ export const NamePromptModal: React.FC<NamePromptModalProps> = ({
             id="spark-name-prompt-title"
             className="font-display text-lg font-extrabold text-white"
           >
-            {isBusiness ? 'Add your Brand Name' : 'Add your Name'}
+            {isBusiness ? 'Complete your Business Profile' : 'Complete your Profile'}
           </h2>
           <p className="text-xs text-zinc-400 leading-relaxed">
             {isBusiness
-              ? 'This is your account name on Spark. Customers will see this name.'
-              : 'Let people on Spark know who you are on videos, comments, live streams, and chat.'}
+              ? 'Add your brand name and country so customers nearby can discover you on Spark.'
+              : 'Set your name and country so Spark shows local videos, creators, and chat in your region.'}
           </p>
         </div>
 
@@ -83,7 +90,7 @@ export const NamePromptModal: React.FC<NamePromptModalProps> = ({
           </label>
           <input
             type="text"
-            autoFocus
+            autoFocus={!initialName}
             value={value}
             onChange={(e) => {
               setValue(e.target.value);
@@ -92,6 +99,29 @@ export const NamePromptModal: React.FC<NamePromptModalProps> = ({
             placeholder={isBusiness ? 'e.g. Kampala Styles' : 'e.g. Your full name'}
             className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl px-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
           />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-zinc-300 mb-1.5 flex items-center gap-1.5">
+            <Globe className="h-3.5 w-3.5 text-[#A78BFA]" />
+            Country
+          </label>
+          <select
+            value={country || 'Uganda'}
+            onChange={(e) => setCountry(e.target.value as CountryCode)}
+            className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl px-3.5 text-sm text-white focus:outline-none focus:border-[#7C3AED]"
+          >
+            {COUNTRIES.map((c) => (
+              <option key={c} value={c} className="bg-zinc-900 text-white">
+                {getCountryFlag(c)} {c} ({COUNTRY_CONFIGS[c].currency})
+              </option>
+            ))}
+            {WORLD_COUNTRIES.filter((wc) => !COUNTRIES.includes(wc.name)).map((wc) => (
+              <option key={wc.name} value={wc.name} className="bg-zinc-900 text-white">
+                {wc.flag} {wc.name} (USD)
+              </option>
+            ))}
+          </select>
         </div>
 
         {error && (

@@ -44,6 +44,9 @@ export interface CapturedMediaPayload {
   qualityLabel: string;
   overlays: MediaOverlayItem[];
   duetFromCreatorHandle?: string;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  originalDurationSec?: number;
 }
 
 interface CameraRecordScreenProps {
@@ -183,8 +186,8 @@ function getCanvasCssFilter(filterId: VideoFilterId, beautify: boolean): string 
   const base = map[filterId] || 'none';
   if (!beautify) return base;
   return base === 'none'
-    ? 'brightness(1.06) contrast(0.96) blur(0.45px)'
-    : `${base} brightness(1.06) contrast(0.96) blur(0.45px)`;
+    ? 'brightness(1.06) contrast(1.03) saturate(1.06)'
+    : `${base} brightness(1.06) contrast(1.03) saturate(1.06)`;
 }
 
 function playCountdownBeep(high = false) {
@@ -313,45 +316,40 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       return;
     }
 
-    const attempts: MediaStreamConstraints[] = dataSaver
-      ? [
-          {
-            video: {
-              facingMode: { ideal: targetFacing },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-              frameRate: { ideal: 24, max: 30 },
-            },
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          },
-          {
-            video: {
-              facingMode: { ideal: targetFacing },
-              width: { ideal: 854 },
-              height: { ideal: 480 },
-            },
-            audio: true,
-          },
-        ]
-      : [
-          {
-            video: {
-              facingMode: { ideal: targetFacing },
-              width: { ideal: 1920 },
-              height: { ideal: 1080 },
-            },
-            audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-          },
-          {
-            video: {
-              facingMode: { ideal: targetFacing },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-            },
-            audio: true,
-          },
-        ];
-    attempts.push(
+    // Always capture crisp HD video from the camera regardless of feed data-saver mode.
+    const highAudio: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      sampleRate: 48000,
+    };
+    const attempts: MediaStreamConstraints[] = [
+      {
+        video: {
+          facingMode: { ideal: targetFacing },
+          width: { ideal: 1920, min: 720 },
+          height: { ideal: 1080, min: 720 },
+          frameRate: { ideal: 30, min: 24 },
+        },
+        audio: highAudio,
+      },
+      {
+        video: {
+          facingMode: { ideal: targetFacing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30 },
+        },
+        audio: highAudio,
+      },
+      {
+        video: {
+          facingMode: { ideal: targetFacing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+        audio: true,
+      },
       {
         video: { facingMode: { ideal: targetFacing } },
         audio: false,
@@ -359,8 +357,8 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       {
         video: true,
         audio: false,
-      }
-    );
+      },
+    ];
 
     let acquiredStream: MediaStream | null = null;
     let lastError: unknown = null;
@@ -405,6 +403,31 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       }
       setCameraReady(false);
       return;
+    }
+
+    // Request continuous autofocus, auto-exposure, and auto-white-balance when supported for sharper video
+    const primaryTrack = acquiredStream.getVideoTracks()[0];
+    if (primaryTrack && typeof primaryTrack.applyConstraints === 'function') {
+      try {
+        const caps = (primaryTrack.getCapabilities?.() || {}) as Record<string, unknown>;
+        const advanced: Record<string, unknown> = {};
+        if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+          advanced.focusMode = 'continuous';
+        }
+        if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes('continuous')) {
+          advanced.exposureMode = 'continuous';
+        }
+        if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('continuous')) {
+          advanced.whiteBalanceMode = 'continuous';
+        }
+        if (Object.keys(advanced).length > 0) {
+          await primaryTrack.applyConstraints({
+            advanced: [advanced as MediaTrackConstraintSet],
+          });
+        }
+      } catch {
+        // Ignore unsupported camera hardware constraints cleanly
+      }
     }
 
     streamRef.current = acquiredStream;
@@ -467,9 +490,9 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       setTimeout(() => setFlashPulse(false), 260);
     }
 
-    const rawW = videoEl.videoWidth || 720;
-    const rawH = videoEl.videoHeight || 1280;
-    const maxDim = dataSaver ? 960 : 1920;
+    const rawW = videoEl.videoWidth || 1080;
+    const rawH = videoEl.videoHeight || 1920;
+    const maxDim = 1920;
     const scaleDown = Math.min(1, maxDim / Math.max(rawW, rawH));
     const w = Math.round(rawW * scaleDown);
     const h = Math.round(rawH * scaleDown);
@@ -478,6 +501,8 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
 
     if (duetSourceVideo) {
       const halfW = Math.floor(w / 2);
@@ -522,11 +547,15 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
     canvas.toBlob(
       (blob) => {
         if (!blob) return;
-        const url = URL.createObjectURL(blob);
+        const photoFile = new File([blob], `spark-photo-${Date.now()}.jpg`, {
+          type: 'image/jpeg',
+        });
+        const url = URL.createObjectURL(photoFile);
         soundEngine.stop();
         setPlayingSoundId(null);
         onCaptureComplete({
           mediaUrl: url,
+          sourceFile: photoFile,
           isVideoFile: false,
           filterId: selectedFilter,
           soundId: selectedSound?.id,
@@ -538,13 +567,13 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
           originalVolume,
           soundStartSec,
           playbackRate: 1,
-          qualityLabel: dataSaver ? '720p Data Saver' : '1080p HD',
+          qualityLabel: '1080p Full HD',
           overlays,
           duetFromCreatorHandle: duetSourceVideo?.creatorHandle,
         });
       },
       'image/jpeg',
-      dataSaver ? 0.76 : 0.92
+      0.92
     );
   };
 
@@ -592,6 +621,8 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
         canvas.height = vh;
         const ctx = canvas.getContext('2d');
         if (ctx) {
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
           let tick = 0;
           const renderFrame = () => {
             tick += 1;
@@ -637,7 +668,7 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
             canvasRafRef.current = requestAnimationFrame(renderFrame);
           };
           renderFrame();
-          const canvasStream = canvas.captureStream(dataSaver ? 24 : 30);
+          const canvasStream = canvas.captureStream(30);
           const audioTracks = rawStream.getAudioTracks();
           streamToRecord = new MediaStream([
             ...canvasStream.getVideoTracks(),
@@ -667,8 +698,8 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       try {
         recorder = new MediaRecorder(streamToRecord, {
           ...(supportedMime ? { mimeType: supportedMime } : {}),
-          videoBitsPerSecond: dataSaver ? 1_800_000 : 8_000_000,
-          audioBitsPerSecond: dataSaver ? 96_000 : 192_000,
+          videoBitsPerSecond: 12_000_000,
+          audioBitsPerSecond: 192_000,
         });
       } catch {
         recorder = supportedMime
@@ -687,12 +718,16 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
         soundEngine.stop();
         setPlayingSoundId(null);
         setIsRecording(false);
-        const blob = new Blob(recordedChunksRef.current, {
-          type: supportedMime || 'video/webm',
+        const mimeType = supportedMime || 'video/webm';
+        const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+        const blob = new Blob(recordedChunksRef.current, { type: mimeType });
+        const videoFile = new File([blob], `spark-camera-${Date.now()}.${ext}`, {
+          type: mimeType,
         });
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(videoFile);
         onCaptureComplete({
           mediaUrl: url,
+          sourceFile: videoFile,
           isVideoFile: true,
           filterId: shouldComposite ? 'none' : selectedFilter,
           soundId: selectedSound?.id,
@@ -704,7 +739,7 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
           originalVolume,
           soundStartSec,
           playbackRate: speed,
-          qualityLabel: dataSaver ? '720p Data Saver' : '1080p HD',
+          qualityLabel: '1080p Full HD',
           overlays,
           duetFromCreatorHandle: duetSourceVideo?.creatorHandle,
         });
@@ -786,9 +821,10 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       file.type.startsWith('video/') ||
       /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
 
-    const finalizeCapture = () => {
+    const finalizeCapture = (durSec?: number) => {
       soundEngine.stop();
       setPlayingSoundId(null);
+      const needsAutoCut = Boolean(durSec && durSec > 360);
       onCaptureComplete({
         mediaUrl: url,
         sourceFile: file,
@@ -806,6 +842,13 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
         qualityLabel: '1080p HD',
         overlays,
         duetFromCreatorHandle: duetSourceVideo?.creatorHandle,
+        ...(needsAutoCut
+          ? {
+              trimStartSec: 0,
+              trimEndSec: 360,
+              originalDurationSec: durSec,
+            }
+          : {}),
       });
     };
 
@@ -814,16 +857,12 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
       return;
     }
 
-    // Validate max 6 minutes (360 seconds)
+    // Auto-cut videos longer than 6 minutes (360 seconds) to the 360s limit
     const probe = document.createElement('video');
     probe.preload = 'metadata';
     probe.onloadedmetadata = () => {
-      if (Number.isFinite(probe.duration) && probe.duration > 360) {
-        URL.revokeObjectURL(url);
-        setCameraError('Video is longer than 6 minutes. Please pick a video up to 6:00.');
-        return;
-      }
-      finalizeCapture();
+      const dur = probe.duration;
+      finalizeCapture(Number.isFinite(dur) && dur > 0 ? dur : undefined);
     };
     probe.onerror = () => {
       finalizeCapture();
@@ -894,9 +933,9 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
           )}
         </div>
 
-        {/* Soft Beautify Skin-Glow Layer */}
+        {/* Soft Beautify Skin-Glow Layer (crisp, no blur) */}
         {cameraReady && beautifyOn && (
-          <div className="absolute inset-0 pointer-events-none backdrop-blur-[0.6px] bg-rose-100/5" />
+          <div className="absolute inset-0 pointer-events-none bg-rose-100/5" />
         )}
 
         {/* Screen Ring-Light Flash Overlay when Flash is On */}

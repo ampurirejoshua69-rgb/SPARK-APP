@@ -73,55 +73,6 @@
         "services": []
       },
       {
-        "id": "user-demo",
-        "name": "Joshua Demo",
-        "handle": "@joshua.spark",
-        "phone": "+256770100200",
-        "role": "creator",
-        "country": "Uganda",
-        "avatar": "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
-        "bio": "Creative producer, brand strategist & live host on SPARK. Open for collaborations and direct bookings.",
-        "skills": [
-          "Creative Direction",
-          "Brand Promos",
-          "Live Hosting"
-        ],
-        "rating": 4.9,
-        "reviewsCount": 27,
-        "followersCount": 1420,
-        "followingIds": [
-          "creator-zara",
-          "creator-kato"
-        ],
-        "savedVideoIds": [
-          "vid-1",
-          "vid-2"
-        ],
-        "coins": 1500,
-        "diamonds": 750,
-        "totalGiftsReceived": 4,
-        "online": true,
-        "lastSeen": "Online",
-        "isVerified": true,
-        "businessDescription": "SPARK Creative Studio & Brand Production.\n\nWe handle commercial video shoots, product launch direction, live event hosting, and creator talent management across East Africa. Message us anytime for custom packages, studio dates, and rates.",
-        "businessLocation": "Acacia Avenue, Kololo · Kampala, Uganda",
-        "businessPhotos": [
-          "/src/assets/images/creator_fashion_kampala_1796742346048.jpg",
-          "/src/assets/images/creator_music_studio_1796742346053.jpg"
-        ],
-        "blockedUserIds": [],
-        "services": [],
-        "verifiedJobsCount": 0,
-        "realEarningsUgx": 0,
-        "e2ePublicKey": {
-          "kty": "EC",
-          "crv": "P-256",
-          "x": "MnIO2IP3TRCkKEKg1IbFtccCLturaXs9afzAqBdGud0",
-          "y": "Jek9I2TWT1RZHY9aexXVKDEPHq-DQZ3W_Trs3QiA6Zo",
-          "ext": true
-        }
-      },
-      {
         "id": "creator-zara",
         "name": "Zara K.",
         "handle": "@zara.moves",
@@ -468,18 +419,15 @@
         "isVideoFile": false
       },
       {
-        "id": "vid-1797000651659",
+        "id": "vid-test-perm-1797244511032",
         "creatorId": "user-demo",
-        "title": "Talented",
-        "caption": "Talented",
+        "title": "perm test",
+        "caption": "perm test",
         "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
+          "#spark"
         ],
         "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_720,q_auto:good,vc_h264,w_1280/v1797244431/spark/videos/h3ompgo0tstzs3c5zior.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/c_limit,h_720,q_auto:good,vc_h264,w_1280/v1797244431/spark/videos/h3ompgo0tstzs3c5zior.jpg",
+        "mediaUrl": "https://res.cloudinary.com/test.mp4",
         "isVideoFile": true,
         "likesCount": 0,
         "viewsCount": 0,
@@ -488,114 +436,13 @@
         "comments": [],
         "createdAt": "Recently",
         "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244431/spark/videos/h3ompgo0tstzs3c5zior.mp4"
-      },
-      {
-        "id": "vid-1796998380999",
-        "creatorId": "user-demo",
-        "title": "Future if Ai",
-        "caption": "Future if Ai",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_720,q_auto:good,vc_h264,w_1280/v1797244434/spark/videos/vpis4mk3udribtbmszly.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/c_limit,h_720,q_auto:good,vc_h264,w_1280/v1797244434/spark/videos/vpis4mk3udribtbmszly.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244434/spark/videos/vpis4mk3udribtbmszly.mp4"
-      },
-      {
-        "id": "vid-1797096314354",
-        "creatorId": "user-demo",
-        "title": "Different people",
-        "caption": "Different people",
-        "hashtags": [
-          "#spark",
-          "#kampala",
-          "#uganda",
-          "#Trending"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/v1797244451/spark/videos/awyonyfxhkfnwgbkk7dw.mp4",
-        "coverUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/v1797244451/spark/videos/awyonyfxhkfnwgbkk7dw.jpg",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "fallbackMediaUrl": "https://res.cloudinary.com/onmpwn3k/video/upload/c_limit,h_480,q_auto:good,vc_h264,w_854/v1797244451/spark/videos/awyonyfxhkfnwgbkk7dw.mp4"
+        "soundVolume": 85,
+        "originalVolume": 100,
+        "soundStartSec": 0
       }
     ],
     "stories": [],
-    "chats": [
-      {
-        "id": "chat-zara",
-        "participantId": "creator-zara",
-        "lastMessage": "Yes! I am free this Friday for the video shoot.",
-        "lastMessageTime": "10:42",
-        "unreadCount": 1,
-        "messages": [
-          {
-            "id": "m-1",
-            "senderId": "user-demo",
-            "text": "Hi, I want to do BUSINESS with you. Are you available?",
-            "timestamp": "10:38",
-            "isHireStarter": true,
-            "status": "read"
-          },
-          {
-            "id": "m-2",
-            "senderId": "creator-zara",
-            "text": "Hi Joshua! Yes! I am free this Friday for the video shoot. Let me know the location and track.",
-            "timestamp": "10:42",
-            "status": "read"
-          }
-        ],
-        "participantIds": [
-          "user-demo",
-          "creator-zara"
-        ]
-      },
-      {
-        "id": "chat-kato",
-        "participantId": "creator-kato",
-        "lastMessage": "I can send a 30s beat preview in 20 minutes.",
-        "lastMessageTime": "Yesterday",
-        "unreadCount": 0,
-        "messages": [
-          {
-            "id": "m-3",
-            "senderId": "user-demo",
-            "text": "Hey Kato, loved the booth session! Can we collaborate on a 30s brand intro?",
-            "timestamp": "Yesterday",
-            "status": "read"
-          },
-          {
-            "id": "m-4",
-            "senderId": "creator-kato",
-            "text": "I can send a 30s beat preview in 20 minutes.",
-            "timestamp": "Yesterday",
-            "status": "read"
-          }
-        ],
-        "participantIds": [
-          "user-demo",
-          "creator-kato"
-        ]
-      }
-    ],
+    "chats": [],
     "liveStreams": [
       {
         "id": "live-1797152727762",
@@ -1498,7 +1345,6 @@
     "uploadedSounds": []
   },
   "userPasswordHashes": {
-    "user-demo": "c82a8f6ffb0e31e0ae37073984f9edf3:c8d58fb96e3bb636bbdc3e37acb261ca3d92e86032c7f331d3ec4cc536bc333563299ccc277691bbddccad364c42c81c8796f91fa9f3795fc039d28ce8e8ba12",
     "user-1797152712686-82cb": "619ed2b408347c81a5312312f160c883:9b492bf0b54388916ac28817df08e056660564752450016f50df3cc0ff159fd47d9fa211a9600a647e7fadd7e5b8fa96a6f122a434eb4ea25bc98f911b4eb3e2",
     "user-1797152712826-c567": "751a8998c69bef3592898f3e12500c4e:56d24de37e3a83f932838e2272fd00ec9cd54b8c74167d3ddd596e516580d4e33a22bbea73167469f8694556188804a9b5d99922df851b8fb992798e95699a49"
   },

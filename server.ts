@@ -877,7 +877,7 @@ async function startServer() {
         let r = await fetch(
           `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?id=eq.${encodeURIComponent(
             cleanId
-          )}&select=id,user_id,video_url,caption,hashtags,music,sound_id,sound_preview_url,sound_duration_sec,sound_volume,original_volume,sound_start_sec,cover_url,likes,views&limit=1`,
+          )}&select=id,user_id,video_url,caption,hashtags,music,cover_url,likes,views,country&limit=1`,
           {
             headers: {
               apikey: supaKey,
@@ -906,18 +906,13 @@ async function startServer() {
             caption?: string;
             hashtags?: string[] | string | null;
             music?: string | null;
-            sound_id?: string | null;
-            sound_preview_url?: string | null;
-            sound_duration_sec?: number | null;
-            sound_volume?: number | null;
-            original_volume?: number | null;
-            sound_start_sec?: number | null;
+            country?: string | null;
             cover_url?: string | null;
             likes?: number | null;
             views?: number | null;
           }>;
           const row = rows[0];
-          if (row) {
+          if (row && !row.id.startsWith('vid-test-') && row.user_id !== 'user-demo') {
             const tags = Array.isArray(row.hashtags)
               ? row.hashtags
               : typeof row.hashtags === 'string' && row.hashtags.trim()
@@ -926,13 +921,15 @@ async function startServer() {
             const musicLabel = (row.music || 'No music').trim();
             const matchedUploaded = (db.state.uploadedSounds || []).find(
               (s) =>
-                (row.sound_id && s.id === row.sound_id) ||
                 musicLabel.toLowerCase() === `${s.title} - ${s.artist}`.toLowerCase() ||
                 musicLabel.toLowerCase() === s.title.toLowerCase()
             );
             const supaVideo: VideoPost = {
               id: row.id,
               creatorId: row.user_id,
+              ...(typeof row.country === 'string' && row.country.trim()
+                ? { country: row.country.trim() as CountryCode }
+                : {}),
               title: (row.caption || 'SPARK Video').slice(0, 60),
               caption: row.caption || '',
               hashtags: tags,
@@ -946,19 +943,13 @@ async function startServer() {
               sharesCount: 0,
               comments: [],
               createdAt: 'Recently',
-              soundId: row.sound_id || matchedUploaded?.id || undefined,
+              soundId: matchedUploaded?.id || undefined,
               soundName: musicLabel || 'No music',
-              soundPreviewUrl:
-                (row.sound_preview_url && isSafeMediaUrl(row.sound_preview_url)
-                  ? row.sound_preview_url
-                  : matchedUploaded?.previewUrl) || undefined,
-              soundDurationSec:
-                (typeof row.sound_duration_sec === 'number' && row.sound_duration_sec > 0
-                  ? row.sound_duration_sec
-                  : matchedUploaded?.durationSec) || undefined,
-              soundVolume: typeof row.sound_volume === 'number' ? row.sound_volume : 85,
-              originalVolume: typeof row.original_volume === 'number' ? row.original_volume : 100,
-              soundStartSec: typeof row.sound_start_sec === 'number' ? row.sound_start_sec : 0,
+              soundPreviewUrl: matchedUploaded?.previewUrl || undefined,
+              soundDurationSec: matchedUploaded?.durationSec || undefined,
+              soundVolume: 85,
+              originalVolume: 100,
+              soundStartSec: 0,
             };
             const rawCreator = db.state.users.find((u) => u.id === row.user_id);
             return {
@@ -1026,84 +1017,7 @@ async function startServer() {
     res.status(404).end();
   });
 
-  app.get('/api/videos/raw-download', async (req, res) => {
-    const rawUrl = String(req.query.url || '').trim();
-    const rawFilename = String(req.query.filename || 'spark-video.mp4')
-      .replace(/[^a-zA-Z0-9._-]/g, '_')
-      .slice(0, 80);
-    if (!rawUrl) {
-      res.status(400).json({ error: 'Missing url parameter.' });
-      return;
-    }
-
-    // Serve local static asset paths safely if requested via proxy
-    if (rawUrl.startsWith('/assets/') || rawUrl.startsWith('/src/assets/')) {
-      const cleanRel = rawUrl.replace(/^\/+/, '');
-      const baseRoot = rawUrl.startsWith('/src/')
-        ? path.resolve(process.cwd(), 'src', 'assets')
-        : path.resolve(process.cwd(), 'public', 'assets');
-      const targetFile = path.resolve(
-        rawUrl.startsWith('/src/')
-          ? path.resolve(process.cwd(), cleanRel)
-          : path.resolve(process.cwd(), 'public', cleanRel)
-      );
-      if (targetFile.startsWith(baseRoot + path.sep) && fs.existsSync(targetFile)) {
-        res.setHeader('Content-Disposition', `attachment; filename="${rawFilename}"`);
-        res.sendFile(targetFile);
-        return;
-      }
-      res.status(404).json({ error: 'Asset not found.' });
-      return;
-    }
-
-    let parsed: URL;
-    try {
-      parsed = new URL(rawUrl);
-    } catch {
-      res.status(400).json({ error: 'Invalid media URL.' });
-      return;
-    }
-
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      res.status(400).json({ error: 'Unsupported URL protocol.' });
-      return;
-    }
-
-    // Block SSRF to localhost / private network hosts
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '0.0.0.0' ||
-      host === '::1' ||
-      host.startsWith('10.') ||
-      host.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal')
-    ) {
-      res.status(403).json({ error: 'Blocked private network URL.' });
-      return;
-    }
-
-    try {
-      const upstream = await fetch(parsed.toString());
-      if (!upstream.ok) {
-        res.status(502).json({ error: `Upstream returned ${upstream.status}` });
-        return;
-      }
-      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
-      const contentLen = upstream.headers.get('content-length');
-      const arrayBuf = await upstream.arrayBuffer();
-      res.setHeader('Content-Type', contentType);
-      if (contentLen) res.setHeader('Content-Length', contentLen);
-      res.setHeader('Content-Disposition', `attachment; filename="${rawFilename}"`);
-      res.setHeader('Cache-Control', 'no-store');
-      res.send(Buffer.from(arrayBuf));
-    } catch {
-      res.status(502).json({ error: 'Could not fetch remote media.' });
-    }
-  });
+  // Video export & streaming raw-download routes are mounted via registerVideoExportRoutes(app)
 
   // Expose public Cloudinary config (never exposes API secret or key)
   app.get('/api/media/config', (_req, res) => {
@@ -1310,7 +1224,11 @@ async function startServer() {
     let coverUrl = hasCover ? `/uploads/${coverFilename}` : undefined;
 
     onStage?.('uploading_cloudinary', 97);
-    const cloudVideo = await uploadVideoToCloudinary(finalPath);
+    let cloudVideo = await uploadVideoToCloudinary(finalPath);
+    if (!cloudVideo?.secureUrl && cloudinaryReady) {
+      await new Promise((r) => setTimeout(r, 1500));
+      cloudVideo = await uploadVideoToCloudinary(finalPath);
+    }
     if (cloudVideo?.secureUrl) {
       url = cloudVideo.secureUrl;
       fallbackMediaUrl = cloudVideo.preview480Url || buildCloudinary480pFallback(cloudVideo.secureUrl);
@@ -2378,6 +2296,11 @@ async function startServer() {
         (typeof meta.country === 'string' && meta.country.trim()
           ? (meta.country.trim().slice(0, 64) as CountryCode)
           : 'Uganda');
+      const isGooglePhotoUrl = (val: unknown): boolean => {
+        if (typeof val !== 'string') return false;
+        const lower = val.trim().toLowerCase();
+        return lower.includes('googleusercontent.com') || lower.includes('ggpht.com');
+      };
       const isAllowedAvatarUrl = (val: unknown): val is string => {
         if (!isSafeMediaUrl(val)) return false;
         const trimmed = val.trim();
@@ -2386,11 +2309,10 @@ async function startServer() {
         }
         return trimmed.length <= 2048;
       };
-      const requestedAvatar =
-        (isAllowedAvatarUrl(body.avatarUrl) && body.avatarUrl.trim()) ||
-        (isAllowedAvatarUrl(meta.avatar_url) && meta.avatar_url.trim()) ||
-        (isAllowedAvatarUrl(meta.picture) && meta.picture.trim()) ||
-        '';
+      const explicitAvatar =
+        isAllowedAvatarUrl(body.avatarUrl) && !isGooglePhotoUrl(body.avatarUrl)
+          ? body.avatarUrl.trim()
+          : '';
 
       if (!found) {
         const cleanName =
@@ -2424,7 +2346,7 @@ async function startServer() {
           email: cleanEmail || undefined,
           role: userRole,
           country: preferredCountry,
-          avatar: requestedAvatar,
+          avatar: explicitAvatar,
           bio:
             userRole === 'creator'
               ? 'New creator on SPARK. Available for bookings and collaborations!'
@@ -2484,11 +2406,15 @@ async function startServer() {
         if (typeof body.country === 'string' && body.country.trim()) {
           found.country = body.country.trim().slice(0, 64);
         }
-        if (requestedAvatar) {
-          found.avatar = requestedAvatar;
+        if (body.role === 'hirer' || body.role === 'creator') {
+          found.role = body.role;
+        }
+        if (explicitAvatar) {
+          found.avatar = explicitAvatar;
         } else if (
           found.avatar &&
-          found.avatar.startsWith('/src/assets/images/creator_')
+          (found.avatar.startsWith('/src/assets/images/creator_') ||
+            isGooglePhotoUrl(found.avatar))
         ) {
           found.avatar = '';
         }
@@ -2627,9 +2553,15 @@ async function startServer() {
         ? body.fallbackMediaUrl
         : buildCloudinary480pFallback(body.mediaUrl);
 
+    const creatorCountry =
+      (typeof body.country === 'string' && body.country.trim()) ||
+      db.state.users.find((u) => u.id === userId)?.country ||
+      'Uganda';
+
     const newVideo: VideoPost = {
       id: body.id || `vid-${Date.now()}`,
       creatorId: userId,
+      country: creatorCountry as CountryCode,
       title: String(body.title || body.caption || 'SPARK Video').slice(0, 60),
       caption: String(body.caption || '').slice(0, 500),
       hashtags: Array.isArray(body.hashtags)
@@ -2720,14 +2652,19 @@ async function startServer() {
       saveStore(db);
       broadcastAll('video:created', newVideo);
 
-      // Mirror post with Cloudinary secure_url + full sound metadata directly into Supabase videos table
+      // Mirror post directly into Supabase public.videos only when not already in Supabase Storage
       const sbUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
       const sbKey =
         process.env.VITE_SUPABASE_ANON_KEY ||
         process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
         process.env.SUPABASE_PUBLISHABLE_KEY ||
         process.env.SUPABASE_ANON_KEY;
-      if (sbUrl && sbKey && /^https?:\/\//i.test(newVideo.mediaUrl)) {
+      if (
+        sbUrl &&
+        sbKey &&
+        /^https?:\/\//i.test(newVideo.mediaUrl) &&
+        !isSupabaseStorageMediaUrl(newVideo.mediaUrl)
+      ) {
         const baseSbBody = {
           id: newVideo.id,
           user_id: newVideo.creatorId,
@@ -2740,34 +2677,20 @@ async function startServer() {
           views: newVideo.viewsCount || 0,
           created_at: new Date().toISOString(),
         };
-        const extSbBody = {
+        const withCountrySbBody = {
           ...baseSbBody,
-          sound_id: newVideo.soundId || null,
-          sound_preview_url:
-            newVideo.soundPreviewUrl && !newVideo.soundPreviewUrl.startsWith('blob:')
-              ? newVideo.soundPreviewUrl
-              : null,
-          sound_duration_sec:
-            typeof newVideo.soundDurationSec === 'number' && newVideo.soundDurationSec > 0
-              ? Math.round(newVideo.soundDurationSec)
-              : null,
-          sound_volume:
-            typeof newVideo.soundVolume === 'number' ? Math.round(newVideo.soundVolume) : 85,
-          original_volume:
-            typeof newVideo.originalVolume === 'number' ? Math.round(newVideo.originalVolume) : 100,
-          sound_start_sec:
-            typeof newVideo.soundStartSec === 'number' ? Math.max(0, Math.round(newVideo.soundStartSec)) : 0,
+          country: newVideo.country || 'Uganda',
         };
         const sbHeaders = {
           apikey: sbKey,
           Authorization: `Bearer ${sbKey}`,
           'Content-Type': 'application/json',
-          Prefer: 'resolution=merge-duplicates',
+          Prefer: 'resolution=ignore-duplicates',
         };
         fetch(`${sbUrl.replace(/\/+$/, '')}/rest/v1/videos`, {
           method: 'POST',
           headers: sbHeaders,
-          body: JSON.stringify(extSbBody),
+          body: JSON.stringify(withCountrySbBody),
         })
           .then((sbRes) => {
             if (!sbRes.ok) {
@@ -5678,7 +5601,7 @@ export class ErrorOverlay extends HTMLElement {}
       Authorization: `Bearer ${supaKey}`,
     };
     fetch(
-      `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?select=id,user_id,video_url,caption,hashtags,music,sound_id,sound_preview_url,sound_duration_sec,sound_volume,original_volume,sound_start_sec,cover_url,likes,views&order=created_at.desc&limit=50`,
+      `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?select=id,user_id,video_url,caption,hashtags,music,cover_url,likes,views,country&order=created_at.desc&limit=50`,
       { headers: supaHeaders }
     )
       .then(async (r) => {
@@ -5700,31 +5623,29 @@ export class ErrorOverlay extends HTMLElement {}
           id: string;
           user_id: string;
           video_url: string;
+          country?: string | null;
           caption?: string;
           hashtags?: string[] | string | null;
           music?: string | null;
-          sound_id?: string | null;
-          sound_preview_url?: string | null;
-          sound_duration_sec?: number | null;
-          sound_volume?: number | null;
-          original_volume?: number | null;
-          sound_start_sec?: number | null;
           cover_url?: string | null;
           likes?: number | null;
           views?: number | null;
         }>) {
-          if (!row?.id || !row?.video_url) continue;
+          if (
+            !row?.id ||
+            !row?.video_url ||
+            row.id.startsWith('vid-test-') ||
+            row.user_id === 'user-demo' ||
+            /res\.cloudinary\.com\/test\.mp4/i.test(row.video_url)
+          ) {
+            continue;
+          }
           const existingVid = db.state.videos.find((v) => v.id === row.id);
           if (existingVid) {
-            if (!existingVid.soundPreviewUrl && row.sound_preview_url && isSafeMediaUrl(row.sound_preview_url)) {
-              existingVid.soundPreviewUrl = row.sound_preview_url;
+            if (!existingVid.country && typeof row.country === 'string' && row.country.trim()) {
+              existingVid.country = row.country.trim() as CountryCode;
               changed = true;
             }
-            if (!existingVid.soundId && row.sound_id) {
-              existingVid.soundId = row.sound_id;
-              changed = true;
-            }
-            // If local store already has Cloudinary URL while Supabase still has Supabase Storage URL, sync Supabase
             if (
               /res\.cloudinary\.com\//i.test(existingVid.mediaUrl) &&
               isSupabaseStorageMediaUrl(row.video_url)
@@ -5746,13 +5667,15 @@ export class ErrorOverlay extends HTMLElement {}
           const musicLabel = (row.music || 'No music').trim();
           const matchedUploaded = (db.state.uploadedSounds || []).find(
             (s) =>
-              (row.sound_id && s.id === row.sound_id) ||
               musicLabel.toLowerCase() === `${s.title} - ${s.artist}`.toLowerCase() ||
               musicLabel.toLowerCase() === s.title.toLowerCase()
           );
           db.state.videos.push({
             id: row.id,
             creatorId: row.user_id || '',
+            ...(typeof row.country === 'string' && row.country.trim()
+              ? { country: row.country.trim() as CountryCode }
+              : {}),
             title: (row.caption || 'SPARK Video').slice(0, 60),
             caption: row.caption || '',
             hashtags: tags,
@@ -5767,19 +5690,13 @@ export class ErrorOverlay extends HTMLElement {}
             sharesCount: 0,
             comments: [],
             createdAt: 'Recently',
-            soundId: row.sound_id || matchedUploaded?.id || undefined,
+            soundId: matchedUploaded?.id || undefined,
             soundName: musicLabel || 'No music',
-            soundPreviewUrl:
-              (row.sound_preview_url && isSafeMediaUrl(row.sound_preview_url)
-                ? row.sound_preview_url
-                : matchedUploaded?.previewUrl) || undefined,
-            soundDurationSec:
-              (typeof row.sound_duration_sec === 'number' && row.sound_duration_sec > 0
-                ? row.sound_duration_sec
-                : matchedUploaded?.durationSec) || undefined,
-            soundVolume: typeof row.sound_volume === 'number' ? row.sound_volume : 85,
-            originalVolume: typeof row.original_volume === 'number' ? row.original_volume : 100,
-            soundStartSec: typeof row.sound_start_sec === 'number' ? row.sound_start_sec : 0,
+            soundPreviewUrl: matchedUploaded?.previewUrl || undefined,
+            soundDurationSec: matchedUploaded?.durationSec || undefined,
+            soundVolume: 85,
+            originalVolume: 100,
+            soundStartSec: 0,
           });
           existingIds.add(row.id);
           changed = true;

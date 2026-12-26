@@ -62,25 +62,66 @@ async function requestJson<T>(
     headers['x-spark-admin-token'] = adminToken;
   }
 
-  const res = await fetch(url, {
-    ...options,
-    headers,
-  });
+  const method = String(options.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' ? 3 : 1;
+  let lastError: unknown = null;
 
-  const data = (await res.json().catch(() => ({}))) as T & {
-    error?: string;
-    canClaimFirstRun?: boolean;
-  };
-  if (!res.ok) {
-    const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
-      status?: number;
-      canClaimFirstRun?: boolean;
-    };
-    err.status = res.status;
-    err.canClaimFirstRun = data.canClaimFirstRun;
-    throw err;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timeoutId =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 15_000)
+        : null;
+    try {
+      const res = await fetch(url, {
+        ...options,
+        headers,
+        signal: options.signal || controller.signal,
+      });
+
+      const data = (await res.json().catch(() => ({}))) as T & {
+        error?: string;
+        canClaimFirstRun?: boolean;
+      };
+      if (!res.ok) {
+        const retryableStatus = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+        if (retryableStatus && attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 900 * attempt));
+          continue;
+        }
+        const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+          status?: number;
+          canClaimFirstRun?: boolean;
+        };
+        err.status = res.status;
+        err.canClaimFirstRun = data.canClaimFirstRun;
+        throw err;
+      }
+      return data;
+    } catch (err) {
+      lastError = err;
+      const errStatus = (err as { status?: number })?.status;
+      if (typeof errStatus === 'number' && errStatus >= 400 && errStatus < 500 && errStatus !== 429) {
+        throw err;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 900 * attempt));
+        continue;
+      }
+    } finally {
+      if (timeoutId !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timeoutId);
+      }
+    }
   }
-  return data;
+
+  if (lastError instanceof Error) {
+    if (lastError.name === 'AbortError') {
+      throw new Error('Request timed out on slow connection. Please try again.');
+    }
+    throw lastError;
+  }
+  throw new Error('Network request failed.');
 }
 
 export const api = {
@@ -156,8 +197,20 @@ class SparkRealtimeManager {
   private ws: WebSocket | null = null;
   private listeners = new Set<WsEventHandler>();
   private reconnectTimer: number | null = null;
+  private reconnectAttempts = 0;
+  private onlineBound = false;
   private shouldStayConnected = false;
   public myClientId: string | null = null;
+
+  private handleBrowserOnline = () => {
+    if (!this.shouldStayConnected) return;
+    this.reconnectAttempts = 0;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.connect();
+  };
 
   subscribe(handler: WsEventHandler): () => void {
     this.listeners.add(handler);
@@ -181,6 +234,13 @@ class SparkRealtimeManager {
   connect(): void {
     if (typeof window === 'undefined') return;
     this.shouldStayConnected = true;
+    if (!this.onlineBound) {
+      window.addEventListener('online', this.handleBrowserOnline);
+      this.onlineBound = true;
+    }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return;
+    }
     if (
       this.ws &&
       (this.ws.readyState === WebSocket.OPEN ||
@@ -195,6 +255,7 @@ class SparkRealtimeManager {
     this.ws = ws;
 
     ws.onopen = () => {
+      this.reconnectAttempts = 0;
       if (authToken) {
         this.authenticate(authToken);
       }
@@ -221,19 +282,26 @@ class SparkRealtimeManager {
       this.ws = null;
       this.myClientId = null;
       if (this.shouldStayConnected && this.reconnectTimer === null) {
+        this.reconnectAttempts += 1;
+        const delayMs = Math.min(15_000, 2000 * Math.pow(2, Math.min(3, this.reconnectAttempts - 1)));
         this.reconnectTimer = window.setTimeout(() => {
           this.reconnectTimer = null;
           this.connect();
-        }, 2000);
+        }, delayMs);
       }
     };
   }
 
   disconnect(): void {
     this.shouldStayConnected = false;
+    this.reconnectAttempts = 0;
     if (this.reconnectTimer !== null) {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (typeof window !== 'undefined' && this.onlineBound) {
+      window.removeEventListener('online', this.handleBrowserOnline);
+      this.onlineBound = false;
     }
     this.ws?.close();
     this.ws = null;

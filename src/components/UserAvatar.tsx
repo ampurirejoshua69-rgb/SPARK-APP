@@ -34,12 +34,23 @@ export function resolveSupabaseDisplayName(
   return 'User';
 }
 
+export function isGooglePhotoUrl(url?: string | null): boolean {
+  const trimmed = (url || '').trim().toLowerCase();
+  if (!trimmed) return false;
+  return (
+    trimmed.includes('googleusercontent.com') ||
+    trimmed.includes('ggpht.com')
+  );
+}
+
 export function resolveSupabaseAvatarUrl(
   user?: {
     user_metadata?: Record<string, unknown> | null;
   } | null
 ): string {
   const meta = (user?.user_metadata || {}) as Record<string, unknown>;
+  // Never return Google photo metadata for business accounts
+  if (meta.role === 'hirer') return '';
   if (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) {
     return meta.avatar_url.trim();
   }

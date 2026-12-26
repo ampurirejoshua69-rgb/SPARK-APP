@@ -417,45 +417,21 @@ function scoreVideo(
   return score;
 }
 
-/**
- * Ranks videos according to the TikTok For You algorithm:
- * - Filters out blocked/hidden creators and "Not Interested" videos
- * - Boosts videos matching >10s watch sessions, likes, and followed accounts
- * - Interleaves followed-creator videos naturally alongside topic-matched videos
- * - Enforces diversity (no same creator back-to-back, max 2 consecutive same topic)
- */
-export function rankVideosForYou(
+export interface FeedCountryContext {
+  viewerCountry?: string;
+  creatorCountryById?: Record<string, string | undefined>;
+}
+
+export function normalizeCountryName(country?: string | null): string {
+  return (country || '').trim().toLowerCase();
+}
+
+function buildDiverseQueue(
   videos: VideoPost[],
-  _currentUserId?: string,
-  userPrefs?: RecommendationPreferences,
-  followingIds: string[] = []
+  followingSet: Set<string>
 ): VideoPost[] {
-  const prefs = userPrefs || loadRecommendationPreferences();
-  const followingSet = new Set(followingIds);
-
-  const eligible = videos.filter((v) => {
-    if (prefs.blockedCreatorIds.includes(v.creatorId)) return false;
-    if (prefs.hiddenCreatorIds.includes(v.creatorId)) return false;
-    if (prefs.notInterestedVideoIds.includes(v.id)) return false;
-    return true;
-  });
-
-  if (eligible.length <= 1) return eligible;
-
-  const counts = new Map<string, number>();
-  eligible.forEach((v) => {
-    counts.set(v.creatorId, (counts.get(v.creatorId) || 0) + 1);
-  });
-
-  const scored = eligible.map((video) => ({
-    video,
-    score: scoreVideo(video, prefs, counts, followingSet),
-  }));
-
-  scored.sort((a, b) => b.score - a.score);
-
   const ranked: VideoPost[] = [];
-  const remaining = scored.map((s) => s.video);
+  const remaining = [...videos];
 
   while (remaining.length > 0) {
     let candidateIndex = 0;
@@ -497,6 +473,118 @@ export function rankVideosForYou(
   }
 
   return ranked;
+}
+
+/**
+ * Ranks videos according to the TikTok For You algorithm:
+ * - Filters out blocked/hidden creators and "Not Interested" videos
+ * - Boosts videos matching >10s watch sessions, likes, and followed accounts
+ * - When viewerCountry is provided, mixes ~80% local posts (4) with ~20% trending/other-country posts (1)
+ * - Never leaves the feed empty: fills from the other pool whenever one pool runs out
+ * - Enforces diversity (no same creator back-to-back, max 2 consecutive same topic)
+ */
+export function rankVideosForYou(
+  videos: VideoPost[],
+  _currentUserId?: string,
+  userPrefs?: RecommendationPreferences,
+  followingIds: string[] = [],
+  countryContext?: FeedCountryContext
+): VideoPost[] {
+  const prefs = userPrefs || loadRecommendationPreferences();
+  const followingSet = new Set(followingIds);
+
+  const eligible = videos.filter((v) => {
+    if (prefs.blockedCreatorIds.includes(v.creatorId)) return false;
+    if (prefs.hiddenCreatorIds.includes(v.creatorId)) return false;
+    if (prefs.notInterestedVideoIds.includes(v.id)) return false;
+    return true;
+  });
+
+  if (eligible.length <= 1) return eligible;
+
+  const counts = new Map<string, number>();
+  eligible.forEach((v) => {
+    counts.set(v.creatorId, (counts.get(v.creatorId) || 0) + 1);
+  });
+
+  const scored = eligible.map((video) => ({
+    video,
+    score: scoreVideo(video, prefs, counts, followingSet),
+  }));
+
+  scored.sort((a, b) => b.score - a.score);
+
+  const viewerCountryNorm = normalizeCountryName(countryContext?.viewerCountry);
+  if (!viewerCountryNorm) {
+    return buildDiverseQueue(
+      scored.map((s) => s.video),
+      followingSet
+    );
+  }
+
+  const creatorMap = countryContext?.creatorCountryById || {};
+  const primaryRaw: VideoPost[] = [];
+  const otherTrendingRaw: VideoPost[] = [];
+
+  for (const s of scored) {
+    const postCountryNorm = normalizeCountryName(
+      s.video.country || creatorMap[s.video.creatorId]
+    );
+    const isFromViewerCountry = Boolean(postCountryNorm && postCountryNorm === viewerCountryNorm);
+    const isFromFollowedCreator = followingSet.has(s.video.creatorId);
+    if (isFromViewerCountry || isFromFollowedCreator) {
+      primaryRaw.push(s.video);
+    } else {
+      otherTrendingRaw.push(s.video);
+    }
+  }
+
+  // Sort the 20% other-country pool by trending engagement (views + likes)
+  otherTrendingRaw.sort((a, b) => {
+    const aTrend =
+      Number(a.viewsCount || 0) +
+      Number(a.likesCount || 0) * 2 +
+      Number(a.completionsCount || 0) * 3 +
+      (a.isBoosted ? 1000 : 0);
+    const bTrend =
+      Number(b.viewsCount || 0) +
+      Number(b.likesCount || 0) * 2 +
+      Number(b.completionsCount || 0) * 3 +
+      (b.isBoosted ? 1000 : 0);
+    return bTrend - aTrend;
+  });
+
+  // If all videos are in one pool, return diverse queue directly (never empty!)
+  if (primaryRaw.length === 0) {
+    return buildDiverseQueue(otherTrendingRaw, followingSet);
+  }
+  if (otherTrendingRaw.length === 0) {
+    return buildDiverseQueue(primaryRaw, followingSet);
+  }
+
+  const primaryQueue = buildDiverseQueue(primaryRaw, followingSet);
+  const otherTrendingQueue = buildDiverseQueue(otherTrendingRaw, new Set());
+
+  // Mix 4 local/followed posts (~80%) followed by 1 trending other-country post (~20%)
+  const mixed: VideoPost[] = [];
+  let primaryIdx = 0;
+  let otherIdx = 0;
+  while (primaryIdx < primaryQueue.length || otherIdx < otherTrendingQueue.length) {
+    for (let k = 0; k < 4 && primaryIdx < primaryQueue.length; k++) {
+      mixed.push(primaryQueue[primaryIdx++]);
+    }
+    if (otherIdx < otherTrendingQueue.length) {
+      mixed.push(otherTrendingQueue[otherIdx++]);
+    }
+    // If local/followed posts ran out, fill the rest with trending other-country posts so feed stays full
+    if (primaryIdx >= primaryQueue.length && otherIdx < otherTrendingQueue.length) {
+      while (otherIdx < otherTrendingQueue.length) {
+        mixed.push(otherTrendingQueue[otherIdx++]);
+      }
+    }
+  }
+
+  return mixed;
 }
 
 /**
@@ -552,7 +640,8 @@ export function rerankUpcomingFeed(
   currentUserId?: string,
   userPrefs?: RecommendationPreferences,
   existingIds?: Set<string>,
-  followingIds: string[] = []
+  followingIds: string[] = [],
+  countryContext?: FeedCountryContext
 ): VideoPost[] {
   if (upcomingVideos.length === 0) return [];
   const prefs = userPrefs || loadRecommendationPreferences();
@@ -565,7 +654,13 @@ export function rerankUpcomingFeed(
       dedupedBase.push({ ...item, id: baseId });
     }
   }
-  const rankedBase = rankVideosForYou(dedupedBase, currentUserId, prefs, followingIds);
+  const rankedBase = rankVideosForYou(
+    dedupedBase,
+    currentUserId,
+    prefs,
+    followingIds,
+    countryContext
+  );
   const totalCycles = Math.max(
     3,
     Math.ceil(upcomingVideos.length / Math.max(1, rankedBase.length))

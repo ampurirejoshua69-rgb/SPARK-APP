@@ -53,22 +53,41 @@ const MAGIC_LINK_SENT_MESSAGE = 'Check your email and tap the login link';
 export function savePendingGoogleSignupDraft(draft: PendingGoogleSignupDraft): void {
   if (typeof window === 'undefined') return;
   try {
-    window.sessionStorage.setItem(PENDING_GOOGLE_SIGNUP_KEY, JSON.stringify(draft));
+    const serialized = JSON.stringify(draft);
+    window.localStorage.setItem(PENDING_GOOGLE_SIGNUP_KEY, serialized);
+    window.sessionStorage.removeItem(PENDING_GOOGLE_SIGNUP_KEY);
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export function readAndClearPendingGoogleSignupDraft(): PendingGoogleSignupDraft | null {
+export function readPendingGoogleSignupDraft(): PendingGoogleSignupDraft | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.sessionStorage.getItem(PENDING_GOOGLE_SIGNUP_KEY);
+    const raw =
+      window.localStorage.getItem(PENDING_GOOGLE_SIGNUP_KEY) ||
+      window.sessionStorage.getItem(PENDING_GOOGLE_SIGNUP_KEY);
     if (!raw) return null;
-    window.sessionStorage.removeItem(PENDING_GOOGLE_SIGNUP_KEY);
     return JSON.parse(raw) as PendingGoogleSignupDraft;
   } catch {
     return null;
   }
+}
+
+export function clearPendingGoogleSignupDraft(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(PENDING_GOOGLE_SIGNUP_KEY);
+    window.sessionStorage.removeItem(PENDING_GOOGLE_SIGNUP_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function readAndClearPendingGoogleSignupDraft(): PendingGoogleSignupDraft | null {
+  const draft = readPendingGoogleSignupDraft();
+  if (draft) clearPendingGoogleSignupDraft();
+  return draft;
 }
 
 interface AuthScreenProps {
@@ -231,9 +250,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
   const applyAvatarSelection = (file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setAvatarPreviewUrl(reader.result);
-      }
+      if (typeof reader.result !== 'string') return;
+      const rawDataUrl = reader.result;
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 400;
+          const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+          const w = Math.max(1, Math.round((img.width || maxDim) * scale));
+          const h = Math.max(1, Math.round((img.height || maxDim) * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            setAvatarPreviewUrl(rawDataUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          setAvatarPreviewUrl(canvas.toDataURL('image/jpeg', 0.82));
+        } catch {
+          setAvatarPreviewUrl(rawDataUrl);
+        }
+      };
+      img.onerror = () => setAvatarPreviewUrl(rawDataUrl);
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
   };

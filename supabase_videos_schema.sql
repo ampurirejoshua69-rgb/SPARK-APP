@@ -9,12 +9,16 @@ CREATE TABLE IF NOT EXISTS public.videos (
   cover_url TEXT,
   likes INTEGER NOT NULL DEFAULT 0,
   views INTEGER NOT NULL DEFAULT 0,
+  country TEXT DEFAULT 'Uganda',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Enable public read/insert policies & grants
+ALTER TABLE public.videos ADD COLUMN IF NOT EXISTS country TEXT DEFAULT 'Uganda';
+
+-- Enable public read and authenticated insert/update policies & grants
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
 GRANT SELECT, INSERT ON TABLE public.videos TO anon, authenticated;
+GRANT UPDATE ON TABLE public.videos TO authenticated;
 
 ALTER TABLE public.videos ENABLE ROW LEVEL SECURITY;
 
@@ -27,6 +31,13 @@ DROP POLICY IF EXISTS "Allow insert videos" ON public.videos;
 CREATE POLICY "Allow insert videos"
   ON public.videos FOR INSERT
   WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow owners update videos" ON public.videos;
+CREATE POLICY "Allow owners update videos"
+  ON public.videos FOR UPDATE
+  TO authenticated
+  USING (user_id = auth.uid()::text)
+  WITH CHECK (user_id = auth.uid()::text);
 
 -- Storage bucket + policies for uploaded video files & cover frames
 INSERT INTO storage.buckets (id, name, public)

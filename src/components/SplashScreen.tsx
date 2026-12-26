@@ -9,7 +9,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ onFinish }) => {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       onFinish();
-    }, 1000);
+    }, 450);
     return () => window.clearTimeout(timer);
   }, [onFinish]);
 

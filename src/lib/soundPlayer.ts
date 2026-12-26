@@ -34,6 +34,8 @@ export interface SoundPlayerSnapshot {
   activeId: string | null;
   activeTrack: SoundTrack | null;
   isPlaying: boolean;
+  isLoading: boolean;
+  error: string | null;
   muted: boolean;
   currentTime: number;
   duration: number;
@@ -49,6 +51,8 @@ class SoundPreviewEngine {
   private activeId: string | null = null;
   private activeTrack: SoundTrack | null = null;
   private isPlayingState = false;
+  private isLoadingState = false;
+  private errorState: string | null = null;
   private currentTimeState = 0;
   private durationState = 0;
   private volume = 0.85;
@@ -66,6 +70,8 @@ class SoundPreviewEngine {
       activeId: this.activeId,
       activeTrack: this.activeTrack,
       isPlaying: this.isPlayingState,
+      isLoading: this.isLoadingState,
+      error: this.errorState,
       muted: this.mutedState,
       currentTime: this.currentTimeState,
       duration: this.durationState,
@@ -110,6 +116,8 @@ class SoundPreviewEngine {
     this.activeId = null;
     this.activeTrack = null;
     this.isPlayingState = false;
+    this.isLoadingState = false;
+    this.errorState = null;
     this.currentTimeState = 0;
     this.durationState = 0;
     this.activeStartSec = 0;
@@ -362,7 +370,9 @@ class SoundPreviewEngine {
       this.activeTrack = track;
       this.durationState = track.durationSec || 0;
       this.currentTimeState = startSec;
-      this.isPlayingState = true;
+      this.isPlayingState = false;
+      this.isLoadingState = true;
+      this.errorState = null;
 
       const audio = new Audio();
       audio.preload = 'auto';
@@ -375,6 +385,19 @@ class SoundPreviewEngine {
       audio.loop = shouldLoop && startSec <= 0.2;
       audio.muted = this.mutedState;
       audio.volume = this.mutedState ? 0 : this.volume;
+
+      const handlePlayRejection = (err: unknown) => {
+        if (this.audio !== audio) return;
+        const name = (err as { name?: string })?.name || '';
+        if (name === 'AbortError') return;
+        this.isLoadingState = false;
+        this.isPlayingState = false;
+        this.errorState =
+          name === 'NotAllowedError'
+            ? 'Tap play to allow audio playback.'
+            : 'Could not play this audio stream. Check connection or try another song.';
+        this.emit();
+      };
 
       const applySeekAndPlay = () => {
         if (this.audio !== audio) return;
@@ -392,11 +415,31 @@ class SoundPreviewEngine {
             // Ignore seek failure before buffer ready
           }
         }
-        audio.play().catch(() => {});
+        audio.play().catch(handlePlayRejection);
         this.emit();
       };
 
       audio.addEventListener('loadedmetadata', applySeekAndPlay, { once: true });
+      audio.addEventListener('waiting', () => {
+        if (this.audio === audio) {
+          this.isLoadingState = true;
+          this.emit();
+        }
+      });
+      audio.addEventListener('canplay', () => {
+        if (this.audio === audio) {
+          this.isLoadingState = false;
+          this.emit();
+        }
+      });
+      audio.addEventListener('playing', () => {
+        if (this.audio === audio) {
+          this.isLoadingState = false;
+          this.isPlayingState = true;
+          this.errorState = null;
+          this.emit();
+        }
+      });
       audio.addEventListener('timeupdate', () => {
         if (this.audio !== audio) return;
         this.currentTimeState = audio.currentTime;
@@ -421,12 +464,14 @@ class SoundPreviewEngine {
       audio.addEventListener('play', () => {
         if (this.audio === audio) {
           this.isPlayingState = true;
+          this.errorState = null;
           this.emit();
         }
       });
       audio.addEventListener('pause', () => {
         if (this.audio === audio) {
           this.isPlayingState = false;
+          this.isLoadingState = false;
           this.emit();
         }
       });
@@ -453,6 +498,7 @@ class SoundPreviewEngine {
             this.activeId = null;
             this.activeTrack = null;
             this.isPlayingState = false;
+            this.isLoadingState = false;
             this.currentTimeState = 0;
             this.audio = null;
             this.emit();
@@ -462,9 +508,10 @@ class SoundPreviewEngine {
       }
       audio.addEventListener('error', () => {
         if (this.audio === audio) {
-          this.activeId = null;
-          this.activeTrack = null;
           this.isPlayingState = false;
+          this.isLoadingState = false;
+          this.errorState = 'Audio track unavailable or network blocked.';
+          this.audio = null;
           this.emit();
         }
       });
@@ -491,7 +538,7 @@ class SoundPreviewEngine {
           }
         }
       }
-      audio.play().catch(() => {});
+      audio.play().catch(handlePlayRejection);
       this.emit();
       return;
     }

@@ -486,6 +486,17 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                   {creator.handle} · {creator.role === 'creator' ? 'Creator' : 'BUSINESS'} · {creator.lastSeen}
                 </p>
 
+                {hasActiveStatus && onOpenStatus && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenStatus(creator.id)}
+                    className="mt-2.5 min-h-[34px] px-3.5 rounded-full bg-[#8000FF]/20 border border-[#8000FF]/60 hover:bg-[#8000FF]/35 text-xs font-bold text-[#E9D5FF] inline-flex items-center gap-1.5"
+                  >
+                    <span className="h-2 w-2 rounded-full bg-[#A78BFA]" />
+                    View Status
+                  </button>
+                )}
+
                 {/* Real Stats Only */}
                 <div className="mt-4 grid grid-cols-3 gap-4 py-3 px-4 rounded-2xl bg-zinc-900/70 border border-zinc-800/80 w-full max-w-sm">
                   <div>
