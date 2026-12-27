@@ -678,7 +678,8 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
         trimStartSec: needsTrim ? trimStartSec : undefined,
         trimEndSec: needsTrim ? effectiveTrimEnd || Math.min(videoDurationSec, 360) : undefined,
         needsClientProcess: cachedUploadRef.current?.videoUrl ? false : needsClientProcess,
-        compressDataSaver: Boolean(compressEnabled || forceShrinkBigVideo),
+        compressDataSaver: Boolean(compressEnabled || forceShrinkBigVideo || dataSaver),
+        liteMode: Boolean(dataSaver),
         forceCompress: forceShrinkBigVideo,
         hdrInfo: hdrInfo || undefined,
         preUploadedVideoUrl: cachedUploadRef.current?.videoUrl,
@@ -1225,9 +1226,11 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                       Compress for Low Data
                     </p>
                     <p className="text-[11px] text-zinc-400">
-                      {compressEnabled
-                        ? 'Saves mobile data at crisp 720p'
-                        : 'OFF (Recommended) · Keeps original colors & max resolution'}
+                      {dataSaver
+                        ? 'Lite Mode ON · Compresses video to 360p before upload'
+                        : compressEnabled
+                        ? 'Compresses video to crisp 720p before upload'
+                        : 'Auto caps video resolution at max 720p'}
                     </p>
                   </div>
                   <span

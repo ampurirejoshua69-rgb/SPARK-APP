@@ -13,6 +13,13 @@ import {
 } from 'lucide-react';
 import { formatMoneyFromUgx, getCountryConfig, getCountryFlag } from '../lib/currency';
 import { reportConnectionWeak } from '../lib/friendlyErrors';
+import {
+  isBankPaymentMethod,
+  isCardPaymentMethod,
+  validateBankAccountDetails,
+  validateMobileMoneyNumber,
+  verifyMomoPinForNumber,
+} from '../lib/giftPaymentService';
 import { api } from '../lib/realtime';
 import {
   CountryCode,
@@ -87,11 +94,21 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
 }) => {
   const countryCfg = getCountryConfig(country);
   const flag = getCountryFlag(country);
+  const availableMethods = countryCfg.paymentMethods.some((m) =>
+    m.toLowerCase().includes('bank')
+  )
+    ? countryCfg.paymentMethods
+    : [...countryCfg.paymentMethods, 'Bank Account'];
 
-  const [method, setMethod] = useState<string>(countryCfg.paymentMethods[0]);
+  const [method, setMethod] = useState<string>(availableMethods[0]);
   // Blank inputs as requested: user enters phone/card & MoMo PIN directly
   const [momoPhone, setMomoPhone] = useState('');
+  const [momoStep, setMomoStep] = useState<'phone' | 'pin'>('phone');
+  const [verifiedMomoPhone, setVerifiedMomoPhone] = useState('');
   const [momoPin, setMomoPin] = useState('');
+  const [bankName, setBankName] = useState('');
+  const [bankAccountNumber, setBankAccountNumber] = useState('');
+  const [bankAccountName, setBankAccountName] = useState('');
   const [cardName, setCardName] = useState('');
   const [cardNumber, setCardNumber] = useState('');
   const [cardExpiry, setCardExpiry] = useState('');
@@ -101,10 +118,12 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
   const [initiated, setInitiated] = useState<InitiatedSummary | null>(null);
   const [finalReceipt, setFinalReceipt] = useState<PaymentReceipt | null>(null);
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const isCard = method.toLowerCase().includes('card');
-  const isBank = method.toLowerCase().includes('bank');
+  const isCard = isCardPaymentMethod(method);
+  const isBank = isBankPaymentMethod(method);
+  const isMoMo = !isCard && !isBank;
 
   const btnPrimaryClass =
     accentColor === 'orange'
@@ -116,10 +135,27 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
       ? 'border-[#FF8A00] bg-[#FF8A00]/15 text-white'
       : 'border-[#8000FF] bg-[#8000FF]/15 text-white';
 
+  const handleContinueMomoPhone = () => {
+    const check = validateMobileMoneyNumber(momoPhone, method, country);
+    if (!check.ok || !check.normalized) {
+      setErrorMsg(check.error || `Enter a valid ${method} mobile number.`);
+      return;
+    }
+    setVerifiedMomoPhone(check.normalized);
+    setMomoPin('');
+    setErrorMsg(null);
+    setMomoStep('pin');
+  };
+
   const handleInitiate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setErrorMsg(null);
+
+    if (isMoMo && momoStep === 'phone') {
+      handleContinueMomoPhone();
+      return;
+    }
 
     let phoneOrCard = '';
     if (isCard) {
@@ -144,26 +180,46 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
       }
       phoneOrCard = digits;
     } else if (isBank) {
-      const cleanBank = momoPhone.trim();
-      if (cleanBank.length < 6) {
-        setErrorMsg('Enter your bank account reference.');
+      const bankCheck = validateBankAccountDetails({
+        bankName,
+        accountNumber: bankAccountNumber,
+        accountName: bankAccountName,
+      });
+      if (!bankCheck.ok || !bankCheck.normalized) {
+        setErrorMsg(bankCheck.error || 'Enter valid bank account details.');
         return;
       }
-      phoneOrCard = cleanBank;
+      phoneOrCard = `${bankCheck.normalized.bankName} · ${bankCheck.normalized.accountNumber} · ${bankCheck.normalized.accountName}`;
     } else {
-      const cleanDigits = momoPhone.replace(/[^\d+]/g, '');
-      if (cleanDigits.length < 7) {
-        setErrorMsg(`Enter your ${method} phone number.`);
+      const numberCheck = validateMobileMoneyNumber(momoPhone, method, country);
+      if (!numberCheck.ok || !numberCheck.normalized || numberCheck.normalized !== verifiedMomoPhone) {
+        setMomoStep('phone');
+        setVerifiedMomoPhone('');
+        setMomoPin('');
+        setErrorMsg(numberCheck.error || 'Re-verify your mobile number before entering PIN.');
         return;
       }
-      if (!momoPin.trim()) {
-        setErrorMsg('Enter your MoMo PIN.');
+      const pinCheck = await verifyMomoPinForNumber({
+        phoneNumber: verifiedMomoPhone,
+        pin: momoPin,
+        method,
+        country,
+      });
+      if (!pinCheck.ok || !pinCheck.normalizedPhone) {
+        setErrorMsg(pinCheck.error || `Enter your ${method} PIN for ${verifiedMomoPhone}.`);
         return;
       }
-      phoneOrCard = momoPhone.trim();
+      phoneOrCard = pinCheck.normalizedPhone;
     }
 
     setBusy(true);
+    setBusyLabel(
+      isMoMo
+        ? `Verifying PIN for ${phoneOrCard}...`
+        : isBank
+        ? 'Verifying bank account...'
+        : 'Confirming secure payment...'
+    );
     try {
       const res = await api.post<{
         requiresConfirm: boolean;
@@ -174,7 +230,7 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
         country,
         method,
         phoneOrCard,
-        pin: isCard || isBank ? undefined : momoPin,
+        pin: isCard || isBank ? undefined : momoPin.trim(),
         targetId,
         packageId,
         giftId,
@@ -190,6 +246,7 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
       reportConnectionWeak('Payment initiation', err);
     } finally {
       setBusy(false);
+      setBusyLabel(null);
     }
   };
 
@@ -398,7 +455,7 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
           </span>
         </div>
         <div className="grid grid-cols-2 gap-2">
-          {countryCfg.paymentMethods.map((m) => {
+          {availableMethods.map((m) => {
             const active = method === m;
             const mCard = m.toLowerCase().includes('card');
             const mBank = m.toLowerCase().includes('bank');
@@ -409,6 +466,8 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
                 onClick={() => {
                   setMethod(m);
                   setErrorMsg(null);
+                  setMomoStep('phone');
+                  setVerifiedMomoPhone('');
                   setMomoPin('');
                 }}
                 className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-2 transition-colors ${
@@ -489,42 +548,112 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
             </div>
           </div>
         </div>
-      ) : (
-        <div className="space-y-3 rounded-2xl bg-zinc-900/60 border border-zinc-800 p-3.5">
-          <div>
-            <label className="block text-xs font-medium text-zinc-300 mb-1">
-              {isBank ? 'Bank Account Number' : `${method} Phone Number`}
-            </label>
+      ) : isBank ? (
+        <div className="space-y-2 rounded-2xl bg-zinc-900/60 border border-zinc-800 p-3.5">
+          <label className="block text-xs font-medium text-zinc-300">
+            Bank Account Details (Bank · Account No. · Account Name)
+          </label>
+          <div className="grid grid-cols-[1fr_1.25fr_1.25fr] gap-1.5">
             <input
-              type={isBank ? 'text' : 'tel'}
-              value={momoPhone}
+              type="text"
+              value={bankName}
               onChange={(e) => {
-                setMomoPhone(e.target.value);
+                setBankName(e.target.value);
                 setErrorMsg(null);
               }}
-              placeholder={countryCfg.phonePlaceholder}
-              className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+              placeholder="Bank Name"
+              aria-label="Bank Name"
+              className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-xl px-2.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+            />
+            <input
+              type="text"
+              inputMode="numeric"
+              value={bankAccountNumber}
+              onChange={(e) => {
+                setBankAccountNumber(e.target.value.replace(/[^\d\s-]/g, '').slice(0, 20));
+                setErrorMsg(null);
+              }}
+              placeholder="Account No."
+              aria-label="Account Number"
+              className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-xl px-2.5 text-xs font-mono text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+            />
+            <input
+              type="text"
+              value={bankAccountName}
+              onChange={(e) => {
+                setBankAccountName(e.target.value);
+                setErrorMsg(null);
+              }}
+              placeholder="Account Name"
+              aria-label="Account Name"
+              className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-xl px-2.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
             />
           </div>
-
-          {!isBank && (
+        </div>
+      ) : (
+        <div className="space-y-3 rounded-2xl bg-zinc-900/60 border border-zinc-800 p-3.5">
+          {momoStep === 'phone' ? (
             <div>
               <label className="block text-xs font-medium text-zinc-300 mb-1">
-                {method} PIN (Encrypted · Never saved)
+                {method} Phone Number
               </label>
               <input
-                type="password"
-                inputMode="numeric"
-                maxLength={6}
-                autoComplete="off"
-                value={momoPin}
+                type="tel"
+                value={momoPhone}
                 onChange={(e) => {
-                  setMomoPin(e.target.value.replace(/\D/g, '').slice(0, 6));
+                  setMomoPhone(e.target.value);
+                  setVerifiedMomoPhone('');
+                  setMomoPin('');
                   setErrorMsg(null);
                 }}
-                placeholder="Enter your MoMo PIN"
-                className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm font-mono tracking-widest text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+                placeholder={countryCfg.phonePlaceholder}
+                className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
               />
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-[10px] text-zinc-400">Connected {method} Number</p>
+                    <p className="text-xs font-mono font-bold text-white truncate">
+                      {verifiedMomoPhone}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMomoStep('phone');
+                    setVerifiedMomoPhone('');
+                    setMomoPin('');
+                    setErrorMsg(null);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-200 shrink-0"
+                >
+                  Change
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
+                  Enter {method} PIN for {verifiedMomoPhone}
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  autoComplete="off"
+                  value={momoPin}
+                  onChange={(e) => {
+                    setMomoPin(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    setErrorMsg(null);
+                  }}
+                  placeholder="Enter your 4–6 digit PIN"
+                  className="w-full min-h-[44px] bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 text-sm font-mono tracking-widest text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#8000FF]"
+                />
+              </div>
             </div>
           )}
         </div>
@@ -545,11 +674,13 @@ export const FlutterwavePaymentForm: React.FC<FlutterwavePaymentFormProps> = ({
         {busy ? (
           <>
             <Loader2 className="h-4 w-4 animate-spin" />
-            Confirming secure payment...
+            <span>{busyLabel || 'Confirming secure payment...'}</span>
           </>
+        ) : isMoMo && momoStep === 'phone' ? (
+          <>Continue</>
         ) : (
           <>
-            Continue · {formatMoneyFromUgx(amountUgx, country)}
+            Pay · {formatMoneyFromUgx(amountUgx, country)}
           </>
         )}
       </button>

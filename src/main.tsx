@@ -4,6 +4,7 @@ import App from './App.tsx';
 import './index.css';
 import { ConnectionWeakToast } from './components/ConnectionWeakToast.tsx';
 import { reportConnectionWeak } from './lib/friendlyErrors.ts';
+import { initNativeSystemUi, isNativeCapacitor } from './lib/nativePlatform.ts';
 
 class SparkErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -51,6 +52,9 @@ if (typeof window !== 'undefined') {
   window.addEventListener('error', (event) => {
     console.error('[SPARK Window Error]', event.error || event.message);
   });
+  if (isNativeCapacitor()) {
+    void initNativeSystemUi();
+  }
 }
 
 createRoot(document.getElementById('root')!).render(
@@ -60,7 +64,12 @@ createRoot(document.getElementById('root')!).render(
   </SparkErrorBoundary>
 );
 
-if (typeof window !== 'undefined' && 'serviceWorker' in navigator && window.isSecureContext) {
+if (
+  typeof window !== 'undefined' &&
+  !isNativeCapacitor() &&
+  'serviceWorker' in navigator &&
+  window.isSecureContext
+) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   });

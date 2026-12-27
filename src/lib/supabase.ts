@@ -1,4 +1,13 @@
 import { createClient, RealtimeChannel, Session, SupabaseClient, User as SupabaseAuthUser } from '@supabase/supabase-js';
+import { getSavedDataSaverChoice } from './liteMode';
+import {
+  closeNativeAuthBrowser,
+  getAuthRedirectUrl,
+  isNativeCapacitor,
+  openNativeAuthBrowser,
+  parseOAuthCallbackUrl,
+  SPARK_OAUTH_REDIRECT_URL,
+} from './nativePlatform';
 import {
   AppState,
   BookingQuote,
@@ -59,6 +68,7 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
+        flowType: 'pkce',
       },
     })
   : null;
@@ -302,10 +312,12 @@ export async function uploadMediaToSupabaseStorageWithError(
   fileOrBlobUrl: File | string,
   userId: string,
   folder: 'videos' | 'covers',
-  onProgress?: (pct: number) => void
-): Promise<{ url: string | null; error?: string }> {
+  onProgress?: (pct: number) => void,
+  signal?: AbortSignal
+): Promise<{ url: string | null; error?: string; aborted?: boolean }> {
   if (!supabase) return { url: null, error: 'Supabase is not configured.' };
   if (!userId) return { url: null, error: 'You must be logged in to upload media.' };
+  if (signal?.aborted) return { url: null, error: 'Upload paused.', aborted: true };
   try {
     let blob: Blob;
 
@@ -352,9 +364,18 @@ export async function uploadMediaToSupabaseStorageWithError(
       const uploadEndpoint = `${supabaseUrl.replace(/\/$/, '')}/storage/v1/object/${SUPABASE_VIDEOS_BUCKET}/${filePath}`;
 
       const xhrResult = await new Promise<
-        { ok: true } | { ok: false; networkFallback?: boolean; rawError: unknown }
+        { ok: true } | { ok: false; aborted?: boolean; networkFallback?: boolean; rawError: unknown }
       >((resolve) => {
         const xhr = new XMLHttpRequest();
+        const onAbort = () => {
+          try {
+            xhr.abort();
+          } catch {
+            // Ignore
+          }
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+
         xhr.open('POST', uploadEndpoint, true);
         xhr.setRequestHeader('apikey', supabaseAnonKey);
         xhr.setRequestHeader('Authorization', `Bearer ${accessToken}`);
@@ -368,6 +389,7 @@ export async function uploadMediaToSupabaseStorageWithError(
         };
 
         xhr.onload = () => {
+          signal?.removeEventListener('abort', onAbort);
           if (xhr.status >= 200 && xhr.status < 300) {
             onProgress(100);
             resolve({ ok: true });
@@ -387,7 +409,16 @@ export async function uploadMediaToSupabaseStorageWithError(
           resolve({ ok: false, rawError: parsed });
         };
 
+        xhr.onabort = () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve({
+            ok: false,
+            aborted: true,
+            rawError: new Error('Upload paused.'),
+          });
+        };
         xhr.onerror = () => {
+          signal?.removeEventListener('abort', onAbort);
           resolve({
             ok: false,
             networkFallback: true,
@@ -395,6 +426,7 @@ export async function uploadMediaToSupabaseStorageWithError(
           });
         };
         xhr.ontimeout = () => {
+          signal?.removeEventListener('abort', onAbort);
           resolve({
             ok: false,
             rawError: new Error('Storage upload timed out. Please check your connection and retry.'),
@@ -409,6 +441,10 @@ export async function uploadMediaToSupabaseStorageWithError(
           url: data?.publicUrl || null,
           error: data?.publicUrl ? undefined : 'Storage public URL was not returned.',
         };
+      }
+
+      if (xhrResult.aborted) {
+        return { url: null, error: 'Upload paused.', aborted: true };
       }
 
       if (!xhrResult.networkFallback) {
@@ -689,6 +725,7 @@ export async function saveVideoToSupabase(
     preUploadedVideoUrl?: string;
     preUploadedCoverUrl?: string;
     onProgress?: (pct: number, stageLabel?: string) => void;
+    signal?: AbortSignal;
   }
 ): Promise<{
   savedRemote: boolean;
@@ -698,9 +735,13 @@ export async function saveVideoToSupabase(
   coverUrl?: string;
   savedVideo?: VideoPost;
   error?: string;
+  aborted?: boolean;
 }> {
   let finalVideoUrl = options?.preUploadedVideoUrl?.trim() || video.mediaUrl.trim();
   let finalCoverUrl = options?.preUploadedCoverUrl?.trim() || video.coverUrl?.trim();
+
+  const isLocalOriginUrl = (url: string) =>
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url.trim());
 
   const isPermanentRemoteUrl = (url: string) =>
     Boolean(
@@ -709,7 +750,8 @@ export async function saveVideoToSupabase(
           (isValidRemoteVideoUrl(url) &&
             !url.startsWith('blob:') &&
             !url.startsWith('data:') &&
-            !url.includes('/uploads/')))
+            !url.includes('/uploads/') &&
+            !isLocalOriginUrl(url)))
     );
 
   let storageSucceeded = isPermanentRemoteUrl(finalVideoUrl);
@@ -792,8 +834,20 @@ export async function saveVideoToSupabase(
             options?.onProgress?.(
               Math.max(8, Math.min(82, Math.round(8 + pct * 0.74))),
               `Uploading ${video.isVideoFile ? 'video' : 'photo'}...`
-            )
+            ),
+          options?.signal
         );
+        if (uploaded.aborted) {
+          return {
+            savedRemote: false,
+            storageSucceeded: false,
+            stage: 'storage',
+            videoUrl: finalVideoUrl,
+            coverUrl: finalCoverUrl,
+            error: uploaded.error || 'Upload paused.',
+            aborted: true,
+          };
+        }
         if (uploaded.url) {
           finalVideoUrl = uploaded.url;
           storageSucceeded = true;
@@ -813,8 +867,20 @@ export async function saveVideoToSupabase(
             options?.onProgress?.(
               Math.max(8, Math.min(82, Math.round(8 + pct * 0.74))),
               `Uploading ${video.isVideoFile ? 'video' : 'photo'}...`
-            )
+            ),
+          options?.signal
         );
+        if (uploaded.aborted) {
+          return {
+            savedRemote: false,
+            storageSucceeded: false,
+            stage: 'storage',
+            videoUrl: finalVideoUrl,
+            coverUrl: finalCoverUrl,
+            error: uploaded.error || 'Upload paused.',
+            aborted: true,
+          };
+        }
         if (uploaded.url) {
           finalVideoUrl = uploaded.url;
           storageSucceeded = true;
@@ -855,9 +921,10 @@ export async function saveVideoToSupabase(
     const persistableUrl =
       finalVideoUrl.startsWith('blob:') ||
       finalVideoUrl.startsWith('data:') ||
-      finalVideoUrl.startsWith('/uploads/')
+      finalVideoUrl.startsWith('/uploads/') ||
+      isLocalOriginUrl(finalVideoUrl)
         ? ''
-        : finalVideoUrl.startsWith('/') && typeof window !== 'undefined'
+        : finalVideoUrl.startsWith('/') && typeof window !== 'undefined' && !isNativeCapacitor()
         ? `${window.location.origin}${finalVideoUrl}`
         : finalVideoUrl;
 
@@ -1454,7 +1521,7 @@ export function loadAppState(): AppState {
       currentUserId:
         parsed.currentUserId === 'user-demo' ? null : parsed.currentUserId,
       adminEmail: parsed.adminEmail ?? null,
-      dataSaver: parsed.dataSaver ?? true,
+      dataSaver: getSavedDataSaverChoice() ?? parsed.dataSaver ?? false,
       tapToPlayVideos: Boolean(parsed.tapToPlayVideos),
       users: normalizedUsers,
       videos: normalizedVideos,
@@ -1711,8 +1778,7 @@ export async function sendSupabaseEmailOtp(payload: {
     email: cleanEmail,
     options: {
       shouldCreateUser: payload.shouldCreateUser ?? true,
-      emailRedirectTo:
-        typeof window !== 'undefined' ? window.location.origin : undefined,
+      emailRedirectTo: getAuthRedirectUrl(),
       data: {
         ...(payload.name?.trim()
           ? { name: payload.name.trim(), full_name: payload.name.trim() }
@@ -1731,6 +1797,98 @@ export async function sendSupabaseEmailOtp(payload: {
   return { ok: true };
 }
 
+export async function verifySupabaseEmailOtp(payload: {
+  email: string;
+  token: string;
+  type?: 'email' | 'magiclink' | 'signup';
+}): Promise<{ ok: boolean; session: Session | null; user: SupabaseAuthUser | null; error?: string }> {
+  if (!supabase) {
+    return { ok: false, session: null, user: null, error: 'Supabase Auth is not configured.' };
+  }
+  const cleanEmail = payload.email.trim();
+  const cleanToken = payload.token.trim().replace(/\s+/g, '');
+  if (!cleanEmail || !cleanToken) {
+    return { ok: false, session: null, user: null, error: 'Email and verification code are required.' };
+  }
+  const { data, error } = await supabase.auth.verifyOtp({
+    email: cleanEmail,
+    token: cleanToken,
+    type: payload.type || 'email',
+  });
+  if (error) {
+    return { ok: false, session: null, user: null, error: error.message };
+  }
+  return { ok: true, session: data.session, user: data.user };
+}
+
+const processedOAuthCallbacks = new Set<string>();
+
+export async function completeSupabaseOAuthCallback(rawUrl: string): Promise<{
+  handled: boolean;
+  ok: boolean;
+  error?: string;
+}> {
+  if (!supabase) {
+    return { handled: false, ok: false, error: 'Supabase Auth is not configured.' };
+  }
+  const parsed = parseOAuthCallbackUrl(rawUrl);
+  if (!parsed.isAuthCallback) {
+    return { handled: false, ok: false };
+  }
+
+  const dedupeKey = parsed.code || parsed.accessToken || parsed.error || rawUrl;
+  if (processedOAuthCallbacks.has(dedupeKey)) {
+    return { handled: true, ok: true };
+  }
+  processedOAuthCallbacks.add(dedupeKey);
+
+  try {
+    if (parsed.error) {
+      await closeNativeAuthBrowser();
+      const friendly = parsed.errorDescription || parsed.error;
+      return { handled: true, ok: false, error: friendly };
+    }
+
+    if (parsed.code) {
+      const { error } = await supabase.auth.exchangeCodeForSession(parsed.code);
+      await closeNativeAuthBrowser();
+      if (error) {
+        processedOAuthCallbacks.delete(dedupeKey);
+        return { handled: true, ok: false, error: error.message };
+      }
+      return { handled: true, ok: true };
+    }
+
+    if (parsed.accessToken && parsed.refreshToken) {
+      const { error } = await supabase.auth.setSession({
+        access_token: parsed.accessToken,
+        refresh_token: parsed.refreshToken,
+      });
+      await closeNativeAuthBrowser();
+      if (error) {
+        processedOAuthCallbacks.delete(dedupeKey);
+        return { handled: true, ok: false, error: error.message };
+      }
+      return { handled: true, ok: true };
+    }
+
+    await closeNativeAuthBrowser();
+    return {
+      handled: true,
+      ok: false,
+      error: 'Authentication response was incomplete. Please try signing in again.',
+    };
+  } catch (err) {
+    processedOAuthCallbacks.delete(dedupeKey);
+    await closeNativeAuthBrowser();
+    return {
+      handled: true,
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to finish Google sign-in.',
+    };
+  }
+}
+
 export async function signInWithSupabaseGoogle(): Promise<{ ok: boolean; error?: string }> {
   if (!isSupabaseConfigured || !supabase) {
     return {
@@ -1739,10 +1897,11 @@ export async function signInWithSupabaseGoogle(): Promise<{ ok: boolean; error?:
     };
   }
 
-  const redirectTo =
-    typeof window !== 'undefined' ? window.location.origin : undefined;
+  const isNative = isNativeCapacitor();
+  const redirectTo = isNative ? SPARK_OAUTH_REDIRECT_URL : getAuthRedirectUrl();
 
   const isFramed =
+    !isNative &&
     typeof window !== 'undefined' &&
     (() => {
       try {
@@ -1756,7 +1915,7 @@ export async function signInWithSupabaseGoogle(): Promise<{ ok: boolean; error?:
     provider: 'google',
     options: {
       redirectTo,
-      skipBrowserRedirect: isFramed,
+      skipBrowserRedirect: isNative || isFramed,
       queryParams: {
         prompt: 'select_account',
       },
@@ -1765,6 +1924,23 @@ export async function signInWithSupabaseGoogle(): Promise<{ ok: boolean; error?:
 
   if (error) {
     return { ok: false, error: error.message };
+  }
+
+  if (isNative) {
+    if (!data?.url || !/^https:\/\//i.test(data.url)) {
+      return {
+        ok: false,
+        error: 'Unable to start Google sign-in: invalid authorization URL.',
+      };
+    }
+    const opened = await openNativeAuthBrowser(data.url);
+    if (!opened) {
+      return {
+        ok: false,
+        error: 'Unable to open browser for Google sign-in. Please ensure Chrome is enabled.',
+      };
+    }
+    return { ok: true };
   }
 
   if (isFramed && data?.url && typeof window !== 'undefined') {
@@ -1797,21 +1973,30 @@ export async function uploadSignupProfilePicture(
       fileName = fileOrDataUrl.name || 'avatar.jpg';
     }
 
-    try {
-      const serverRes = await fetch('/api/images/upload', {
-        method: 'POST',
-        headers: {
+    if (!isNativeCapacitor()) {
+      try {
+        const headers: Record<string, string> = {
           'Content-Type': uploadBody.type || 'image/jpeg',
           'x-file-name': fileName,
-        },
-        body: uploadBody,
-      });
-      if (serverRes.ok) {
-        const json = (await serverRes.json()) as { url?: string };
-        if (json?.url) return json.url;
+        };
+        if (supabase) {
+          const { data: sess } = await supabase.auth.getSession();
+          if (sess?.session?.access_token) {
+            headers.Authorization = `Bearer ${sess.session.access_token}`;
+          }
+        }
+        const serverRes = await fetch('/api/images/upload', {
+          method: 'POST',
+          headers,
+          body: uploadBody,
+        });
+        if (serverRes.ok) {
+          const json = (await serverRes.json()) as { url?: string };
+          if (json?.url) return json.url;
+        }
+      } catch {
+        // Fall back to Supabase Storage when server route is unavailable
       }
-    } catch {
-      // Fall back to Supabase Storage when server route is unavailable
     }
 
     if (supabase && userId) {
@@ -1949,8 +2134,7 @@ export async function signUpWithSupabaseEmail(payload: {
     email: payload.email.trim(),
     password: payload.password,
     options: {
-      emailRedirectTo:
-        typeof window !== 'undefined' ? window.location.origin : undefined,
+      emailRedirectTo: getAuthRedirectUrl(),
       data: {
         name: payload.name.trim(),
         phone: (payload.phone || '').trim(),
@@ -4530,6 +4714,7 @@ export async function upsertLiveGuestInSupabase(payload: {
           status: payload.status,
           is_muted: false,
           is_speaking: payload.status === 'joined',
+          created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         },
         { onConflict: 'live_id,user_id' }

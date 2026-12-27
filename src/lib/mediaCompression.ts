@@ -15,6 +15,8 @@ export interface TrimCompressOptions {
   trimEndSec: number;
   compressDataSaver: boolean;
   target480p?: boolean;
+  maxResolution?: 360 | 480 | 720;
+  liteMode?: boolean;
   forceCompress?: boolean;
   hdrInfo?: VideoHdrInfo;
   onProgress?: (pct: number) => void;
@@ -28,9 +30,9 @@ export interface TrimCompressResult {
 }
 
 /**
- * High-fidelity client-side video trimmer & HDR-to-SDR / 480p pre-upload encoder.
- * - Supports 480p pre-upload compression (target480p: short edge <= 480px, long edge <= 854px, ~1.4 Mbps)
- * - Or standard up to 1080p/1920px (or 720p for Data Saver)
+ * High-fidelity client-side video trimmer & compressor:
+ * - Lite Mode: compresses up to max 360p (~750 kbps) to save mobile data on 2G/3G
+ * - Normal Mode: compresses down to max 720p (~2.5 Mbps) when needed
  * - Applies WebGL2 HDR-to-SDR tone mapping when source video uses PQ / HLG / BT.2020
  */
 export async function trimAndCompressVideo(
@@ -102,15 +104,26 @@ export async function trimAndCompressVideo(
     const shortEdge = Math.min(srcW, srcH);
     const maxLongEdge = Math.max(srcW, srcH);
 
-    // Skip slow 1x client-side MediaRecorder when no trim, compression, or HDR tone-mapping is needed
-    // and the source file is already within the 100 MB upload limit.
+    const targetRes: 360 | 480 | 720 =
+      opts.maxResolution ||
+      (opts.liteMode ? 360 : opts.target480p ? 480 : 720);
+    const targetShortMax = targetRes === 360 ? 360 : targetRes === 480 ? 480 : 720;
+    const targetLongMax = targetRes === 360 ? 640 : targetRes === 480 ? 854 : 1280;
+    const sizeAlreadySmall = Boolean(
+      opts.sourceFile &&
+        opts.sourceFile.size > 0 &&
+        opts.sourceFile.size <= (targetRes === 360 ? 3.5 * 1024 * 1024 : 25 * 1024 * 1024)
+    );
+
+    // Skip slow 1x re-encoding only when dimensions are already within target max (360p Lite / 720p Normal),
+    // file is small enough, and no trim/HDR conversion is needed.
     if (
-      opts.target480p &&
       !opts.forceCompress &&
       !needsTrim &&
       !detectedHdr.isHdr &&
+      shortEdge <= targetShortMax &&
+      sizeAlreadySmall &&
       opts.sourceFile &&
-      opts.sourceFile.size > 0 &&
       opts.sourceFile.size <= MAX_VIDEO_UPLOAD_BYTES
     ) {
       opts.onProgress?.(100);
@@ -122,15 +135,9 @@ export async function trimAndCompressVideo(
       };
     }
 
-    let scale = 1;
-    if (opts.target480p) {
-      const shortScale = shortEdge > 480 ? 480 / shortEdge : 1;
-      const longScale = maxLongEdge > 854 ? 854 / maxLongEdge : 1;
-      scale = Math.min(shortScale, longScale);
-    } else {
-      const maxDim = opts.compressDataSaver ? 1280 : 1920;
-      scale = maxLongEdge > maxDim ? maxDim / maxLongEdge : 1;
-    }
+    const shortScale = shortEdge > targetShortMax ? targetShortMax / shortEdge : 1;
+    const longScale = maxLongEdge > targetLongMax ? targetLongMax / maxLongEdge : 1;
+    const scale = Math.min(shortScale, longScale);
 
     const targetW = Math.max(2, Math.round((srcW * scale) / 2) * 2);
     const targetH = Math.max(2, Math.round((srcH * scale) / 2) * 2);
@@ -187,17 +194,20 @@ export async function trimAndCompressVideo(
       mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
     const isMp4 = mimeType.includes('mp4');
 
-    const baseVideoBitrate = opts.target480p
-      ? 1_400_000
-      : opts.compressDataSaver
-      ? 2_500_000
-      : 10_000_000;
-    const audioBitrate = opts.target480p || opts.compressDataSaver ? 128_000 : 192_000;
+    const baseVideoBitrate =
+      targetRes === 360
+        ? 750_000
+        : targetRes === 480
+        ? 1_400_000
+        : opts.compressDataSaver
+        ? 2_000_000
+        : 2_800_000;
+    const audioBitrate = targetRes === 360 ? 64_000 : 128_000;
     // Cap total encoded size safely below the 100 MB storage limit (target <= 85 MB)
     const maxTotalBps = Math.floor((85 * 1024 * 1024 * 8) / Math.max(1, clipDuration));
     const videoBitrate = Math.min(
       baseVideoBitrate,
-      Math.max(400_000, maxTotalBps - audioBitrate)
+      Math.max(350_000, maxTotalBps - audioBitrate)
     );
 
     let recorder: MediaRecorder;
@@ -303,7 +313,7 @@ export async function trimAndCompressVideo(
       : outputMimeType.includes('quicktime')
       ? 'mov'
       : 'webm';
-    const outputFile = new File([outputBlob], `spark-480p-${Date.now()}.${ext}`, {
+    const outputFile = new File([outputBlob], `spark-${targetRes}p-${Date.now()}.${ext}`, {
       type: outputMimeType,
     });
 

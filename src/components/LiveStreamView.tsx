@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  Building2,
   Camera,
   Check,
   Coins,
@@ -7,9 +9,11 @@ import {
   Film,
   Gem,
   Gift,
+  Headphones,
   Heart,
   Link2,
   Loader2,
+  Lock,
   Mic,
   MicOff,
   Pin,
@@ -18,6 +22,8 @@ import {
   Receipt,
   RefreshCw,
   Send,
+  ShieldCheck,
+  Smartphone,
   Smile,
   Sparkles,
   Upload,
@@ -36,9 +42,24 @@ import {
   MAX_COHOST_GUESTS,
   UGX_PER_COIN,
 } from '../data/seedData';
-import { formatMoneyFromUgx, getCountryFlag } from '../lib/currency';
+import { convertUgxAmount, formatMoneyFromUgx, getCountryConfig, getCountryFlag } from '../lib/currency';
 import { reportConnectionWeak } from '../lib/friendlyErrors';
+import {
+  getGiftPaymentMethodsForCountry,
+  GiftPaymentResult,
+  isBankPaymentMethod,
+  isCardPaymentMethod,
+  processGiftPayment,
+  validateBankAccountDetails,
+  validateGiftPaymentPhone,
+  validateMobileMoneyNumber,
+} from '../lib/giftPaymentService';
 import { sparkRealtime } from '../lib/realtime';
+import {
+  getCloudinaryAudioOnlyUrl,
+  getLiteImageUrl,
+  getNetworkConnectionInfo,
+} from '../lib/liteMode';
 import {
   deleteLiveGuestInSupabase,
   fetchLiveGiftsFromSupabase,
@@ -68,6 +89,8 @@ import {
 } from './FlutterwavePaymentForm';
 import { VerifiedBadge } from './VerifiedBadge';
 import { UserAvatar } from './UserAvatar';
+
+const REQUEST_JOIN_TIMEOUT_SEC = 30;
 
 const LIVE_CHAT_EMOJIS = [
   '❤️', '🔥', '😂', '🙏', '🌹', '🌷', '👏', '🎉', '👑', '⭐',
@@ -107,6 +130,11 @@ interface LiveStreamViewProps {
     liveId: string,
     giftId: GiftId
   ) => Promise<{ ok: boolean; giftId?: string; error?: string }> | boolean;
+  onPaidGiftSuccess?: (payload: {
+    liveId: string;
+    gift: GiftItem;
+    payment: GiftPaymentResult;
+  }) => void;
   onToggleFollow?: (creatorId: string) => void;
   onUpdateLiveVideo?: (liveId: string, videoUrl: string, coverImage?: string) => void;
   onOpenWallet: () => void;
@@ -116,6 +144,7 @@ interface LiveStreamViewProps {
   paymentReceipts?: PaymentReceipt[];
   onPaymentReceiptConfirmed?: (res: FlutterwavePaymentResult) => void;
   dataSaver?: boolean;
+  liteBadgeLabel?: string | null;
   activeStatusUserIds?: Set<string>;
   onOpenStatus?: (userId: string) => void;
 }
@@ -151,14 +180,17 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   onRemoveGuest,
   onSetGuestSpeaking,
   onSendGift,
+  onPaidGiftSuccess,
   onToggleFollow,
   onUpdateLiveVideo,
   onOpenWallet,
   walletLoading = false,
+  walletError = null,
   onRefreshWallet,
   paymentReceipts = [],
   onPaymentReceiptConfirmed,
-  dataSaver = true,
+  dataSaver = false,
+  liteBadgeLabel = null,
   activeStatusUserIds,
   onOpenStatus,
 }) => {
@@ -167,6 +199,9 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const [liveRoomFullNotice, setLiveRoomFullNotice] = useState<string | null>(null);
   const [liveGuestBusyId, setLiveGuestBusyId] = useState<string | null>(null);
   const [showRequestModeModal, setShowRequestModeModal] = useState(false);
+  const [requestDeadlineAt, setRequestDeadlineAt] = useState<number | null>(null);
+  const [requestSecondsLeft, setRequestSecondsLeft] = useState<number>(REQUEST_JOIN_TIMEOUT_SEC);
+  const [requestOutcomeNotice, setRequestOutcomeNotice] = useState<string | null>(null);
   const [inviteSearchQuery, setInviteSearchQuery] = useState('');
 
   const guests = useMemo(() => {
@@ -223,10 +258,9 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     giftName: string;
     needed: number;
   } | null>(null);
-  const [giftPayMode, setGiftPayMode] = useState<'coins' | 'flutterwave'>('coins');
   const [showGiftPanel, setShowGiftPanel] = useState(false);
   const [selectedGiftId, setSelectedGiftId] = useState<GiftId>(GIFTS[0]?.id || 'rose');
-  const [giftSendingId, setGiftSendingId] = useState<GiftId | null>(null);
+  const [giftSendingId] = useState<GiftId | null>(null);
   const [liveRoseCount, setLiveRoseCount] = useState<number>(stream.roseGoalCount || 0);
   const roseGoalTarget = stream.roseGoalTarget || DEFAULT_LIVE_ROSE_GOAL;
   const gifterInfo = getGifterLevel(currentUser.totalCoinsGifted || 0);
@@ -234,6 +268,20 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     () => GIFTS.find((g) => g.id === selectedGiftId) || GIFTS[0],
     [selectedGiftId]
   );
+  const [paymentGiftTarget, setPaymentGiftTarget] = useState<GiftItem | null>(null);
+  const [paymentMethod, setPaymentMethod] = useState<string>(
+    () => getGiftPaymentMethodsForCountry(currentUser.country)[0] || 'MTN MoMo'
+  );
+  const [paymentPhone, setPaymentPhone] = useState<string>('');
+  const [momoStep, setMomoStep] = useState<'phone' | 'pin'>('phone');
+  const [verifiedPhoneForPin, setVerifiedPhoneForPin] = useState<string>('');
+  const [paymentPin, setPaymentPin] = useState<string>('');
+  const [bankName, setBankName] = useState<string>('');
+  const [bankAccountNumber, setBankAccountNumber] = useState<string>('');
+  const [bankAccountName, setBankAccountName] = useState<string>('');
+  const [paymentProgressLabel, setPaymentProgressLabel] = useState<string | null>(null);
+  const [paymentStatus, setPaymentStatus] = useState<'idle' | 'processing' | 'failed'>('idle');
+  const [paymentError, setPaymentError] = useState<string | null>(null);
   const [flwGiftTarget, setFlwGiftTarget] = useState<GiftItem | null>(null);
   const [showLiveReceipts, setShowLiveReceipts] = useState(false);
   const [endedSummary, setEndedSummary] = useState<LiveStream | null>(null);
@@ -244,9 +292,13 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [hostSpeaking, setHostSpeaking] = useState(true);
   const [hasRemoteStream, setHasRemoteStream] = useState(false);
+  const [audioOnlyMode, setAudioOnlyMode] = useState<boolean>(() =>
+    Boolean(dataSaver && getNetworkConnectionInfo().isSlow)
+  );
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const postedLiveVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const liveVideoUploadRef = useRef<HTMLInputElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
@@ -259,6 +311,10 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const seenChatIdsRef = useRef<Set<string>>(new Set());
   const liveChatListRef = useRef<HTMLDivElement | null>(null);
   const commentInputRef = useRef<HTMLInputElement | null>(null);
+  const viewerCancelledRef = useRef(false);
+  const requestTimedOutRef = useRef(false);
+  const prevPendingRequestIdRef = useRef<string | null>(null);
+  const paymentAbortRef = useRef<AbortController | null>(null);
   const usersRef = useRef(users);
   const currentUserRef = useRef(currentUser);
   const isHostRef = useRef(isHost);
@@ -364,6 +420,9 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const handleViewerRequestJoin = async (mode: LiveGuestMode) => {
     if (isRoomFull) return;
     setLiveRoomFullNotice(null);
+    setRequestOutcomeNotice(null);
+    viewerCancelledRef.current = false;
+    requestTimedOutRef.current = false;
     setLiveGuestBusyId(currentUser.id);
     try {
       const res = await upsertLiveGuestInSupabase({
@@ -379,12 +438,100 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         reportConnectionWeak('Request join live', res.error);
         return;
       }
+      const deadline = Date.now() + REQUEST_JOIN_TIMEOUT_SEC * 1000;
+      setRequestDeadlineAt(deadline);
+      setRequestSecondsLeft(REQUEST_JOIN_TIMEOUT_SEC);
+      if (res.guest) {
+        prevPendingRequestIdRef.current = res.guest.id;
+        setLiveGuestRows((prev) => {
+          const filtered = prev.filter((g) => g.id !== res.guest!.id && g.userId !== currentUser.id);
+          return [...filtered, res.guest!];
+        });
+      }
       setShowRequestModeModal(false);
       await refreshLiveGuests();
     } finally {
       setLiveGuestBusyId(null);
     }
   };
+
+  const handleViewerCancelRequest = async (guest: LiveGuest) => {
+    viewerCancelledRef.current = true;
+    requestTimedOutRef.current = false;
+    prevPendingRequestIdRef.current = null;
+    setRequestDeadlineAt(null);
+    setRequestSecondsLeft(REQUEST_JOIN_TIMEOUT_SEC);
+    setRequestOutcomeNotice(null);
+    setLiveRoomFullNotice(null);
+    setLiveGuestRows((prev) => prev.filter((g) => g.id !== guest.id));
+    setLiveGuestBusyId(guest.id);
+    try {
+      const res = await deleteLiveGuestInSupabase(guest.id);
+      if (!res.ok) {
+        reportConnectionWeak('Cancel join request', res.error, { silent: true });
+      }
+    } finally {
+      setLiveGuestBusyId(null);
+    }
+  };
+
+  // Track active viewer request lifecycle (detect host decline or stale >30s row)
+  useEffect(() => {
+    if (isHost) return;
+    if (myPendingRequest) {
+      prevPendingRequestIdRef.current = myPendingRequest.id;
+      if (requestDeadlineAt === null) {
+        const ageMs = Date.now() - (myPendingRequest.joinedAt || Date.now());
+        if (ageMs >= REQUEST_JOIN_TIMEOUT_SEC * 1000) {
+          requestTimedOutRef.current = true;
+          setLiveGuestRows((prev) => prev.filter((g) => g.id !== myPendingRequest.id));
+          void deleteLiveGuestInSupabase(myPendingRequest.id);
+        } else {
+          const remainingMs = REQUEST_JOIN_TIMEOUT_SEC * 1000 - Math.max(0, ageMs);
+          setRequestDeadlineAt(Date.now() + remainingMs);
+          setRequestSecondsLeft(Math.max(1, Math.ceil(remainingMs / 1000)));
+        }
+      }
+      return;
+    }
+
+    if (prevPendingRequestIdRef.current) {
+      const wasCancelled = viewerCancelledRef.current;
+      const wasTimedOut = requestTimedOutRef.current;
+      prevPendingRequestIdRef.current = null;
+      viewerCancelledRef.current = false;
+      requestTimedOutRef.current = false;
+      setRequestDeadlineAt(null);
+      setRequestSecondsLeft(REQUEST_JOIN_TIMEOUT_SEC);
+      if (!isSelfGuest && !wasCancelled && !wasTimedOut) {
+        setRequestOutcomeNotice("Host didn't accept, try again");
+      }
+    }
+  }, [isHost, myPendingRequest, isSelfGuest, requestDeadlineAt]);
+
+  // 30-second countdown & auto-reset when host doesn't accept
+  useEffect(() => {
+    if (isHost || !myPendingRequest || requestDeadlineAt === null) return;
+    const reqId = myPendingRequest.id;
+
+    const tick = () => {
+      const secs = Math.max(0, Math.ceil((requestDeadlineAt - Date.now()) / 1000));
+      setRequestSecondsLeft(secs);
+      if (secs <= 0) {
+        requestTimedOutRef.current = true;
+        prevPendingRequestIdRef.current = null;
+        setRequestDeadlineAt(null);
+        setRequestSecondsLeft(REQUEST_JOIN_TIMEOUT_SEC);
+        setLiveGuestRows((prev) => prev.filter((g) => g.id !== reqId));
+        setRequestOutcomeNotice("Host didn't accept, try again");
+        void deleteLiveGuestInSupabase(reqId);
+      }
+    };
+
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [isHost, myPendingRequest, requestDeadlineAt]);
 
   const handleViewerRespondInvite = async (
     guest: LiveGuest,
@@ -556,11 +703,31 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       videoRef.current.muted = true;
       videoRef.current.play().catch(() => {});
     }
-  }, [isHost, cameraActive, guests.length]);
+  }, [isHost, cameraActive, guests.length, audioOnlyMode]);
+
+  // Toggle video track in Audio Only mode so low-bandwidth hosts save data while keeping mic live
+  useEffect(() => {
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getVideoTracks().forEach((t) => {
+        t.enabled = !audioOnlyMode;
+      });
+    }
+    if (remoteStreamRef.current) {
+      remoteStreamRef.current.getVideoTracks().forEach((t) => {
+        t.enabled = !audioOnlyMode;
+      });
+    }
+    if (!isHost && audioOnlyMode && hasRemoteStream && remoteAudioRef.current && remoteStreamRef.current) {
+      if (remoteAudioRef.current.srcObject !== remoteStreamRef.current) {
+        remoteAudioRef.current.srcObject = remoteStreamRef.current;
+      }
+      remoteAudioRef.current.play().catch(() => {});
+    }
+  }, [audioOnlyMode, isHost, hasRemoteStream]);
 
   // Re-attach viewer remote WebRTC stream when layout switches between 0 and >0 guests
   useEffect(() => {
-    if (!isHost && hasRemoteStream && remoteVideoRef.current && remoteStreamRef.current) {
+    if (!isHost && !audioOnlyMode && hasRemoteStream && remoteVideoRef.current && remoteStreamRef.current) {
       if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
         remoteVideoRef.current.srcObject = remoteStreamRef.current;
       }
@@ -571,7 +738,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         }
       });
     }
-  }, [isHost, hasRemoteStream, guests.length]);
+  }, [isHost, hasRemoteStream, guests.length, audioOnlyMode]);
 
   // Real WebRTC Live Room Signaling (Host broadcasts camera stream to joined viewers)
   useEffect(() => {
@@ -855,8 +1022,12 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
 
   // Refresh coin balance from Supabase user_wallets when entering Live or opening the Gift Panel
   useEffect(() => {
-    void onRefreshWallet?.();
-  }, [stream.id, showGiftPanel, onRefreshWallet]);
+    void onRefreshWalletRef.current?.();
+  }, [stream.id, showGiftPanel]);
+
+  useEffect(() => {
+    setLiveRoseCount((prev) => Math.max(prev, stream.roseGoalCount || 0));
+  }, [stream.roseGoalCount]);
 
   // Load live room gift goal & top gifters from Supabase `public.gifts` & subscribe in real time
   useEffect(() => {
@@ -1039,54 +1210,235 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     commentInputRef.current?.focus();
   };
 
-  const handleGiftClick = async (giftId: GiftId) => {
-    const gift = GIFTS.find((g) => g.id === giftId);
+  const openGiftPaymentSheet = (giftOrId: GiftItem | GiftId) => {
+    const gift =
+      typeof giftOrId === 'string'
+        ? GIFTS.find((g) => g.id === giftOrId)
+        : giftOrId;
     if (!gift) return;
-    if (giftPayMode === 'flutterwave') {
-      setNotEnoughCoinsInfo(null);
-      setFlwGiftTarget(gift);
-      return;
-    }
-    if ((currentUser.coins || 0) < gift.coins) {
-      setNotEnoughCoinsInfo({ giftName: gift.name, needed: gift.coins });
-      return;
-    }
+    const methods = getGiftPaymentMethodsForCountry(currentUser.country);
+    setSelectedGiftId(gift.id);
     setNotEnoughCoinsInfo(null);
-    setGiftSendingId(giftId);
-    try {
-      const rawResult = await onSendGift(stream.id, giftId);
-      const ok = typeof rawResult === 'boolean' ? rawResult : rawResult.ok;
-      const errMsg = typeof rawResult === 'boolean' ? undefined : rawResult.error;
-      const insertedGiftId = typeof rawResult === 'boolean' ? undefined : rawResult.giftId;
-      if (!ok) {
-        const lowerErr = String(errMsg || '').toLowerCase();
-        if (lowerErr.includes('not enough') || lowerErr.includes('insufficient')) {
-          setNotEnoughCoinsInfo({ giftName: gift.name, needed: gift.coins });
-        } else {
-          reportConnectionWeak('Send gift', errMsg);
-        }
+    setPaymentMethod(methods[0] || 'MTN MoMo');
+    setMomoStep('phone');
+    setVerifiedPhoneForPin('');
+    setPaymentPin('');
+    setPaymentProgressLabel(null);
+    setPaymentStatus('idle');
+    setPaymentError(null);
+    setPaymentGiftTarget(gift);
+  };
+
+  const handleCancelGiftPayment = () => {
+    if (paymentAbortRef.current) {
+      paymentAbortRef.current.abort();
+      paymentAbortRef.current = null;
+    }
+    setPaymentPin('');
+    setMomoStep('phone');
+    setVerifiedPhoneForPin('');
+    setPaymentProgressLabel(null);
+    setPaymentStatus('idle');
+    setPaymentError(null);
+    setPaymentGiftTarget(null);
+  };
+
+  const handleContinueToMomoPin = () => {
+    const check = validateMobileMoneyNumber(paymentPhone, paymentMethod, currentUser.country);
+    if (!check.ok || !check.normalized) {
+      setPaymentError(check.error || `Enter a valid ${paymentMethod} mobile number.`);
+      return;
+    }
+    setVerifiedPhoneForPin(check.normalized);
+    setPaymentPin('');
+    setPaymentError(null);
+    setMomoStep('pin');
+  };
+
+  const handleSubmitGiftPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentGiftTarget || paymentStatus === 'processing') return;
+
+    const isBank = isBankPaymentMethod(paymentMethod);
+    const isCard = isCardPaymentMethod(paymentMethod);
+    const isMoMo = !isBank && !isCard;
+
+    if (isMoMo && momoStep === 'phone') {
+      handleContinueToMomoPin();
+      return;
+    }
+
+    let resolvedPhone = paymentPhone.trim();
+    if (isBank) {
+      const bankCheck = validateBankAccountDetails({
+        bankName,
+        accountNumber: bankAccountNumber,
+        accountName: bankAccountName,
+      });
+      if (!bankCheck.ok || !bankCheck.normalized) {
+        setPaymentError(bankCheck.error || 'Enter valid bank account details.');
         return;
       }
-      if (insertedGiftId) {
-        seenGiftIdsRef.current.add(insertedGiftId);
+      resolvedPhone = `${bankCheck.normalized.bankName} · ${bankCheck.normalized.accountNumber} · ${bankCheck.normalized.accountName}`;
+    } else if (isCard) {
+      const validationErr = validateGiftPaymentPhone(paymentPhone, paymentMethod);
+      if (validationErr) {
+        setPaymentError(validationErr);
+        return;
       }
-      if (gift.id === 'rose') {
+    } else {
+      const numberCheck = validateMobileMoneyNumber(paymentPhone, paymentMethod, currentUser.country);
+      if (!numberCheck.ok || !numberCheck.normalized || numberCheck.normalized !== verifiedPhoneForPin) {
+        setMomoStep('phone');
+        setVerifiedPhoneForPin('');
+        setPaymentPin('');
+        setPaymentError(numberCheck.error || 'Re-verify your mobile number before entering PIN.');
+        return;
+      }
+      if (!/^\d{4,6}$/.test(paymentPin.trim())) {
+        setPaymentError(`Enter your 4 to 6-digit ${paymentMethod} PIN for ${verifiedPhoneForPin}.`);
+        return;
+      }
+      resolvedPhone = verifiedPhoneForPin;
+    }
+
+    const paidGift = paymentGiftTarget;
+    const submittedPin = isMoMo ? paymentPin.trim() : undefined;
+    setPaymentError(null);
+    setPaymentProgressLabel(
+      isMoMo
+        ? `Verifying PIN for ${resolvedPhone}...`
+        : isBank
+        ? 'Verifying bank account...'
+        : 'Authorizing payment...'
+    );
+    setPaymentStatus('processing');
+
+    const controller = new AbortController();
+    paymentAbortRef.current = controller;
+
+    try {
+      const result = await processGiftPayment(
+        {
+          gift: paidGift,
+          liveId: stream.id,
+          senderId: currentUser.id,
+          senderName: currentUser.name,
+          recipientId: creator.id,
+          recipientName: creator.name,
+          country: currentUser.country,
+          method: paymentMethod,
+          phoneNumber: resolvedPhone,
+          pin: submittedPin,
+          bankName: isBank ? bankName.trim() : undefined,
+          accountNumber: isBank ? bankAccountNumber.trim() : undefined,
+          accountName: isBank ? bankAccountName.trim() : undefined,
+          onProgressStage: (label) => setPaymentProgressLabel(label),
+        },
+        controller.signal
+      );
+
+      setPaymentPin('');
+      setPaymentProgressLabel(null);
+
+      if (!result.ok || result.status !== 'successful') {
+        if (result.status === 'cancelled') {
+          setPaymentStatus('idle');
+          return;
+        }
+        setPaymentStatus('failed');
+        setPaymentError(result.error || 'Payment failed. Gift was not sent.');
+        return;
+      }
+
+      // Payment succeeded: ONLY NOW send gift animation, add to chat, update roses progress & credit creator earnings
+      paymentAbortRef.current = null;
+      setPaymentStatus('idle');
+      setPaymentError(null);
+      setMomoStep('phone');
+      setVerifiedPhoneForPin('');
+      setPaymentGiftTarget(null);
+      setShowGiftPanel(false);
+
+      onPaidGiftSuccess?.({
+        liveId: stream.id,
+        gift: paidGift,
+        payment: result,
+      });
+
+      const chatId = `lc-gift-${result.txRef}`;
+      seenChatIdsRef.current.add(chatId);
+      const chatText = `sent ${paidGift.emoji} ${paidGift.name} (${result.amountUgx.toLocaleString()} UGX via ${result.method})`;
+      setRemoteChatComments((prev) => [
+        ...prev,
+        {
+          id: chatId,
+          userId: currentUser.id,
+          userName: currentUser.name,
+          userAvatar: currentUser.avatar,
+          role: isHost ? 'host' : isSelfGuest ? 'guest' : 'viewer',
+          text: chatText,
+          isGift: true,
+        },
+      ]);
+      void liveChatChannelRef.current?.send({
+        id: chatId,
+        userId: currentUser.id,
+        userName: currentUser.name,
+        userAvatar: currentUser.avatar,
+        role: isHost ? 'host' : isSelfGuest ? 'guest' : 'viewer',
+        text: chatText,
+      });
+
+      if (paidGift.id === 'rose') {
         setLiveRoseCount((prev) => prev + 1);
       }
+
+      setTopGifters((prev) => {
+        const nextMap = new Map(prev.map((p) => [p.userId, p]));
+        const existing = nextMap.get(currentUser.id);
+        nextMap.set(currentUser.id, {
+          userId: currentUser.id,
+          name: currentUser.name,
+          avatar: currentUser.avatar,
+          coins: (existing?.coins || 0) + paidGift.coins,
+        });
+        return Array.from(nextMap.values())
+          .sort((a, b) => b.coins - a.coins)
+          .slice(0, 3);
+      });
+
       setGiftBurst({
         id: Date.now(),
-        emoji: gift.emoji,
-        name: gift.name,
-        totalCoins: gift.coins,
-        senderName: `Lv.${getGifterLevel((currentUser.totalCoinsGifted || 0) + gift.coins).level} ${currentUser.name}`,
+        emoji: paidGift.emoji,
+        name: paidGift.name,
+        totalCoins: paidGift.coins,
+        senderName: currentUser.name,
       });
       window.setTimeout(() => {
         setGiftBurst(null);
       }, 3200);
+    } catch (err) {
+      setPaymentPin('');
+      setPaymentProgressLabel(null);
+      setPaymentStatus('failed');
+      setPaymentError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Payment failed. Gift was not sent.'
+      );
     } finally {
-      setGiftSendingId(null);
+      if (paymentAbortRef.current === controller) {
+        paymentAbortRef.current = null;
+      }
     }
   };
+
+  useEffect(() => {
+    return () => {
+      paymentAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleFinishLive = () => {
     mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -1207,13 +1559,67 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         {/* Background Host Stage when 0 Guests (Co-Host stage takes top slot when guests > 0) */}
         {guests.length === 0 && (
           <div className="absolute inset-0">
-            {stream.videoUrl ? (
+            {audioOnlyMode ? (
+              <div className="h-full w-full bg-gradient-to-b from-zinc-900 via-zinc-950 to-black flex flex-col items-center justify-center px-6 text-center gap-3">
+                {stream.videoUrl && (
+                  <audio
+                    src={getCloudinaryAudioOnlyUrl(stream.videoUrl) || stream.videoUrl}
+                    autoPlay
+                    loop
+                    muted={postedVideoMuted}
+                  />
+                )}
+                {!isHost && !stream.videoUrl && hasRemoteStream && (
+                  <audio ref={remoteAudioRef} autoPlay playsInline />
+                )}
+                <div className="relative">
+                  <div className="absolute -inset-3 rounded-full bg-[#7C3AED]/25 animate-ping" />
+                  <UserAvatar
+                    src={getLiteImageUrl(creator.avatar, dataSaver)}
+                    name={creator.name}
+                    className="relative h-24 w-24 rounded-full object-cover border-2 border-[#A78BFA] shadow-2xl"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-xs font-bold">
+                    <Headphones className="h-3.5 w-3.5" />
+                    Audio Only Mode
+                  </span>
+                  <p className="text-xs text-zinc-400">
+                    {stream.videoUrl
+                      ? 'Low-data audio stream active'
+                      : isHost
+                      ? 'Camera paused to save data · Mic active'
+                      : 'Listening to live audio'}
+                  </p>
+                </div>
+                {stream.videoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setPostedVideoMuted((prev) => !prev)}
+                    className="px-3.5 py-1.5 rounded-full bg-zinc-900 border border-white/15 text-xs font-bold text-white flex items-center gap-1.5"
+                  >
+                    {postedVideoMuted ? (
+                      <>
+                        <VolumeX className="h-3.5 w-3.5 text-zinc-300" />
+                        <span>Unmute Audio</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>Mute Audio</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            ) : stream.videoUrl ? (
               <>
                 <video
                   ref={postedLiveVideoRef}
                   key={stream.videoUrl}
                   src={stream.videoUrl}
-                  poster={stream.coverImage}
+                  poster={getLiteImageUrl(stream.coverImage, dataSaver)}
                   autoPlay
                   loop
                   muted={postedVideoMuted}
@@ -1268,8 +1674,9 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               />
             ) : (
               <img
-                src={stream.coverImage}
+                src={getLiteImageUrl(stream.coverImage, dataSaver)}
                 alt={stream.title}
+                loading="lazy"
                 className="h-full w-full object-cover animate-video-motion"
                 referrerPolicy="no-referrer"
               />
@@ -1377,6 +1784,24 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                   </span>
                 </div>
               ))}
+              {dataSaver && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-amber-200 text-[10px] font-extrabold whitespace-nowrap">
+                  {liteBadgeLabel || getNetworkConnectionInfo().badgeLabel}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setAudioOnlyMode((prev) => !prev)}
+                aria-label={audioOnlyMode ? 'Switch to video mode' : 'Switch to audio only mode'}
+                className={`min-h-[30px] px-2.5 rounded-full backdrop-blur-md border flex items-center gap-1 text-[10px] font-bold whitespace-nowrap transition-colors ${
+                  audioOnlyMode
+                    ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                    : 'bg-black/65 border-white/15 text-zinc-200 hover:text-white'
+                }`}
+              >
+                <Headphones className="h-3 w-3 shrink-0" />
+                <span>{audioOnlyMode ? 'Audio Only' : 'Audio'}</span>
+              </button>
               <div className="px-2 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center gap-1 text-[11px] font-semibold tabular-nums whitespace-nowrap">
                 <Users className="h-3 w-3 text-zinc-300" />
                 {viewerLabel}
@@ -1497,17 +1922,23 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                 <button
                   type="button"
                   disabled={liveGuestBusyId === myPendingRequest.id}
-                  onClick={() => void handleRemoveOrLeaveGuestSupabase(myPendingRequest)}
-                  className="min-h-[32px] px-2.5 rounded-full bg-amber-500/25 border border-amber-400/50 text-amber-200 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
+                  onClick={() => void handleViewerCancelRequest(myPendingRequest)}
+                  className="min-h-[32px] px-2.5 rounded-full bg-amber-500/25 border border-amber-400/50 hover:bg-amber-500/35 text-amber-200 text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Loader2 className="h-3 w-3 animate-spin" />
-                  Requested ({myPendingRequest.mode === 'voice' ? 'Voice' : 'Video'}) · Cancel
+                  <span>Waiting for host... {requestSecondsLeft}s</span>
+                  <span className="px-1.5 py-0.5 rounded-full bg-black/40 text-white text-[10px] font-extrabold">
+                    Cancel
+                  </span>
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={isRoomFull}
-                  onClick={() => setShowRequestModeModal(true)}
+                  onClick={() => {
+                    setRequestOutcomeNotice(null);
+                    setShowRequestModeModal(true);
+                  }}
                   className={`min-h-[32px] px-2.5 rounded-full text-[11px] font-bold flex items-center gap-1 border whitespace-nowrap transition-colors ${
                     isRoomFull
                       ? 'bg-zinc-900 border-amber-500/40 text-amber-300 cursor-not-allowed'
@@ -1533,17 +1964,33 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={onOpenWallet}
-                title="Coin balance"
-                className="min-h-[32px] px-2.5 rounded-full bg-black/65 backdrop-blur-md border border-amber-400/35 text-amber-300 hover:border-amber-400 flex items-center gap-1 text-[11px] font-bold transition-colors shrink-0"
-              >
-                <Coins className="h-3 w-3 text-amber-400" />
-                <span className="font-mono tabular-nums">
-                  {walletLoading ? '...' : currentUser.coins.toLocaleString()}
-                </span>
-              </button>
+              {walletError && !walletLoading ? (
+                <div className="min-h-[32px] pl-2.5 pr-1 rounded-full bg-black/65 backdrop-blur-md border border-amber-400/35 text-amber-300 flex items-center gap-1.5 text-[11px] font-bold shrink-0">
+                  <Coins className="h-3 w-3 text-amber-400" />
+                  <span className="font-mono tabular-nums">0 Coins</span>
+                  {onRefreshWallet && (
+                    <button
+                      type="button"
+                      onClick={() => void onRefreshWallet()}
+                      className="px-2 py-0.5 rounded-full bg-amber-400 hover:bg-amber-300 text-black text-[10px] font-extrabold"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onOpenWallet}
+                  title="Coin balance"
+                  className="min-h-[32px] px-2.5 rounded-full bg-black/65 backdrop-blur-md border border-amber-400/35 text-amber-300 hover:border-amber-400 flex items-center gap-1 text-[11px] font-bold transition-colors shrink-0"
+                >
+                  <Coins className="h-3 w-3 text-amber-400" />
+                  <span className="font-mono tabular-nums">
+                    {walletLoading ? '...' : (currentUser.coins ?? 0).toLocaleString()}
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1584,57 +2031,19 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             </span>
           </div>
 
-          {liveRoomFullNotice && (
+          {(liveRoomFullNotice || requestOutcomeNotice) && (
             <div className="rounded-xl bg-zinc-950/90 border border-amber-400/40 px-3 py-1.5 text-[11px] font-semibold text-amber-200 flex items-center justify-between gap-2">
-              <span className="truncate">{liveRoomFullNotice}</span>
+              <span className="truncate">{requestOutcomeNotice || liveRoomFullNotice}</span>
               <button
                 type="button"
-                onClick={() => setLiveRoomFullNotice(null)}
+                onClick={() => {
+                  setLiveRoomFullNotice(null);
+                  setRequestOutcomeNotice(null);
+                }}
                 className="text-zinc-300 hover:text-white shrink-0"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
-            </div>
-          )}
-
-          {/* Host Banner: Incoming Viewer Requests to Join */}
-          {isHost && pendingRequests.length > 0 && (
-            <div className="rounded-2xl bg-zinc-950/90 backdrop-blur-md border border-[#A78BFA]/50 px-3 py-2 flex items-center justify-between gap-2 shadow-lg">
-              <div className="flex items-center gap-2 min-w-0">
-                <UserAvatar
-                  src={pendingRequests[0].avatar}
-                  name={pendingRequests[0].name}
-                  className="h-8 w-8 rounded-full object-cover border border-[#8000FF] shrink-0"
-                />
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-white truncate">
-                    {pendingRequests[0].name} wants to join ({pendingRequests[0].mode === 'voice' ? 'Voice Only' : 'Video Chat'})
-                  </p>
-                  {pendingRequests.length > 1 && (
-                    <p className="text-[10px] text-[#C4B5FD]">
-                      +{pendingRequests.length - 1} more pending request
-                    </p>
-                  )}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={liveGuestBusyId === pendingRequests[0].id}
-                  onClick={() => void handleHostAcceptRequest(pendingRequests[0])}
-                  className="min-h-[30px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
-                >
-                  Accept
-                </button>
-                <button
-                  type="button"
-                  disabled={liveGuestBusyId === pendingRequests[0].id}
-                  onClick={() => void handleRemoveOrLeaveGuestSupabase(pendingRequests[0])}
-                  className="min-h-[30px] px-2.5 rounded-lg bg-zinc-800 hover:bg-red-600 text-zinc-200 hover:text-white text-[11px] font-bold"
-                >
-                  Decline
-                </button>
-              </div>
             </div>
           )}
 
@@ -2214,18 +2623,35 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                 >
                   <RefreshCw className={`h-3 w-3 ${walletLoading ? 'animate-spin' : ''}`} />
                 </button>
-                <button
-                  type="button"
-                  onClick={onOpenWallet}
-                  className="px-2.5 py-1 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-[10px] font-extrabold text-amber-300 flex items-center gap-1"
-                >
-                  <Coins className="h-3 w-3" />
-                  <span className="text-white/80">Balance:</span>
-                  <span className="font-mono tabular-nums">
-                    {walletLoading ? '...' : currentUser.coins.toLocaleString()}
-                  </span>
-                  <span className="text-white/90">Coins</span>
-                </button>
+                {walletError && !walletLoading ? (
+                  <div className="px-2 py-1 rounded-full bg-amber-400/20 border border-amber-400/40 text-[10px] font-extrabold text-amber-300 flex items-center gap-1.5">
+                    <Coins className="h-3 w-3" />
+                    <span className="text-white/80">Balance:</span>
+                    <span className="font-mono tabular-nums">0 Coins</span>
+                    {onRefreshWallet && (
+                      <button
+                        type="button"
+                        onClick={() => void onRefreshWallet()}
+                        className="px-2 py-0.5 rounded-full bg-amber-400 hover:bg-amber-300 text-black text-[9px] font-extrabold"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={onOpenWallet}
+                    className="px-2.5 py-1 rounded-full bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-[10px] font-extrabold text-amber-300 flex items-center gap-1"
+                  >
+                    <Coins className="h-3 w-3" />
+                    <span className="text-white/80">Balance:</span>
+                    <span className="font-mono tabular-nums">
+                      {walletLoading ? '...' : (currentUser.coins ?? 0).toLocaleString()}
+                    </span>
+                    <span className="text-white/90">Coins</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowGiftPanel(false)}
@@ -2262,77 +2688,42 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <div className="inline-flex rounded-full bg-black/70 border border-white/15 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setGiftPayMode('coins')}
-                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 transition-colors ${
-                    giftPayMode === 'coins' ? 'bg-[#8000FF] text-white' : 'text-zinc-300'
-                  }`}
-                >
-                  <Coins className="h-3 w-3 text-amber-300" />
-                  Coins
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGiftPayMode('flutterwave')}
-                  className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 transition-colors ${
-                    giftPayMode === 'flutterwave' ? 'bg-emerald-600 text-white' : 'text-zinc-300'
-                  }`}
-                >
-                  <CreditCard className="h-3 w-3" />
-                  MoMo ({getCountryFlag(currentUser.country)})
-                </button>
-              </div>
-              <span className="text-[10px] text-zinc-400">Select a gift &amp; tap Send</span>
+              <span className="text-[11px] font-semibold text-emerald-300 flex items-center gap-1.5">
+                <Smartphone className="h-3.5 w-3.5" />
+                {getCountryFlag(currentUser.country)} {getCountryConfig(currentUser.country).country} · Tap any gift to pay
+              </span>
+              <span className="text-[10px] text-zinc-400">Payment confirms first</span>
             </div>
 
             <div className="grid grid-cols-4 gap-2 max-h-48 overflow-y-auto pr-0.5 no-scrollbar">
               {GIFTS.map((gift) => {
                 const isSelected = selectedGift.id === gift.id;
-                const canAfford =
-                  giftPayMode === 'flutterwave' || currentUser.coins >= gift.coins;
-                const isSending = giftSendingId === gift.id;
+                const priceUgx = gift.coins * UGX_PER_COIN;
                 return (
                   <button
                     key={gift.id}
                     type="button"
                     disabled={giftSendingId !== null}
-                    onClick={() => {
-                      setSelectedGiftId(gift.id);
-                      setNotEnoughCoinsInfo(null);
-                    }}
+                    onClick={() => openGiftPaymentSheet(gift)}
                     className={`py-2 px-1 rounded-2xl flex flex-col items-center justify-center gap-1 transition-all active:scale-95 border disabled:opacity-60 ${
                       isSelected
-                        ? giftPayMode === 'flutterwave'
-                          ? 'bg-emerald-950/90 border-emerald-400 ring-2 ring-emerald-400/50'
-                          : 'bg-[#8000FF]/25 border-[#A78BFA] ring-2 ring-[#8000FF]/60'
-                        : canAfford
-                        ? giftPayMode === 'flutterwave'
-                          ? 'bg-emerald-950/50 border-emerald-500/30 hover:border-emerald-400'
-                          : 'bg-zinc-900 border-white/10 hover:border-[#8000FF]'
-                        : 'bg-zinc-900/55 border-zinc-800 hover:border-zinc-600'
+                        ? 'bg-[#8000FF]/25 border-[#A78BFA] ring-2 ring-[#8000FF]/60'
+                        : 'bg-zinc-900 border-white/10 hover:border-[#8000FF]'
                     }`}
                   >
-                    {isSending ? (
-                      <Loader2 className="h-6 w-6 animate-spin text-[#A78BFA]" />
-                    ) : (
-                      <span className="text-2xl leading-none">{gift.emoji}</span>
-                    )}
+                    <span className="text-2xl leading-none">{gift.emoji}</span>
                     <span className="text-[10px] font-bold text-white leading-tight text-center line-clamp-1 max-w-full">
                       {gift.name}
                     </span>
-                    <span className="font-mono text-[9px] font-extrabold text-amber-400 tabular-nums leading-none flex items-center gap-0.5">
-                      {giftPayMode === 'flutterwave'
-                        ? formatMoneyFromUgx(gift.coins * UGX_PER_COIN, currentUser.country)
-                        : `${gift.coins.toLocaleString()} ${gift.coins === 1 ? 'Coin' : 'Coins'}`}
+                    <span className="font-mono text-[9px] font-extrabold text-amber-400 tabular-nums leading-none">
+                      {priceUgx.toLocaleString()} UGX
                     </span>
                   </button>
                 );
               })}
             </div>
 
-            {/* Selected Gift Preview + Explicit Send Button */}
+            {/* Selected Gift Preview + Explicit Pay Button */}
             <div className="rounded-2xl bg-zinc-900/95 border border-white/10 p-2.5 flex items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="text-2xl leading-none shrink-0">{selectedGift.emoji}</span>
@@ -2341,11 +2732,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                     {selectedGift.name}
                   </p>
                   <p className="font-mono text-[11px] font-bold text-amber-300 tabular-nums truncate">
-                    {giftPayMode === 'flutterwave'
-                      ? formatMoneyFromUgx(selectedGift.coins * UGX_PER_COIN, currentUser.country)
-                      : `${selectedGift.coins.toLocaleString()} ${
-                          selectedGift.coins === 1 ? 'Coin' : 'Coins'
-                        }`}
+                    {(selectedGift.coins * UGX_PER_COIN).toLocaleString()} UGX
                     {' · '}
                     <span className="font-sans font-normal text-zinc-400">
                       To {creator.name}
@@ -2356,24 +2743,11 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
               <button
                 type="button"
                 disabled={giftSendingId !== null}
-                onClick={() => void handleGiftClick(selectedGift.id)}
-                className={`min-h-[40px] px-4 rounded-xl text-xs font-extrabold text-white flex items-center gap-1.5 shrink-0 transition-all active:scale-95 disabled:opacity-60 ${
-                  giftPayMode === 'flutterwave'
-                    ? 'bg-emerald-600 hover:bg-emerald-500'
-                    : 'bg-gradient-to-r from-[#7C3AED] to-rose-500 hover:brightness-110 shadow-lg shadow-[#7C3AED]/30'
-                }`}
+                onClick={() => openGiftPaymentSheet(selectedGift)}
+                className="min-h-[40px] px-4 rounded-xl text-xs font-extrabold text-white flex items-center gap-1.5 shrink-0 transition-all active:scale-95 disabled:opacity-60 bg-gradient-to-r from-[#7C3AED] to-rose-500 hover:brightness-110 shadow-lg shadow-[#7C3AED]/30"
               >
-                {giftSendingId !== null ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    <span>Sending...</span>
-                  </>
-                ) : (
-                  <>
-                    <Send className="h-3.5 w-3.5" />
-                    <span>{giftPayMode === 'flutterwave' ? 'Pay & Send' : 'Send'}</span>
-                  </>
-                )}
+                <Send className="h-3.5 w-3.5" />
+                <span>Pay &amp; Send</span>
               </button>
             </div>
           </div>
@@ -2463,20 +2837,16 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             )}
           </form>
 
-          {/* Quick 1-Tap Rose Button (1 Coin) */}
+          {/* Quick 1-Tap Rose Button (Opens Payment Sheet First) */}
           <button
             type="button"
             disabled={giftSendingId !== null}
-            onClick={() => void handleGiftClick('rose')}
-            aria-label="Send Rose (1 Coin)"
-            title="Send Rose (1 Coin)"
+            onClick={() => openGiftPaymentSheet('rose')}
+            aria-label="Send Rose"
+            title="Send Rose"
             className="min-h-[40px] px-2 sm:px-2.5 rounded-full bg-black/70 backdrop-blur-md border border-rose-400/35 hover:border-rose-400 flex items-center gap-1 text-xs font-bold text-white active:scale-95 transition-all shrink-0"
           >
-            {giftSendingId === 'rose' ? (
-              <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
-            ) : (
-              <span className="text-base leading-none">🌹</span>
-            )}
+            <span className="text-base leading-none">🌹</span>
             <span className="hidden sm:inline text-[11px]">Rose</span>
           </button>
 
@@ -3029,6 +3399,327 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
             </div>
           </div>
         )}
+        {/* Host Accept / Decline Popup for Incoming Viewer Request */}
+        {isHost && pendingRequests.length > 0 && (
+          <div className="absolute inset-0 z-40 bg-black/65 backdrop-blur-sm flex items-center justify-center p-5">
+            <div className="w-full max-w-xs rounded-3xl bg-zinc-950 border border-[#A78BFA]/60 p-5 shadow-2xl space-y-4">
+              <div className="flex items-center gap-3">
+                <UserAvatar
+                  src={pendingRequests[0].avatar}
+                  name={pendingRequests[0].name}
+                  className="h-12 w-12 rounded-full object-cover border-2 border-[#7C3AED] shrink-0"
+                />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#C4B5FD]">
+                    Live Join Request
+                  </p>
+                  <p className="text-sm font-extrabold text-white truncate">
+                    {pendingRequests[0].name}
+                  </p>
+                  <p className="text-xs text-zinc-300">
+                    Wants to join with{' '}
+                    {pendingRequests[0].mode === 'voice' ? 'Voice Only' : 'Video Chat'}
+                  </p>
+                </div>
+              </div>
+
+              {pendingRequests.length > 1 && (
+                <p className="text-[11px] text-[#C4B5FD]">
+                  +{pendingRequests.length - 1} more pending request waiting
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={liveGuestBusyId === pendingRequests[0].id}
+                  onClick={() => void handleRemoveOrLeaveGuestSupabase(pendingRequests[0])}
+                  className="min-h-[44px] rounded-xl bg-zinc-800 hover:bg-red-600 disabled:opacity-60 text-zinc-100 hover:text-white text-xs font-bold transition-colors"
+                >
+                  Decline
+                </button>
+                <button
+                  type="button"
+                  disabled={liveGuestBusyId === pendingRequests[0].id}
+                  onClick={() => void handleHostAcceptRequest(pendingRequests[0])}
+                  className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold transition-colors"
+                >
+                  Accept
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Gift Payment First Sheet (Country Payment Methods + Phone + 2s Simulated MoMo/Flutterwave Hook) */}
+        {paymentGiftTarget && (() => {
+          const countryCfg = getCountryConfig(currentUser.country);
+          const methods = getGiftPaymentMethodsForCountry(currentUser.country);
+          const priceUgx = paymentGiftTarget.coins * UGX_PER_COIN;
+          const localAmount = convertUgxAmount(priceUgx, currentUser.country);
+          const isProcessing = paymentStatus === 'processing';
+          const isBank = isBankPaymentMethod(paymentMethod);
+          const isCard = isCardPaymentMethod(paymentMethod);
+          const isMoMo = !isBank && !isCard;
+          return (
+            <div className="absolute inset-0 z-40 bg-black/85 backdrop-blur-sm flex items-end">
+              <div className="w-full max-h-[88dvh] bg-zinc-950 border-t border-zinc-800 rounded-t-3xl p-5 overflow-y-auto space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="text-3xl shrink-0">{paymentGiftTarget.emoji}</span>
+                    <div className="min-w-0">
+                      <h3 className="font-display text-base font-extrabold text-white truncate">
+                        {paymentGiftTarget.name}
+                      </h3>
+                      <p className="text-xs text-zinc-400 truncate">
+                        Send to {creator.name} · {getCountryFlag(currentUser.country)} {countryCfg.country}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCancelGiftPayment}
+                    aria-label="Close gift payment"
+                    className="h-9 w-9 rounded-full bg-zinc-900 flex items-center justify-center text-zinc-300 hover:text-white shrink-0"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                {/* Price Banner */}
+                <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 px-4 py-3 flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-zinc-400">Gift Price</span>
+                  <div className="text-right">
+                    <p className="font-mono text-base font-extrabold text-amber-300 tabular-nums">
+                      {priceUgx.toLocaleString()} UGX
+                    </p>
+                    {countryCfg.currency !== 'UGX' && (
+                      <p className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                        ≈ {localAmount.toLocaleString()} {countryCfg.currency}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <form onSubmit={handleSubmitGiftPayment} className="space-y-4">
+                  {/* Payment Methods based on User's Profile Country */}
+                  <div>
+                    <p className="text-xs font-semibold text-zinc-300 mb-2">
+                      Payment Method ({getCountryFlag(currentUser.country)} {countryCfg.country})
+                    </p>
+                    <div className={`grid gap-2 ${methods.length === 1 ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                      {methods.map((m) => {
+                        const active = paymentMethod === m;
+                        const mCard = isCardPaymentMethod(m);
+                        const mBank = isBankPaymentMethod(m);
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={isProcessing}
+                            onClick={() => {
+                              setPaymentMethod(m);
+                              setMomoStep('phone');
+                              setVerifiedPhoneForPin('');
+                              setPaymentPin('');
+                              setPaymentError(null);
+                            }}
+                            className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-2 transition-colors disabled:opacity-60 ${
+                              active
+                                ? 'border-[#7C3AED] bg-[#7C3AED]/20 text-white'
+                                : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+                            }`}
+                          >
+                            {mCard ? (
+                              <CreditCard className="h-4 w-4 text-[#A78BFA] shrink-0" />
+                            ) : mBank ? (
+                              <Building2 className="h-4 w-4 text-[#A78BFA] shrink-0" />
+                            ) : (
+                              <Smartphone className="h-4 w-4 text-[#A78BFA] shrink-0" />
+                            )}
+                            <span className="truncate">{m}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Step / Method Inputs */}
+                  {isBank ? (
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                        Bank Account Details (Bank · Account No. · Account Name)
+                      </label>
+                      <div className="grid grid-cols-[1fr_1.25fr_1.25fr] gap-1.5">
+                        <input
+                          type="text"
+                          disabled={isProcessing}
+                          value={bankName}
+                          onChange={(e) => {
+                            setBankName(e.target.value);
+                            if (paymentError) setPaymentError(null);
+                          }}
+                          placeholder="Bank Name"
+                          aria-label="Bank Name"
+                          className="w-full min-h-[44px] bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED] disabled:opacity-60"
+                        />
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          disabled={isProcessing}
+                          value={bankAccountNumber}
+                          onChange={(e) => {
+                            setBankAccountNumber(e.target.value.replace(/[^\d\s-]/g, '').slice(0, 20));
+                            if (paymentError) setPaymentError(null);
+                          }}
+                          placeholder="Account No."
+                          aria-label="Account Number"
+                          className="w-full min-h-[44px] bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 text-xs font-mono text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED] disabled:opacity-60"
+                        />
+                        <input
+                          type="text"
+                          disabled={isProcessing}
+                          value={bankAccountName}
+                          onChange={(e) => {
+                            setBankAccountName(e.target.value);
+                            if (paymentError) setPaymentError(null);
+                          }}
+                          placeholder="Account Name"
+                          aria-label="Account Name"
+                          className="w-full min-h-[44px] bg-zinc-900 border border-zinc-800 rounded-xl px-2.5 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED] disabled:opacity-60"
+                        />
+                      </div>
+                    </div>
+                  ) : isCard ? (
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                        Card Number
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        disabled={isProcessing}
+                        value={paymentPhone}
+                        onChange={(e) => {
+                          setPaymentPhone(e.target.value);
+                          if (paymentError) setPaymentError(null);
+                        }}
+                        placeholder="0000 0000 0000 0000"
+                        className="w-full min-h-[46px] bg-zinc-900 border border-zinc-800 rounded-xl px-3.5 text-sm font-mono text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED] disabled:opacity-60"
+                      />
+                    </div>
+                  ) : momoStep === 'phone' ? (
+                    <div>
+                      <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                        {paymentMethod} Mobile Number
+                      </label>
+                      <input
+                        type="tel"
+                        disabled={isProcessing}
+                        value={paymentPhone}
+                        onChange={(e) => {
+                          setPaymentPhone(e.target.value);
+                          setVerifiedPhoneForPin('');
+                          setPaymentPin('');
+                          if (paymentError) setPaymentError(null);
+                        }}
+                        placeholder={countryCfg.phonePlaceholder}
+                        className="w-full min-h-[46px] bg-zinc-900 border border-zinc-800 rounded-xl px-3.5 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED] disabled:opacity-60"
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="rounded-xl bg-zinc-900 border border-zinc-800 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0" />
+                          <div className="min-w-0">
+                            <p className="text-[10px] text-zinc-400">Connected {paymentMethod} Number</p>
+                            <p className="text-xs font-mono font-bold text-white truncate">
+                              {verifiedPhoneForPin}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isProcessing}
+                          onClick={() => {
+                            setMomoStep('phone');
+                            setVerifiedPhoneForPin('');
+                            setPaymentPin('');
+                            setPaymentError(null);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[11px] font-semibold text-zinc-200 disabled:opacity-50 shrink-0"
+                        >
+                          Change
+                        </button>
+                      </div>
+
+                      <div>
+                        <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                          Enter {paymentMethod} PIN for {verifiedPhoneForPin}
+                        </label>
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          maxLength={6}
+                          autoComplete="off"
+                          disabled={isProcessing}
+                          value={paymentPin}
+                          onChange={(e) => {
+                            setPaymentPin(e.target.value.replace(/\D/g, '').slice(0, 6));
+                            if (paymentError) setPaymentError(null);
+                          }}
+                          placeholder="Enter 4–6 digit PIN"
+                          className="w-full min-h-[46px] bg-zinc-900 border border-zinc-800 rounded-xl px-3.5 text-sm font-mono tracking-widest text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED] disabled:opacity-60"
+                        />
+                        <p className="mt-1 text-[10px] text-zinc-500 flex items-center gap-1">
+                          <Lock className="h-3 w-3 shrink-0" />
+                          Verified against {verifiedPhoneForPin} · PIN is never saved
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {paymentError && (
+                    <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3.5 py-2.5 text-xs font-medium text-red-200 flex items-center gap-2">
+                      <AlertCircle className="h-4 w-4 text-red-400 shrink-0" />
+                      <span>{paymentError}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleCancelGiftPayment}
+                      className="min-h-[48px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-zinc-200"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isProcessing}
+                      className="min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-80 text-white text-sm font-extrabold flex items-center justify-center gap-2 transition-colors px-3"
+                    >
+                      {isProcessing ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                          <span className="truncate text-xs">
+                            {paymentProgressLabel || 'Processing...'}
+                          </span>
+                        </>
+                      ) : isMoMo && momoStep === 'phone' ? (
+                        <span>Continue</span>
+                      ) : (
+                        <span>Pay {priceUgx.toLocaleString()} UGX</span>
+                      )}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Real-Money Flutterwave Live Gift Checkout Modal */}
         {flwGiftTarget && (
           <div className="absolute inset-0 z-40 bg-black/85 backdrop-blur-sm flex items-end">

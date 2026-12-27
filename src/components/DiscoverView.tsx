@@ -20,6 +20,7 @@ import {
   TRENDING_TOPICS,
 } from '../data/seedData';
 import { getCountryFlag } from '../lib/currency';
+import { getLiteImageUrl } from '../lib/liteMode';
 import { recordSearchInterest } from '../lib/recommendationAlgorithm';
 import { LiveStream, User, VideoCategory, VideoPost } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -58,7 +59,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   onRemixVideo,
   activeStatusUserIds,
   onOpenStatus,
-  dataSaver = true,
+  dataSaver = false,
 }) => {
   const [query, setQuery] = useState(initialSearch);
   const [selectedCategory, setSelectedCategory] = useState<'All' | VideoCategory>('All');
@@ -415,7 +416,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     className="group relative rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-[#8000FF] text-left transition-colors"
                   >
                     <div className="aspect-[16/10] relative overflow-hidden">
-                      {live.videoUrl ? (
+                      {live.videoUrl && !dataSaver ? (
                         <video
                           src={live.videoUrl}
                           poster={live.coverImage || undefined}
@@ -428,7 +429,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                         />
                       ) : (
                         <img
-                          src={live.coverImage}
+                          src={getLiteImageUrl(live.coverImage, dataSaver)}
                           alt={live.title}
                           loading="lazy"
                           decoding="async"
@@ -676,7 +677,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                   >
                     {vid.coverUrl || !vid.isVideoFile ? (
                       <img
-                        src={vid.coverUrl || vid.mediaUrl}
+                        src={getLiteImageUrl(vid.coverUrl || vid.mediaUrl, dataSaver)}
                         alt={vid.title}
                         loading="lazy"
                         decoding="async"
@@ -740,7 +741,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                     >
                       {vid.coverUrl ? (
                         <img
-                          src={vid.coverUrl}
+                          src={getLiteImageUrl(vid.coverUrl, dataSaver)}
                           alt={vid.title}
                           loading="lazy"
                           decoding="async"
@@ -765,7 +766,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                         )
                       ) : (
                         <img
-                          src={vid.mediaUrl}
+                          src={getLiteImageUrl(vid.mediaUrl, dataSaver)}
                           alt={vid.title}
                           loading="lazy"
                           decoding="async"

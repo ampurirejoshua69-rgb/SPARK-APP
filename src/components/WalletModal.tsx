@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Coins,
@@ -36,9 +36,12 @@ export const WalletModal: React.FC<WalletModalProps> = ({
   paymentReceipts = [],
   onClose,
 }) => {
+  const onRefreshWalletRef = useRef(onRefreshWallet);
+  onRefreshWalletRef.current = onRefreshWallet;
+
   useEffect(() => {
-    void onRefreshWallet?.();
-  }, [onRefreshWallet]);
+    void onRefreshWalletRef.current?.();
+  }, []);
   const countryCfg = getCountryConfig(currentUser.country);
   const flag = getCountryFlag(currentUser.country);
   const [tab, setTab] = useState<'buy' | 'history'>('buy');
@@ -92,9 +95,22 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                 <Coins className="h-4 w-4 text-amber-300" />
               </div>
             </div>
-            <p className="font-mono text-2xl font-extrabold text-white mt-1.5 tabular-nums">
-              {walletLoading ? '...' : currentUser.coins.toLocaleString()}
-            </p>
+            <div className="mt-1.5 flex items-center justify-between gap-1.5">
+              <p className="font-mono text-2xl font-extrabold text-white tabular-nums">
+                {walletLoading
+                  ? '...'
+                  : `${(walletError ? 0 : (currentUser.coins ?? 0)).toLocaleString()} Coins`}
+              </p>
+              {walletError && !walletLoading && onRefreshWallet && (
+                <button
+                  type="button"
+                  onClick={() => void onRefreshWallet()}
+                  className="px-2 py-0.5 rounded-md bg-white/20 hover:bg-white/30 text-[10px] font-bold text-white shrink-0"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-3.5 flex flex-col justify-between">
@@ -103,7 +119,9 @@ export const WalletModal: React.FC<WalletModalProps> = ({
               <Wallet className="h-4 w-4 text-emerald-400" />
             </div>
             <p className="font-mono text-xl font-extrabold text-emerald-400 mt-1.5 tabular-nums truncate">
-              {walletLoading ? '...' : `${(currentUser.earnedCoins ?? 0).toLocaleString()} Coins`}
+              {walletLoading
+                ? '...'
+                : `${(walletError ? 0 : (currentUser.earnedCoins ?? 0)).toLocaleString()} Coins`}
             </p>
             <p className="font-mono text-[10px] text-zinc-400 tabular-nums">
               {formatMoneyFromUgx(realBalanceUgx, currentUser.country)}

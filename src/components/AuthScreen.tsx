@@ -33,6 +33,7 @@ import {
   supabase,
 } from '../lib/supabase';
 import { markPendingSignupPushPrompt } from '../lib/pushNotifications';
+import { onNativeAuthBrowserFinished } from '../lib/nativePlatform';
 import { CountryCode, UserRole } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -200,6 +201,43 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     const t = window.setTimeout(() => setResendCooldown((s) => Math.max(0, s - 1)), 1000);
     return () => window.clearTimeout(t);
   }, [resendCooldown]);
+
+  useEffect(() => {
+    const handleOAuthError = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ error?: string }>).detail;
+      setGoogleLoading(false);
+      if (detail?.error) {
+        setError(detail.error);
+        showErrorToast(detail.error);
+      }
+    };
+    window.addEventListener('spark:oauth-error', handleOAuthError);
+    return () => {
+      window.removeEventListener('spark:oauth-error', handleOAuthError);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!googleLoading) return;
+    const unsubscribeBrowser = onNativeAuthBrowserFinished(() => {
+      // Allow a brief grace window for the appUrlOpen OAuth callback to land
+      window.setTimeout(() => {
+        setGoogleLoading(false);
+      }, 1500);
+    });
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        window.setTimeout(() => {
+          setGoogleLoading(false);
+        }, 1800);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      unsubscribeBrowser();
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [googleLoading]);
 
   const stopCameraStream = () => {
     if (cameraStreamRef.current) {

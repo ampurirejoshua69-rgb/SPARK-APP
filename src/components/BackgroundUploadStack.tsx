@@ -1,11 +1,13 @@
 import React from 'react';
-import { AlertCircle, Check, Film, RotateCw, X } from 'lucide-react';
+import { AlertCircle, Check, Film, Pause, Play, RotateCw, WifiOff, X } from 'lucide-react';
 import { BackgroundUploadJob } from '../types';
 
 interface BackgroundUploadStackProps {
   jobs: BackgroundUploadJob[];
   positionClassName?: string;
   onRetry: (jobId: string) => void;
+  onPause?: (jobId: string) => void;
+  onResume?: (jobId: string) => void;
   onDismiss: (jobId: string) => void;
   onOpenVideo: (jobId: string) => void;
 }
@@ -17,6 +19,8 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
   jobs,
   positionClassName = 'left-3 sm:left-4 top-[102px]',
   onRetry,
+  onPause,
+  onResume,
   onDismiss,
   onOpenVideo,
 }) => {
@@ -31,78 +35,136 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
         const pct = Math.min(100, Math.max(0, Math.round(job.progress)));
         const strokeOffset = RING_CIRCUMFERENCE - (RING_CIRCUMFERENCE * pct) / 100;
         const isComplete = job.status === 'complete';
+        const isPaused = job.status === 'paused';
+        const isWaitingNetwork = job.status === 'waiting_network';
         const isError = job.status === 'error';
         const isSaveFailed =
           isError && (job.stage === 'insert' || Boolean(job.preUploadedVideoUrl));
 
-        // TikTok-style upper-left vertical thumbnail card while trimming / uploading
+        // TikTok-style upper-left vertical thumbnail card while uploading / paused / waiting for network
         if (!isComplete && !isError) {
           const isTrimming = /trim|cut|compress|process/i.test(job.stageLabel || '');
           return (
-            <div
-              key={job.id}
-              className="pointer-events-auto relative w-[64px] h-[90px] rounded-xl overflow-hidden bg-zinc-900 border border-white/25 shadow-2xl"
-              title={job.stageLabel || `Uploading ${pct}%`}
-            >
-              {job.thumbnailUrl ? (
-                <img
-                  src={job.thumbnailUrl}
-                  alt={job.title}
-                  className="h-full w-full object-cover"
-                />
-              ) : job.isVideoFile && job.mediaUrl ? (
-                <video
-                  src={job.mediaUrl}
-                  muted
-                  playsInline
-                  preload="metadata"
-                  className="h-full w-full object-cover"
-                />
-              ) : job.mediaUrl ? (
-                <img
-                  src={job.mediaUrl}
-                  alt={job.title}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="h-full w-full bg-gradient-to-br from-[#7C3AED]/45 via-zinc-900 to-black flex items-center justify-center">
-                  <Film className="h-5 w-5 text-white/75" />
-                </div>
-              )}
+            <div key={job.id} className="pointer-events-auto flex items-start gap-2">
+              <div
+                className="relative w-[68px] h-[94px] rounded-xl overflow-hidden bg-zinc-900 border border-white/25 shadow-2xl shrink-0"
+                title={job.stageLabel || `Uploading ${pct}%`}
+              >
+                {job.thumbnailUrl ? (
+                  <img
+                    src={job.thumbnailUrl}
+                    alt={job.title}
+                    className="h-full w-full object-cover"
+                  />
+                ) : job.isVideoFile && job.mediaUrl ? (
+                  <video
+                    src={job.mediaUrl}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="h-full w-full object-cover"
+                  />
+                ) : job.mediaUrl ? (
+                  <img
+                    src={job.mediaUrl}
+                    alt={job.title}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="h-full w-full bg-gradient-to-br from-[#7C3AED]/45 via-zinc-900 to-black flex items-center justify-center">
+                    <Film className="h-5 w-5 text-white/75" />
+                  </div>
+                )}
 
-              <div className="absolute inset-0 bg-black/45 flex flex-col items-center justify-center">
-                <div className="relative h-11 w-11 flex items-center justify-center">
-                  <svg className="h-11 w-11 -rotate-90" viewBox="0 0 42 42">
-                    <circle
-                      cx="21"
-                      cy="21"
-                      r={RING_RADIUS}
-                      fill="none"
-                      stroke="rgba(255,255,255,0.28)"
-                      strokeWidth="3"
-                    />
-                    <circle
-                      cx="21"
-                      cy="21"
-                      r={RING_RADIUS}
-                      fill="none"
-                      stroke="#FFFFFF"
-                      strokeWidth="3"
-                      strokeLinecap="round"
-                      strokeDasharray={RING_CIRCUMFERENCE}
-                      strokeDashoffset={strokeOffset}
-                      className="transition-[stroke-dashoffset] duration-150"
-                    />
-                  </svg>
-                  <span className="absolute text-[10px] font-extrabold text-white tabular-nums leading-none drop-shadow">
-                    {pct}%
-                  </span>
+                <div className="absolute inset-0 bg-black/50 flex flex-col items-center justify-center">
+                  <div className="relative h-11 w-11 flex items-center justify-center">
+                    <svg className="h-11 w-11 -rotate-90" viewBox="0 0 42 42">
+                      <circle
+                        cx="21"
+                        cy="21"
+                        r={RING_RADIUS}
+                        fill="none"
+                        stroke="rgba(255,255,255,0.28)"
+                        strokeWidth="3"
+                      />
+                      <circle
+                        cx="21"
+                        cy="21"
+                        r={RING_RADIUS}
+                        fill="none"
+                        stroke={isWaitingNetwork ? '#FBBF24' : isPaused ? '#A1A1AA' : '#FFFFFF'}
+                        strokeWidth="3"
+                        strokeLinecap="round"
+                        strokeDasharray={RING_CIRCUMFERENCE}
+                        strokeDashoffset={strokeOffset}
+                        className="transition-[stroke-dashoffset] duration-150"
+                      />
+                    </svg>
+                    <span className="absolute text-[10px] font-extrabold text-white tabular-nums leading-none drop-shadow">
+                      {isWaitingNetwork ? (
+                        <WifiOff className="h-3.5 w-3.5 text-amber-300" />
+                      ) : (
+                        `${pct}%`
+                      )}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Pause / Resume control at bottom-right of thumbnail */}
+                {!isWaitingNetwork && (onPause || onResume) && (
+                  <button
+                    type="button"
+                    onClick={() => (isPaused ? onResume?.(job.id) : onPause?.(job.id))}
+                    aria-label={isPaused ? 'Resume upload' : 'Pause upload'}
+                    title={isPaused ? 'Resume upload' : 'Pause upload'}
+                    className="absolute top-1 right-1 h-5 w-5 rounded-full bg-black/75 hover:bg-black border border-white/20 flex items-center justify-center text-white"
+                  >
+                    {isPaused ? (
+                      <Play className="h-2.5 w-2.5 fill-white ml-0.5" />
+                    ) : (
+                      <Pause className="h-2.5 w-2.5" />
+                    )}
+                  </button>
+                )}
+
+                <div className="absolute inset-x-1 bottom-1 rounded bg-black/75 px-1 py-0.5 text-center text-[8px] font-bold text-white/95 truncate">
+                  {isWaitingNetwork
+                    ? 'Waiting...'
+                    : isPaused
+                    ? `Paused ${pct}%`
+                    : isTrimming
+                    ? 'Compressing'
+                    : `${pct}%`}
                 </div>
               </div>
 
-              {isTrimming && (
-                <div className="absolute inset-x-1 bottom-1 rounded bg-black/70 px-1 py-0.5 text-center text-[8px] font-bold text-white/90 truncate">
-                  Trimming
+              {isWaitingNetwork && (
+                <div className="rounded-xl bg-zinc-950/92 backdrop-blur-md border border-amber-400/45 px-2.5 py-1.5 shadow-xl max-w-[165px] space-y-1">
+                  <p className="text-[10.5px] font-bold text-amber-300 leading-tight">
+                    Waiting for network
+                  </p>
+                  <p className="text-[9.5px] text-zinc-400 leading-tight">
+                    Saved in queue · auto-uploads when online
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    {onResume && (
+                      <button
+                        type="button"
+                        onClick={() => onResume(job.id)}
+                        className="px-2 py-0.5 rounded bg-[#7C3AED] text-white text-[9.5px] font-bold"
+                      >
+                        Retry Now
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDismiss(job.id)}
+                      aria-label="Discard queued upload"
+                      className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 text-[9.5px]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -185,7 +247,7 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
                       ? 'Posted'
                       : job.stage === 'validation'
                       ? 'Video check'
-                      : 'Connection weak'}
+                      : 'Weak network, retrying...'}
                   </p>
                   <p className="text-[10px] text-zinc-400 truncate mt-0.5">
                     {isComplete

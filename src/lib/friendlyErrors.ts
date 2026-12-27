@@ -1,4 +1,4 @@
-export const CONNECTION_WEAK_TOAST_MESSAGE = 'Connection weak. Retrying...';
+export const CONNECTION_WEAK_TOAST_MESSAGE = 'Weak network, retrying...';
 export const CONNECTION_WEAK_EVENT = 'spark:connection-weak-toast';
 
 const TECHNICAL_ERROR_PATTERNS: RegExp[] = [
@@ -54,10 +54,15 @@ export function isTechnicalErrorMessage(raw: unknown): boolean {
   return TECHNICAL_ERROR_PATTERNS.some((re) => re.test(trimmed));
 }
 
+export function showNetworkStatusToast(message: string): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<string>(CONNECTION_WEAK_EVENT, { detail: message }));
+}
+
 export function reportConnectionWeak(
   context: string,
   rawError?: unknown,
-  options?: { silent?: boolean }
+  options?: { silent?: boolean; message?: string }
 ): void {
   if (rawError !== undefined) {
     console.error(`[SPARK] ${context}:`, rawError);
@@ -65,7 +70,11 @@ export function reportConnectionWeak(
     console.error(`[SPARK] ${context}`);
   }
   if (options?.silent || typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent(CONNECTION_WEAK_EVENT));
+  window.dispatchEvent(
+    new CustomEvent<string>(CONNECTION_WEAK_EVENT, {
+      detail: options?.message || CONNECTION_WEAK_TOAST_MESSAGE,
+    })
+  );
 }
 
 /**

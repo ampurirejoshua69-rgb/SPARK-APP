@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="sparkBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#8B5CF6" />
+      <stop offset="50%" stop-color="#EC4899" />
+      <stop offset="100%" stop-color="#FB923C" />
+    </linearGradient>
+    <linearGradient id="sparkPlay" x1="0" y1="0" x2="1" y2="0.5">
+      <stop offset="0%" stop-color="#22D3EE" />
+      <stop offset="55%" stop-color="#7C3AED" />
+      <stop offset="100%" stop-color="#EC4899" />
+    </linearGradient>
+    <linearGradient id="sparkBolt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FEF08A" />
+      <stop offset="50%" stop-color="#FACC15" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#sparkBg)" />
+  <path
+    d="M156 112c0-20 22-32 39-22l228 134c17 10 17 34 0 44L195 402c-17 10-39-2-39-22V112z"
+    fill="url(#sparkPlay)"
+  />
+  <path
+    d="M322 162L218 268h58l-46 96 108-114h-58l42-88z"
+    fill="url(#sparkBolt)"
+  />
+</svg>

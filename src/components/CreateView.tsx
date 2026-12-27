@@ -823,13 +823,14 @@ export const CreateView: React.FC<CreateViewProps> = ({
         originalVolume,
         soundStartSec,
         filterId: selectedFilter,
-        qualityLabel: uploadedUrl ? detectedQuality : '1080p HD',
-        ...((needsAutoCut || forceShrinkBigVideo) && !cachedUploadRef.current?.videoUrl
+        qualityLabel: uploadedUrl ? detectedQuality : dataSaver ? '360p Lite' : '720p',
+        liteMode: Boolean(dataSaver),
+        compressDataSaver: Boolean(forceShrinkBigVideo || dataSaver),
+        ...((needsAutoCut || forceShrinkBigVideo || (isPostingVideo && Boolean(uploadedFile) && Boolean(dataSaver))) && !cachedUploadRef.current?.videoUrl
           ? {
               trimStartSec: 0,
               trimEndSec: 360,
               needsClientProcess: true,
-              compressDataSaver: forceShrinkBigVideo,
               forceCompress: forceShrinkBigVideo,
             }
           : {}),

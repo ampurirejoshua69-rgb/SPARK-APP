@@ -266,6 +266,7 @@ export interface VideoPost {
   isHidden?: boolean;
   repostedByIds?: string[];
   duetFromCreatorHandle?: string;
+  fileSizeBytes?: number;
 }
 
 export interface PostSubmitResult {
@@ -312,6 +313,7 @@ export interface PostVideoPayload {
   onProgress?: (pct: number, stageLabel?: string) => void;
   preUploadedVideoUrl?: string;
   preUploadedCoverUrl?: string;
+  liteMode?: boolean;
 }
 
 export interface BackgroundUploadJob {
@@ -324,7 +326,8 @@ export interface BackgroundUploadJob {
   progress: number;
   stageLabel?: string;
   stage?: 'validation' | 'storage' | 'insert';
-  status: 'uploading' | 'complete' | 'error';
+  status: 'uploading' | 'paused' | 'waiting_network' | 'complete' | 'error';
+  paused?: boolean;
   errorMessage?: string;
   preUploadedVideoUrl?: string;
   preUploadedCoverUrl?: string;
@@ -335,6 +338,7 @@ export interface BackgroundUploadJob {
   compressedReady?: boolean;
   nextChunkIndex?: number;
   totalChunks?: number;
+  fileSizeBytes?: number;
   createdAt?: number;
 }
 
@@ -711,7 +715,7 @@ export interface PaymentReceipt {
   feeUgx: number;
   netUgx: number;
   status: 'successful' | 'failed' | 'cancelled';
-  provider: 'flutterwave';
+  provider: 'flutterwave' | 'simulated_momo' | 'mtn_momo';
   createdAt: string;
 }
 

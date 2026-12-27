@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { getCountryFlag } from '../lib/currency';
+import { getLiteImageUrl } from '../lib/liteMode';
 import { getFilterClassName } from '../lib/soundPlayer';
 import { BusinessEnquiry, ChatThread, CreatorReview, LiveStream, User, VideoPost } from '../types';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -70,7 +71,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
   onSelectVideo,
   hasActiveStatus = false,
   onOpenStatus,
-  dataSaver = true,
+  dataSaver = false,
 }) => {
   const [activeTab, setActiveTab] = useState<'profile' | 'business'>(initialTab);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -407,8 +408,10 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                         className="relative aspect-square rounded-2xl overflow-hidden bg-zinc-900 border border-zinc-800 hover:border-[#8000FF] transition-colors group"
                       >
                         <img
-                          src={photoUrl}
+                          src={getLiteImageUrl(photoUrl, Boolean(dataSaver))}
                           alt={`${creator.name} business photo ${idx + 1}`}
+                          loading="lazy"
+                          decoding="async"
                           className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
                           referrerPolicy="no-referrer"
                         />
@@ -672,8 +675,10 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                     className="rounded-2xl bg-zinc-900/50 border border-zinc-800/80 p-3 flex items-start gap-3"
                   >
                     <img
-                      src={rev.reviewerAvatar}
+                      src={getLiteImageUrl(rev.reviewerAvatar, Boolean(dataSaver))}
                       alt={rev.reviewerName}
+                      loading="lazy"
+                      decoding="async"
                       className="h-8 w-8 rounded-full object-cover shrink-0"
                       referrerPolicy="no-referrer"
                     />
@@ -718,7 +723,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                     >
                       {vid.coverUrl ? (
                         <img
-                          src={vid.coverUrl}
+                          src={getLiteImageUrl(vid.coverUrl, Boolean(dataSaver))}
                           alt={vid.title}
                           loading="lazy"
                           decoding="async"
@@ -741,7 +746,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                         )
                       ) : (
                         <img
-                          src={vid.mediaUrl}
+                          src={getLiteImageUrl(vid.mediaUrl, Boolean(dataSaver))}
                           alt={vid.title}
                           loading="lazy"
                           decoding="async"

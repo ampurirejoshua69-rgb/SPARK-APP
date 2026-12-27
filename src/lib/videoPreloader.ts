@@ -1,5 +1,6 @@
 import { VideoPost } from '../types';
 import { getCloudinary480pFallbackUrl, isImageMediaUrl } from './cloudinary';
+import { getLiteImageUrl, getNetworkConnectionInfo } from './liteMode';
 
 const warmedCoverUrls = new Set<string>();
 const warmedMediaUrls = new Set<string>();
@@ -70,7 +71,7 @@ async function warmVideoHeadChunk(url: string, byteLimit: number): Promise<void>
       warmedMediaUrls.add(url);
     }
   } catch {
-    // Fallback: <video preload="auto"> in HomeFeed still buffers directly
+    // Fallback: <video> in HomeFeed buffers directly
   } finally {
     window.clearTimeout(timeoutId);
     inFlightMediaUrls.delete(url);
@@ -78,20 +79,13 @@ async function warmVideoHeadChunk(url: string, byteLimit: number): Promise<void>
 }
 
 export function isSlowNetworkConnection(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const nav = navigator as Navigator & {
-    connection?: { saveData?: boolean; effectiveType?: string };
-  };
-  const conn = nav.connection;
-  if (!conn) return false;
-  if (conn.saveData) return true;
-  const eff = String(conn.effectiveType || '').toLowerCase();
-  return eff === 'slow-2g' || eff === '2g' || eff === '3g';
+  return getNetworkConnectionInfo().isSlow;
 }
 
 /**
- * Batch-warms initial and upcoming videos in parallel like TikTok so swiping
- * between videos starts instantly without starving slow connections.
+ * In Lite Mode / slow network: ONLY preloads the immediate next video's thumbnail
+ * and skips full/chunk video preloading.
+ * On fast networks: warms upcoming cover images and video head chunks.
  */
 export function warmFeedVideosBatch(
   videos: VideoPost[],
@@ -101,26 +95,37 @@ export function warmFeedVideosBatch(
 ): void {
   if (typeof window === 'undefined' || videos.length === 0) return;
 
-  const constrainNetwork = dataSaver || isSlowNetworkConnection();
-  const effectiveCount = constrainNetwork ? Math.min(count, 3) : count;
-  const endIndex = Math.min(videos.length, startIndex + effectiveCount);
+  const net = getNetworkConnectionInfo();
+  if (!net.online) return;
+
+  const constrainNetwork = dataSaver || net.isSlow;
+
+  if (constrainNetwork) {
+    const currentVideo = videos[Math.max(0, startIndex)];
+    const nextVideo = videos[Math.max(0, startIndex + 1)];
+    if (currentVideo?.coverUrl) {
+      warmCoverImage(getLiteImageUrl(currentVideo.coverUrl, true));
+    }
+    if (nextVideo?.coverUrl) {
+      warmCoverImage(getLiteImageUrl(nextVideo.coverUrl, true));
+    } else if (nextVideo && !nextVideo.isVideoFile && nextVideo.mediaUrl) {
+      warmCoverImage(getLiteImageUrl(nextVideo.mediaUrl, true));
+    }
+    return;
+  }
+
+  const endIndex = Math.min(videos.length, startIndex + count);
   const slice = videos.slice(Math.max(0, startIndex), endIndex);
 
-  // Immediately warm cover images across the spread
   slice.forEach((v) => warmCoverImage(v.coverUrl));
 
-  // Prioritize the immediate next video first without starving current stream on slow connections
-  const chunkBytes = constrainNetwork ? 131_071 : 655_359;
+  const chunkBytes = 655_359;
   const videoUrls = slice
     .filter((v) => v.isVideoFile && v.mediaUrl && !isImageMediaUrl(v.mediaUrl))
-    .map((v) => {
-      if (constrainNetwork) {
-        return v.fallbackMediaUrl || getCloudinary480pFallbackUrl(v.mediaUrl) || v.mediaUrl;
-      }
-      return v.mediaUrl;
-    })
+    .map((v) => v.mediaUrl || getCloudinary480pFallbackUrl(v.mediaUrl) || '')
     .filter(
       (url) =>
+        Boolean(url) &&
         !warmedMediaUrls.has(url) &&
         !inFlightMediaUrls.has(url) &&
         !brokenMediaUrls.has(url)
@@ -128,7 +133,7 @@ export function warmFeedVideosBatch(
 
   if (videoUrls.length === 0) return;
 
-  const concurrency = constrainNetwork ? 1 : 3;
+  const concurrency = 3;
   let cursor = 0;
 
   const runNext = () => {

@@ -1,0 +1,315 @@
+import { VideoPost } from '../types';
+import { getCloudinary480pFallbackUrl, isCloudinaryUrl, isImageMediaUrl } from './cloudinary';
+
+export type NetworkEffectiveType = 'slow-2g' | '2g' | '3g' | '4g' | 'unknown';
+export type VideoQualityTier = '240p' | '360p' | '480p' | 'original';
+
+export interface NetworkConnectionInfo {
+  online: boolean;
+  effectiveType: NetworkEffectiveType;
+  saveData: boolean;
+  isSlow: boolean;
+  downlinkMbps?: number;
+  badgeLabel: 'Lite • 2G' | 'Lite • 3G';
+}
+
+interface NavigatorConnectionLike {
+  effectiveType?: string;
+  saveData?: boolean;
+  downlink?: number;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
+
+const DATA_SAVER_CHOICE_KEY = 'spark_data_saver_choice_v1';
+const FEED_SNAPSHOT_KEY = 'spark_cached_feed_v1';
+const videoSizeBytesCache = new Map<string, number>();
+const videoSizePendingMap = new Map<string, Promise<number | null>>();
+
+function getConnectionObject(): NavigatorConnectionLike | undefined {
+  if (typeof navigator === 'undefined') return undefined;
+  const nav = navigator as Navigator & {
+    connection?: NavigatorConnectionLike;
+    mozConnection?: NavigatorConnectionLike;
+    webkitConnection?: NavigatorConnectionLike;
+  };
+  return nav.connection || nav.mozConnection || nav.webkitConnection;
+}
+
+export function getNetworkConnectionInfo(): NetworkConnectionInfo {
+  const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+  const conn = getConnectionObject();
+  const rawEff = String(conn?.effectiveType || '').toLowerCase();
+  const effectiveType: NetworkEffectiveType =
+    rawEff === 'slow-2g' || rawEff === '2g' || rawEff === '3g' || rawEff === '4g'
+      ? rawEff
+      : 'unknown';
+  const saveData = Boolean(conn?.saveData);
+  const downlinkMbps = typeof conn?.downlink === 'number' ? conn.downlink : undefined;
+  const isSlow =
+    saveData ||
+    effectiveType === 'slow-2g' ||
+    effectiveType === '2g' ||
+    effectiveType === '3g' ||
+    !online;
+
+  return {
+    online,
+    effectiveType,
+    saveData,
+    isSlow,
+    downlinkMbps,
+    badgeLabel: effectiveType === '3g' ? 'Lite • 3G' : 'Lite • 2G',
+  };
+}
+
+export function subscribeNetworkChange(listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const conn = getConnectionObject();
+  window.addEventListener('online', listener);
+  window.addEventListener('offline', listener);
+  conn?.addEventListener?.('change', listener);
+
+  return () => {
+    window.removeEventListener('online', listener);
+    window.removeEventListener('offline', listener);
+    conn?.removeEventListener?.('change', listener);
+  };
+}
+
+export function getSavedDataSaverChoice(): boolean | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(DATA_SAVER_CHOICE_KEY);
+    if (raw === 'on') return true;
+    if (raw === 'off') return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDataSaverChoice(choice: boolean | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (choice === null) {
+      window.localStorage.removeItem(DATA_SAVER_CHOICE_KEY);
+    } else {
+      window.localStorage.setItem(DATA_SAVER_CHOICE_KEY, choice ? 'on' : 'off');
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function resolveEffectiveLiteMode(
+  manualChoice: boolean | null,
+  netInfo: NetworkConnectionInfo = getNetworkConnectionInfo()
+): boolean {
+  if (manualChoice !== null) return manualChoice;
+  return netInfo.isSlow;
+}
+
+export function getPreferredVideoQuality(
+  liteMode: boolean,
+  netInfo: NetworkConnectionInfo = getNetworkConnectionInfo()
+): VideoQualityTier {
+  if (liteMode) {
+    if (!netInfo.online || netInfo.effectiveType === 'slow-2g' || netInfo.effectiveType === '2g') {
+      return '240p';
+    }
+    return '360p';
+  }
+  if (netInfo.isSlow) {
+    return netInfo.effectiveType === '3g' ? '360p' : '240p';
+  }
+  if (
+    netInfo.effectiveType === '4g' &&
+    netInfo.downlinkMbps !== undefined &&
+    netInfo.downlinkMbps < 1.5
+  ) {
+    return '480p';
+  }
+  return 'original';
+}
+
+export function getCloudinaryQualityVideoUrl(
+  url: string | undefined | null,
+  quality: VideoQualityTier
+): string | null {
+  if (!url) return null;
+  if (quality === 'original') return url;
+  if (quality === '480p') return getCloudinary480pFallbackUrl(url);
+  if (!isCloudinaryUrl(url) || !/\/video\/upload\//i.test(url)) return null;
+
+  const transform =
+    quality === '240p'
+      ? '/video/upload/h_240,c_limit,q_auto:low,vc_h264,f_mp4/'
+      : '/video/upload/h_360,c_limit,q_auto:eco,vc_h264,f_mp4/';
+
+  const replaced = url.replace(/\/video\/upload\//i, transform);
+  const [base, query] = replaced.split('?');
+  const mp4Base = base.replace(/\.(webm|mov|mkv|avi|3gp|m4v)$/i, '.mp4');
+  return query ? `${mp4Base}?${query}` : mp4Base;
+}
+
+export function getCloudinaryAudioOnlyUrl(url?: string | null): string | null {
+  if (!url || !isCloudinaryUrl(url) || !/\/video\/upload\//i.test(url)) return null;
+  const replaced = url.replace(/\/video\/upload\//i, '/video/upload/f_mp3,q_auto:low/');
+  const [base, query] = replaced.split('?');
+  const mp3Base = base.replace(/\.(mp4|webm|mov|mkv|avi|3gp|m4v)$/i, '.mp3');
+  return query ? `${mp3Base}?${query}` : mp3Base;
+}
+
+export function getVideoSourceForQuality(
+  video: Pick<VideoPost, 'mediaUrl' | 'fallbackMediaUrl'>,
+  quality: VideoQualityTier
+): string {
+  if (!video.mediaUrl) return '';
+  if (quality === 'original') return video.mediaUrl;
+  const transformed = getCloudinaryQualityVideoUrl(video.mediaUrl, quality);
+  if (transformed) return transformed;
+  if ((quality === '240p' || quality === '360p' || quality === '480p') && video.fallbackMediaUrl) {
+    return video.fallbackMediaUrl;
+  }
+  return video.mediaUrl;
+}
+
+export function getLiteImageUrl(url: string | undefined | null, liteMode: boolean): string {
+  if (!url) return '';
+  if (!liteMode) return url;
+  if (isCloudinaryUrl(url)) {
+    if (/\/image\/upload\//i.test(url) && !/\/image\/upload\/[^/]*q_auto:low/i.test(url)) {
+      return url.replace(/\/image\/upload\//i, '/image/upload/w_420,c_limit,q_auto:low,f_auto/');
+    }
+    if (/\/video\/upload\//i.test(url) && !/q_auto:low/i.test(url)) {
+      const transformed = url.replace(
+        /\/video\/upload\//i,
+        '/video/upload/w_360,c_limit,q_auto:low,f_jpg/'
+      );
+      const [base, query] = transformed.split('?');
+      const jpgBase = base.replace(/\.(mp4|webm|mov|mkv|avi|3gp|m4v)$/i, '.jpg');
+      return query ? `${jpgBase}?${query}` : jpgBase;
+    }
+  }
+  return url;
+}
+
+export function formatBytesCompact(bytes?: number | null): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '2.4 MB';
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  const mb = bytes / (1024 * 1024);
+  return `${mb >= 10 ? mb.toFixed(0) : mb.toFixed(1)} MB`;
+}
+
+export function getEstimatedVideoSizeLabel(
+  video: Pick<VideoPost, 'id' | 'mediaUrl' | 'fileSizeBytes' | 'trimStartSec' | 'trimEndSec'>,
+  liteMode = false
+): string {
+  if (typeof video.fileSizeBytes === 'number' && video.fileSizeBytes > 0) {
+    const adjusted = liteMode ? Math.round(video.fileSizeBytes * 0.45) : video.fileSizeBytes;
+    return formatBytesCompact(Math.max(180 * 1024, adjusted));
+  }
+  const cached = video.mediaUrl ? videoSizeBytesCache.get(video.mediaUrl) : undefined;
+  if (cached && cached > 0) {
+    return formatBytesCompact(cached);
+  }
+  const clipSec =
+    typeof video.trimEndSec === 'number' && video.trimEndSec > (video.trimStartSec || 0)
+      ? video.trimEndSec - (video.trimStartSec || 0)
+      : 22;
+  const approxBps = liteMode ? 480_000 : 1_400_000;
+  const approxBytes = Math.max(450 * 1024, Math.round((clipSec * approxBps) / 8));
+  return `~${formatBytesCompact(approxBytes)}`;
+}
+
+export async function probeVideoSizeBytes(url?: string | null): Promise<number | null> {
+  if (!url || typeof fetch !== 'function' || url.startsWith('blob:') || url.startsWith('data:') || isImageMediaUrl(url)) {
+    return null;
+  }
+  const cached = videoSizeBytesCache.get(url);
+  if (cached !== undefined) return cached;
+  const existing = videoSizePendingMap.get(url);
+  if (existing) return existing;
+
+  const task = (async () => {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 3500);
+    try {
+      const res = await fetch(url, { method: 'HEAD', signal: ctrl.signal });
+      const lenStr = res.headers.get('content-length');
+      const len = lenStr ? Number(lenStr) : 0;
+      if (Number.isFinite(len) && len > 0) {
+        videoSizeBytesCache.set(url, len);
+        return len;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+      videoSizePendingMap.delete(url);
+    }
+  })();
+
+  videoSizePendingMap.set(url, task);
+  return task;
+}
+
+export function saveCachedFeedSnapshot(videos: VideoPost[]): void {
+  if (typeof window === 'undefined' || !Array.isArray(videos) || videos.length === 0) return;
+  try {
+    const compact = videos
+      .filter((v) => v?.id && v.mediaUrl && !v.mediaUrl.startsWith('blob:'))
+      .slice(0, 40)
+      .map((v) => ({
+        ...v,
+        comments: Array.isArray(v.comments) ? v.comments.slice(0, 12) : [],
+      }));
+    if (compact.length > 0) {
+      window.localStorage.setItem(FEED_SNAPSHOT_KEY, JSON.stringify(compact));
+    }
+  } catch {
+    // Ignore storage quota issues cleanly
+  }
+}
+
+export function loadCachedFeedSnapshot(): VideoPost[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(FEED_SNAPSHOT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as VideoPost[];
+    return Array.isArray(parsed) ? parsed.filter((v) => Boolean(v?.id && v?.mediaUrl)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function runWithExponentialBackoff<T>(
+  fn: () => Promise<T>,
+  opts?: {
+    maxRetries?: number;
+    baseDelayMs?: number;
+    onRetry?: (attempt: number, delayMs: number, error: unknown) => void;
+  }
+): Promise<T> {
+  const maxRetries = opts?.maxRetries ?? 3;
+  const baseDelayMs = opts?.baseDelayMs ?? 1200;
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxRetries) {
+        const delayMs = Math.min(20_000, baseDelayMs * Math.pow(2, attempt));
+        opts?.onRetry?.(attempt + 1, delayMs, err);
+        await new Promise<void>((resolve) => window.setTimeout(resolve, delayMs));
+      }
+    }
+  }
+  throw lastError;
+}

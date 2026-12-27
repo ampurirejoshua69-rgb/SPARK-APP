@@ -4,10 +4,9 @@ export interface CloudinaryPublicConfig {
   uploadPreset: string;
 }
 
-const ENV_CLOUD_NAME =
-  (import.meta.env.VITE_CLOUDINARY_CLOUD_NAME as string | undefined) || '';
-const ENV_UPLOAD_PRESET =
-  (import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET as string | undefined) || '';
+const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+const ENV_CLOUD_NAME = metaEnv.VITE_CLOUDINARY_CLOUD_NAME || '';
+const ENV_UPLOAD_PRESET = metaEnv.VITE_CLOUDINARY_UPLOAD_PRESET || '';
 
 let cachedConfig: CloudinaryPublicConfig | null = null;
 

@@ -48,7 +48,7 @@ import {
   trimVideoToMaxDuration,
 } from '../lib/mediaCompression';
 import { UserAvatar } from './UserAvatar';
-import { getCloudinary480pFallbackUrl, isImageMediaUrl } from '../lib/cloudinary';
+import { getCloudinary480pFallbackUrl, isCloudinaryUrl, isImageMediaUrl } from '../lib/cloudinary';
 import { getCountryFlag } from '../lib/currency';
 import { reportConnectionWeak } from '../lib/friendlyErrors';
 import {
@@ -71,6 +71,18 @@ import {
   markMediaUrlBroken,
   warmFeedVideosBatch,
 } from '../lib/videoPreloader';
+import {
+  formatBytesCompact,
+  getEstimatedVideoSizeLabel,
+  getLiteImageUrl,
+  getNetworkConnectionInfo,
+  getPreferredVideoQuality,
+  getVideoSourceForQuality,
+  NetworkConnectionInfo,
+  probeVideoSizeBytes,
+  subscribeNetworkChange,
+  VideoQualityTier,
+} from '../lib/liteMode';
 import {
   BackgroundUploadJob,
   FeedTab,
@@ -100,6 +112,8 @@ interface HomeFeedProps {
   activeVideoId?: string | null;
   backgroundUploads?: BackgroundUploadJob[];
   onRetryBackgroundUpload?: (jobId: string) => void;
+  onPauseBackgroundUpload?: (jobId: string) => void;
+  onResumeBackgroundUpload?: (jobId: string) => void;
   onDismissBackgroundUpload?: (jobId: string) => void;
   onOpenUploadedVideo?: (jobId: string) => void;
   pinnedPostedVideoSignal?: { videoId: string; nonce: number } | null;
@@ -170,6 +184,7 @@ interface HomeFeedProps {
   videosError?: string | null;
   onRetryLoadVideos?: () => void;
   dataSaver?: boolean;
+  liteBadgeLabel?: string | null;
   tapToPlayVideos?: boolean;
   isSplashVisible?: boolean;
   uploadedSounds?: SoundTrack[];
@@ -199,6 +214,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   activeVideoId: deepLinkedVideoId,
   backgroundUploads = [],
   onRetryBackgroundUpload,
+  onPauseBackgroundUpload,
+  onResumeBackgroundUpload,
   onDismissBackgroundUpload,
   onOpenUploadedVideo,
   pinnedPostedVideoSignal = null,
@@ -234,8 +251,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   onOpenDiscoverSearch,
   onAnalyticsEvent,
   videosLoading = false,
+  videosError = null,
   onRetryLoadVideos,
   dataSaver = false,
+  liteBadgeLabel = null,
   tapToPlayVideos = false,
   isSplashVisible = false,
   uploadedSounds = [],
@@ -250,6 +269,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   // Play videos with sound by default (no mute toggle on the feed).
   const [feedMuted, setFeedMuted] = useState(false);
   const [pausedIds, setPausedIds] = useState<Record<string, boolean>>({});
+  const [liteUnlockedIds, setLiteUnlockedIds] = useState<Record<string, boolean>>({});
+  const [videoSizeBytesMap, setVideoSizeBytesMap] = useState<Record<string, number>>({});
+  const [networkInfo, setNetworkInfo] = useState<NetworkConnectionInfo>(() =>
+    getNetworkConnectionInfo()
+  );
+  const [cardQualityMap, setCardQualityMap] = useState<Record<string, VideoQualityTier>>({});
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
   const [unavailableIds, setUnavailableIds] = useState<Record<string, boolean>>({});
   const [retrySrcMap, setRetrySrcMap] = useState<Record<string, string>>({});
@@ -337,8 +362,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const onAnalyticsEventRef = useRef(onAnalyticsEvent);
   const uploadedSoundsRef = useRef(uploadedSounds);
   const visibleVideosRef = useRef<VideoPost[]>([]);
+  const pendingSeekTimeRef = useRef<Record<string, number>>({});
+  const liteUnlockedRef = useRef<Record<string, boolean>>({});
+  const dataSaverRef = useRef<boolean>(dataSaver);
   const tapToPlayRef = useRef<boolean>(tapToPlayVideos);
   tapToPlayRef.current = tapToPlayVideos;
+  dataSaverRef.current = dataSaver;
+  liteUnlockedRef.current = liteUnlockedIds;
   pausedIdsRef.current = pausedIds;
   feedMutedRef.current = feedMuted;
   activeVideoIdRef.current = activeVideoId;
@@ -346,6 +376,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   uploadedSoundsRef.current = uploadedSounds;
 
   const isCardPaused = (videoId: string): boolean => {
+    if (dataSaverRef.current) {
+      const baseVid = visibleVideosRef.current.find((v) => v.id === videoId);
+      const isVid = !baseVid || (Boolean(baseVid.isVideoFile) && !isImageMediaUrl(baseVid.mediaUrl));
+      if (isVid && !liteUnlockedRef.current[videoId]) {
+        return true;
+      }
+    }
     const val = pausedIdsRef.current[videoId];
     return typeof val === 'boolean' ? val : tapToPlayRef.current;
   };
@@ -751,14 +788,27 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   visibleVideosRef.current = visibleVideos;
   const visibleVideoIdsKey = visibleVideos.map((v) => v.id).join('|');
   const resolvedActiveId = activeVideoId || visibleVideos[0]?.id || null;
-  const resolvedActivePaused = resolvedActiveId
-    ? (pausedIds[resolvedActiveId] ?? tapToPlayVideos)
-    : false;
   const resolvedActiveVideo = resolvedActiveId
     ? visibleVideos.find((v) => v.id === resolvedActiveId)
     : undefined;
+  const resolvedActiveIsVid = Boolean(
+    resolvedActiveVideo &&
+      resolvedActiveVideo.isVideoFile &&
+      !isImageMediaUrl(resolvedActiveVideo.mediaUrl)
+  );
+  const resolvedActivePaused = resolvedActiveId
+    ? dataSaver && resolvedActiveIsVid && !liteUnlockedIds[resolvedActiveId]
+      ? true
+      : pausedIds[resolvedActiveId] ?? tapToPlayVideos
+    : false;
+  const resolvedActiveQuality = resolvedActiveId
+    ? cardQualityMap[resolvedActiveId] || getPreferredVideoQuality(dataSaver, networkInfo)
+    : 'original';
   const resolvedActiveSrc = resolvedActiveId
-    ? retrySrcMap[resolvedActiveId] || resolvedActiveVideo?.mediaUrl || ''
+    ? retrySrcMap[resolvedActiveId] ||
+      (resolvedActiveVideo
+        ? getVideoSourceForQuality(resolvedActiveVideo, resolvedActiveQuality)
+        : '')
     : '';
   const modalBlocking =
     Boolean(isSplashVisible) ||
@@ -842,7 +892,71 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     return () => observer.disconnect();
   }, [feedTab, visibleVideoIdsKey]);
 
-  // Batch-warm initial spread & upcoming videos without saturating slow mobile networks
+  // Subscribe to network updates for adaptive quality & Lite badge
+  useEffect(() => {
+    return subscribeNetworkChange(() => {
+      setNetworkInfo(getNetworkConnectionInfo());
+    });
+  }, []);
+
+  // Adaptive quality upgrade ONLY if network improves while watching; starts at lowest quality in Lite/slow mode
+  useEffect(() => {
+    if (!resolvedActiveId) return;
+    const preferred = getPreferredVideoQuality(dataSaver, networkInfo);
+    setCardQualityMap((prev) => {
+      const current = prev[resolvedActiveId];
+      if (!current) {
+        return { ...prev, [resolvedActiveId]: preferred };
+      }
+      const rank: Record<VideoQualityTier, number> = {
+        '240p': 0,
+        '360p': 1,
+        '480p': 2,
+        original: 3,
+      };
+      // Upgrade only if network improved to fast 4G and Lite Mode is off
+      if (
+        !dataSaver &&
+        networkInfo.online &&
+        !networkInfo.isSlow &&
+        networkInfo.effectiveType === '4g' &&
+        (networkInfo.downlinkMbps ?? 2) >= 1.5 &&
+        rank[preferred] > rank[current]
+      ) {
+        const el = videoRefs.current[resolvedActiveId];
+        if (el && el.currentTime > 0.2) {
+          pendingSeekTimeRef.current[resolvedActiveId] = el.currentTime;
+        }
+        return { ...prev, [resolvedActiveId]: preferred };
+      }
+      return prev;
+    });
+  }, [resolvedActiveId, dataSaver, networkInfo]);
+
+  // Probe active video byte size once when Lite Mode is on so Play button shows accurate file size
+  useEffect(() => {
+    if (!dataSaver || !resolvedActiveVideo?.mediaUrl) return;
+    if (
+      resolvedActiveVideo.fileSizeBytes ||
+      videoSizeBytesMap[resolvedActiveVideo.id] ||
+      isImageMediaUrl(resolvedActiveVideo.mediaUrl)
+    ) {
+      return;
+    }
+    const q = cardQualityMap[resolvedActiveVideo.id] || getPreferredVideoQuality(dataSaver, networkInfo);
+    const qualityUrl = getVideoSourceForQuality(resolvedActiveVideo, q);
+    let cancelled = false;
+    void probeVideoSizeBytes(qualityUrl).then((bytes) => {
+      if (!cancelled && bytes && bytes > 0) {
+        setVideoSizeBytesMap((prev) => ({ ...prev, [resolvedActiveVideo.id]: bytes }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [dataSaver, resolvedActiveVideo, cardQualityMap, networkInfo, videoSizeBytesMap]);
+
+  // Batch-warm initial spread & upcoming videos (in Lite Mode, warms ONLY next video thumbnail)
   useEffect(() => {
     const list = visibleVideosRef.current;
     if (feedTab === 'live' || list.length === 0) return;
@@ -1005,6 +1119,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     const watchdog = window.setTimeout(() => {
       const el = videoRefs.current[currentId];
       if (!el) return;
+      if (dataSaverRef.current && !liteUnlockedRef.current[currentId]) return;
       if (el.readyState < 2 && el.currentTime === 0 && el.paused) {
         triggerVideoRetry(currentId, targetVideo);
       }
@@ -1101,12 +1216,14 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
     Object.entries(videoRefs.current).forEach(([id, videoEl]) => {
       if (!videoEl) return;
+      const lockedInLite = dataSaverRef.current && !liteUnlockedRef.current[id];
       const shouldPlay =
         feedTab !== 'live' &&
         !modalBlocking &&
         !document.hidden &&
         id === currentId &&
         !resolvedActivePaused &&
+        !lockedInLite &&
         outroVideoId !== id;
 
       if (!shouldPlay) {
@@ -1461,6 +1578,20 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
 
+    // In Lite Mode, single tap on locked card immediately unlocks & starts playing
+    if (
+      dataSaverRef.current &&
+      tappedVideo?.isVideoFile &&
+      !isImageMediaUrl(tappedVideo.mediaUrl) &&
+      !liteUnlockedRef.current[videoId]
+    ) {
+      liteUnlockedRef.current = { ...liteUnlockedRef.current, [videoId]: true };
+      setLiteUnlockedIds((prev) => ({ ...prev, [videoId]: true }));
+      pausedIdsRef.current = { ...pausedIdsRef.current, [videoId]: false };
+      setPausedIds((prev) => ({ ...prev, [videoId]: false }));
+      return;
+    }
+
     if (singleTapTimersRef.current[videoId]) {
       window.clearTimeout(singleTapTimersRef.current[videoId]);
       delete singleTapTimersRef.current[videoId];
@@ -1681,6 +1812,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 {pushEnabling ? 'Enabling...' : 'Enable notifications'}
               </span>
             </button>
+          )}
+
+          {dataSaver && (
+            <span className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-400/45 text-amber-200 text-[10px] font-extrabold whitespace-nowrap shrink-0 backdrop-blur-md">
+              {liteBadgeLabel || networkInfo.badgeLabel}
+            </span>
           )}
 
           <button
@@ -2053,8 +2190,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           <div className="h-14 w-11 rounded-lg overflow-hidden bg-zinc-800 shrink-0 flex items-center justify-center">
                             {vid.coverUrl || !vid.isVideoFile ? (
                               <img
-                                src={vid.coverUrl || vid.mediaUrl}
+                                src={getLiteImageUrl(vid.coverUrl || vid.mediaUrl, dataSaver)}
                                 alt={vid.title}
+                                loading="lazy"
+                                decoding="async"
                                 className="h-full w-full object-cover"
                                 referrerPolicy="no-referrer"
                               />
@@ -2092,6 +2231,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           jobs={backgroundUploads}
           positionClassName="left-3 sm:left-4 top-[102px]"
           onRetry={(jobId) => onRetryBackgroundUpload?.(jobId)}
+          onPause={(jobId) => onPauseBackgroundUpload?.(jobId)}
+          onResume={(jobId) => onResumeBackgroundUpload?.(jobId)}
           onDismiss={(jobId) => onDismissBackgroundUpload?.(jobId)}
           onOpenVideo={(jobId) => onOpenUploadedVideo?.(jobId)}
         />
@@ -2204,10 +2345,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       onClick={() => onJoinLive(stream.id)}
                       className="group relative aspect-[3/4] w-full rounded-3xl overflow-hidden bg-zinc-950 border border-zinc-800 hover:border-[#7C3AED] text-left transition-all"
                     >
-                      {stream.videoUrl ? (
+                      {stream.videoUrl && !dataSaver ? (
                         <video
                           src={stream.videoUrl}
-                          poster={stream.coverImage}
+                          poster={getLiteImageUrl(stream.coverImage, dataSaver)}
                           muted
                           autoPlay
                           loop
@@ -2216,7 +2357,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         />
                       ) : (
                         <img
-                          src={stream.coverImage}
+                          src={getLiteImageUrl(stream.coverImage, dataSaver)}
                           alt={stream.title}
                           loading="lazy"
                           decoding="async"
@@ -2298,7 +2439,23 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           onScroll={handleFeedScroll}
           className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar"
         >
-          {videosLoading && visibleVideos.length > 0 && (
+          {videosError && visibleVideos.length > 0 && (
+            <div className="fixed top-[86px] right-3 z-30 rounded-full bg-amber-500/20 border border-amber-400/45 px-3 py-1 flex items-center gap-2 text-[11px] font-bold text-amber-200 backdrop-blur-md">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              <span>{videosError}</span>
+              {onRetryLoadVideos && (
+                <button
+                  type="button"
+                  onClick={onRetryLoadVideos}
+                  className="underline text-white ml-0.5"
+                >
+                  Retry
+                </button>
+              )}
+            </div>
+          )}
+
+          {videosLoading && !videosError && visibleVideos.length > 0 && (
             <div className="fixed top-[84px] right-4 z-30 pointer-events-none rounded-full bg-zinc-950/85 border border-zinc-800 px-3 py-1 flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200 backdrop-blur-md">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A78BFA]" />
               <span>Syncing videos...</span>
@@ -2309,19 +2466,25 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
             videosLoading ? (
               <div className="h-full flex flex-col items-center justify-center gap-3 px-6 text-center">
                 <Loader2 className="h-8 w-8 animate-spin text-[#A78BFA]" />
-                <p className="text-sm font-semibold text-zinc-200">Loading videos...</p>
+                <p className="text-sm font-semibold text-zinc-200">
+                  {videosError || 'Loading videos...'}
+                </p>
               </div>
             ) : (
               <div className="h-full flex flex-col items-center justify-center px-6 text-center">
                 <p className="text-base font-semibold text-white">
-                  {feedTab === 'following'
+                  {videosError
+                    ? videosError
+                    : feedTab === 'following'
                     ? followedAccounts.length > 0
                       ? 'No videos from followed accounts yet'
                       : 'You are not following anyone yet'
                     : 'No videos available yet'}
                 </p>
                 <p className="text-xs text-zinc-400 mt-1.5 mb-4">
-                  {feedTab === 'following'
+                  {videosError
+                    ? 'Cached videos will appear here once loaded. Retrying automatically.'
+                    : feedTab === 'following'
                     ? followedAccounts.length > 0
                       ? `You follow ${followedAccounts.length} account${followedAccounts.length === 1 ? '' : 's'}. Manage them or explore For You.`
                       : 'Switch to For You or follow creators to see their latest videos here.'
@@ -2393,13 +2556,31 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 ? index === currentIndex
                 : index === currentIndex || index === currentIndex + 1;
               const isActualVideo = Boolean(video.isVideoFile) && !isImageMediaUrl(video.mediaUrl);
+              const isLiteUnlocked = !dataSaver || Boolean(liteUnlockedIds[video.id]);
               const isInMountWindow =
                 index >= currentIndex - 1 && index <= currentIndex + (lowBandwidth ? 1 : 2);
-              const shouldMountVideo = isActualVideo && isInMountWindow;
-              const isPaused = pausedIds[video.id] ?? tapToPlayVideos;
+              const shouldMountVideo = isActualVideo && isInMountWindow && isLiteUnlocked;
+              const isPaused =
+                dataSaver && isActualVideo && !isLiteUnlocked
+                  ? true
+                  : (pausedIds[video.id] ?? tapToPlayVideos);
               const isRetrying = !!retryingIds[video.id];
               const isUnavailable = !!unavailableIds[video.id];
-              const activeSrc = retrySrcMap[video.id] || video.mediaUrl;
+              const activeQuality =
+                cardQualityMap[video.id] || getPreferredVideoQuality(dataSaver, networkInfo);
+              const activeSrc =
+                retrySrcMap[video.id] || getVideoSourceForQuality(video, activeQuality);
+              const probedBytes = videoSizeBytesMap[video.id];
+              const videoSizeLabel = probedBytes
+                ? formatBytesCompact(probedBytes)
+                : getEstimatedVideoSizeLabel(video, dataSaver);
+              const needsCloudinaryPoster =
+                !video.coverUrl && isActualVideo && isCloudinaryUrl(video.mediaUrl);
+              const liteThumbSrc = getLiteImageUrl(
+                video.coverUrl ||
+                  (!isActualVideo || needsCloudinaryPoster ? video.mediaUrl : ''),
+                dataSaver || needsCloudinaryPoster
+              );
               const isFollowing = currentUser.followingIds.includes(creator.id);
               const isSaved = currentUser.savedVideoIds.includes(baseVideoId);
               const isOwnVideo = creator.id === currentUser.id;
@@ -2444,13 +2625,33 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           <video
                             ref={getVideoRefSetter(video.id)}
                             src={activeSrc}
-                            poster={video.coverUrl}
-                            autoPlay={isActiveCard && !isPaused && !modalBlocking}
+                            poster={liteThumbSrc || video.coverUrl}
+                            autoPlay={isActiveCard && !isPaused && !modalBlocking && isLiteUnlocked}
                             loop
                             muted={feedMuted}
                             playsInline
-                            preload={isActiveCard || isInPreloadWindow ? 'auto' : 'metadata'}
+                            preload={
+                              dataSaver || lowBandwidth
+                                ? isActiveCard && isLiteUnlocked
+                                  ? 'auto'
+                                  : 'none'
+                                : isActiveCard || isInPreloadWindow
+                                ? 'auto'
+                                : 'metadata'
+                            }
                             onLoadedMetadata={(e) => {
+                              const seekRestore = pendingSeekTimeRef.current[video.id];
+                              if (typeof seekRestore === 'number' && seekRestore > 0) {
+                                delete pendingSeekTimeRef.current[video.id];
+                                try {
+                                  e.currentTarget.currentTime = seekRestore;
+                                } catch {
+                                  // Ignore seek error
+                                }
+                              }
+                              if (dataSaverRef.current && !liteUnlockedRef.current[video.id]) {
+                                return;
+                              }
                               const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
                               if (
                                 activeNow === video.id &&
@@ -2656,9 +2857,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             className={`h-full w-full object-cover ${filterClass}`}
                           />
                         ) : video.isVideoFile ? (
-                          video.coverUrl ? (
+                          liteThumbSrc || video.coverUrl ? (
                             <img
-                              src={video.coverUrl}
+                              src={liteThumbSrc || video.coverUrl}
                               alt={video.title}
                               loading="lazy"
                               decoding="async"
@@ -2670,9 +2871,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           )
                         ) : (
                           <img
-                            src={video.mediaUrl}
+                            src={getLiteImageUrl(video.mediaUrl, dataSaver)}
                             alt={video.title}
-                            loading={isActiveCard ? 'eager' : 'lazy'}
+                            loading={isActiveCard && !dataSaver ? 'eager' : 'lazy'}
                             decoding="async"
                             className={`h-full w-full object-cover ${filterClass} ${
                               isPaused || !isActiveCard || dataSaver ? '' : 'animate-video-motion'
@@ -2759,13 +2960,28 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         </div>
                       )}
 
-                      {/* Pause Indicator (Only when user manually paused) */}
-                      {isPaused && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none">
-                          <div className="h-16 w-16 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center text-white border border-white/20">
+                      {/* Lite Mode Tap-to-Play Overlay OR Manual Pause Indicator */}
+                      {dataSaver && isActualVideo && !isLiteUnlocked && !isUnavailable ? (
+                        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-black/35 pointer-events-none">
+                          <div className="h-16 w-16 rounded-full bg-black/75 backdrop-blur-md flex items-center justify-center text-white border border-white/25 shadow-2xl">
                             <Play className="h-7 w-7 fill-white ml-0.5" />
                           </div>
+                          <div className="px-3 py-1 rounded-full bg-black/80 border border-white/15 flex items-center gap-2 text-[11px] font-bold text-white shadow-lg">
+                            <span>Play</span>
+                            <span className="text-amber-300">{videoSizeLabel}</span>
+                            {activeQuality !== 'original' && (
+                              <span className="text-zinc-300">· {activeQuality}</span>
+                            )}
+                          </div>
                         </div>
+                      ) : (
+                        isPaused && (
+                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none">
+                            <div className="h-16 w-16 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center text-white border border-white/20">
+                              <Play className="h-7 w-7 fill-white ml-0.5" />
+                            </div>
+                          </div>
+                        )
                       )}
 
                       {/* Double-tap Heart Bursts */}

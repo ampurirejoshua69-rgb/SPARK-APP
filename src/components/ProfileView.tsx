@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -68,6 +68,7 @@ import {
 } from '../lib/recommendationAlgorithm';
 import { getPushEnvironmentStatus } from '../lib/pushNotifications';
 import { getFilterClassName } from '../lib/soundPlayer';
+import { getLiteImageUrl } from '../lib/liteMode';
 import { formatFileSizeMb, MAX_VIDEO_UPLOAD_MB, validateVideoFileForUpload } from '../lib/supabase';
 import { MAX_STATUS_VIDEO_DURATION_SEC, trimVideoToMaxDuration } from '../lib/mediaCompression';
 import { isTechnicalErrorMessage, reportConnectionWeak } from '../lib/friendlyErrors';
@@ -239,6 +240,9 @@ interface ProfileViewProps {
   onRetryLoadVideos?: () => void;
   onOpenAddVideoUrl?: () => void;
   dataSaver?: boolean;
+  liteBadgeLabel?: string | null;
+  isDataSaverAuto?: boolean;
+  onResetDataSaverAuto?: () => void;
   tapToPlayVideos?: boolean;
   onToggleDataSaver?: () => void;
   onToggleTapToPlay?: () => void;
@@ -303,10 +307,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onLogout,
   onWatchVideos,
   videosLoading = false,
+  videosError = null,
   walletLoading = false,
+  walletError = null,
   onRefreshWallet,
+  onRetryLoadVideos,
   onOpenAddVideoUrl,
-  dataSaver = true,
+  dataSaver = false,
+  liteBadgeLabel = null,
+  isDataSaverAuto = true,
+  onResetDataSaverAuto,
   tapToPlayVideos = false,
   onToggleDataSaver,
   onToggleTapToPlay,
@@ -323,9 +333,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     onChangeSubTab?.(tab);
   };
 
+  const onRefreshWalletRef = useRef(onRefreshWallet);
+  onRefreshWalletRef.current = onRefreshWallet;
+
   useEffect(() => {
-    onRefreshWallet?.();
-  }, [currentUser.id, activeTab, onRefreshWallet]);
+    onRefreshWalletRef.current?.();
+  }, [currentUser.id, activeTab]);
 
   // Business Editor State
   const [bizDescription, setBizDescription] = useState(
@@ -1095,9 +1108,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
                 <div className="min-w-0">
                   <p className="text-[11px] text-zinc-400 truncate">My Coin Balance (Spendable)</p>
-                  <p className="font-mono text-base font-extrabold text-white tabular-nums">
-                    {walletLoading ? '...' : `${currentUser.coins.toLocaleString()} Coins`}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    <p className="font-mono text-base font-extrabold text-white tabular-nums">
+                      {walletLoading
+                        ? '...'
+                        : `${(walletError ? 0 : (currentUser.coins ?? 0)).toLocaleString()} Coins`}
+                    </p>
+                    {walletError && !walletLoading && onRefreshWallet && (
+                      <button
+                        type="button"
+                        onClick={() => onRefreshWallet()}
+                        className="px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[10px] font-bold text-amber-300 shrink-0"
+                      >
+                        Retry
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
               <button
@@ -1208,6 +1234,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             )}
 
+            {videosError && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-950/35 px-3 py-2 flex items-center justify-between gap-2 text-xs text-amber-100">
+                <span className="truncate">{videosError}</span>
+                {onRetryLoadVideos && (
+                  <button
+                    type="button"
+                    onClick={onRetryLoadVideos}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-[11px] font-bold shrink-0"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+
             {myVideos.length === 0 ? (
               videosLoading ? (
                 <div className="rounded-2xl border border-zinc-900 bg-zinc-950 p-10 text-center flex flex-col items-center justify-center gap-2.5">
@@ -1216,19 +1257,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
               ) : (
                 <div className="rounded-2xl border border-zinc-900 bg-zinc-950 p-10 text-center space-y-3">
-                  <p className="text-sm font-semibold text-white">No videos posted yet</p>
-                  <p className="text-xs text-zinc-400">
-                    Tap + Create in the bottom navigation or paste a video link to save it to your account!
+                  <p className="text-sm font-semibold text-white">
+                    {videosError ? videosError : 'No videos posted yet'}
                   </p>
-                  {onOpenAddVideoUrl && (
+                  <p className="text-xs text-zinc-400">
+                    {videosError
+                      ? 'Could not refresh your posts right now. Check your network and retry.'
+                      : 'Tap + Create in the bottom navigation or paste a video link to save it to your account!'}
+                  </p>
+                  {videosError && onRetryLoadVideos ? (
                     <button
                       type="button"
-                      onClick={onOpenAddVideoUrl}
-                      className="mx-auto min-h-[42px] px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                      onClick={onRetryLoadVideos}
+                      className="mx-auto min-h-[42px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                     >
-                      <Link2 className="h-4 w-4" />
-                      Add Video Link
+                      <RefreshCw className="h-4 w-4" />
+                      Retry
                     </button>
+                  ) : (
+                    onOpenAddVideoUrl && (
+                      <button
+                        type="button"
+                        onClick={onOpenAddVideoUrl}
+                        className="mx-auto min-h-[42px] px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Link2 className="h-4 w-4" />
+                        Add Video Link
+                      </button>
+                    )
                   )}
                 </div>
               )
@@ -1286,7 +1342,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     >
                       {vid.coverUrl ? (
                         <img
-                          src={vid.coverUrl}
+                          src={getLiteImageUrl(vid.coverUrl, dataSaver)}
                           alt={vid.title}
                           loading="lazy"
                           decoding="async"
@@ -1309,7 +1365,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         )
                       ) : (
                         <img
-                          src={vid.mediaUrl}
+                          src={getLiteImageUrl(vid.mediaUrl, dataSaver)}
                           alt={vid.title}
                           loading="lazy"
                           decoding="async"
@@ -1408,7 +1464,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 >
                   {vid.coverUrl ? (
                     <img
-                      src={vid.coverUrl}
+                      src={getLiteImageUrl(vid.coverUrl, dataSaver)}
                       alt={vid.title}
                       loading="lazy"
                       decoding="async"
@@ -1779,9 +1835,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <span>Spendable Coins</span>
                   <Gift className="h-4 w-4 text-amber-400" />
                 </div>
-                <p className="font-mono text-xl sm:text-2xl font-extrabold text-amber-300 mt-1.5 tabular-nums">
-                  {walletLoading ? '...' : currentUser.coins.toLocaleString()}
-                </p>
+                <div className="flex items-center justify-between gap-2 mt-1.5">
+                  <p className="font-mono text-xl sm:text-2xl font-extrabold text-amber-300 tabular-nums">
+                    {walletLoading
+                      ? '...'
+                      : `${(walletError ? 0 : (currentUser.coins ?? 0)).toLocaleString()} Coins`}
+                  </p>
+                  {walletError && !walletLoading && onRefreshWallet && (
+                    <button
+                      type="button"
+                      onClick={() => onRefreshWallet()}
+                      className="px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[10px] font-bold text-amber-300 shrink-0"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
                 <p className="text-[11px] text-zinc-500 mt-0.5">
                   For sending live gifts ({currentUser.totalGiftsReceived} received)
                 </p>
@@ -2402,21 +2471,52 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   onClick={() => onToggleDataSaver?.()}
                   className="w-full p-3.5 rounded-2xl bg-zinc-900/70 border border-zinc-800 hover:border-zinc-700 flex items-center justify-between gap-3 text-left"
                 >
-                  <div>
-                    <p className="text-sm font-semibold text-white">Data Saver (Low-Data Mode)</p>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="text-sm font-semibold text-white">Data Saver (Lite Mode)</p>
+                      {liteBadgeLabel && (
+                        <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-300">
+                          {liteBadgeLabel}
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-zinc-400">
-                      Lower video quality, pre-load 1 video &amp; compressed uploads
+                      {isDataSaverAuto
+                        ? 'Auto on 2G/3G & Save-Data · 240p/360p streaming, tap-to-play & 360p uploads'
+                        : 'Saved manual choice · 240p/360p streaming, tap-to-play & 360p uploads'}
                     </p>
                   </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
-                      dataSaver
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                        : 'bg-zinc-800 text-zinc-400'
-                    }`}
-                  >
-                    {dataSaver ? 'ON' : 'OFF'}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!isDataSaverAuto && onResetDataSaverAuto && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onResetDataSaverAuto();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onResetDataSaverAuto();
+                          }
+                        }}
+                        className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[10px] font-semibold text-zinc-200 border border-zinc-700"
+                      >
+                        Use Auto
+                      </span>
+                    )}
+                    <span
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                        dataSaver
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      {dataSaver ? 'ON' : 'OFF'}
+                    </span>
+                  </div>
                 </button>
 
                 {/* Appearance Theme */}

@@ -46,6 +46,7 @@ export interface ChunkedUploadOptions {
     info?: { nextChunkIndex: number; totalChunks: number }
   ) => void;
   shouldAbort?: () => boolean;
+  signal?: AbortSignal;
 }
 
 export interface ChunkedUploadResult {
@@ -65,14 +66,24 @@ function sleep(ms: number): Promise<void> {
 async function fetchWithUploadTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs = 20_000
+  timeoutMs = 20_000,
+  externalSignal?: AbortSignal
 ): Promise<Response> {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  const onExternalAbort = () => ctrl.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      ctrl.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   try {
     return await fetch(url, { ...init, signal: ctrl.signal });
   } finally {
     window.clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -113,6 +124,8 @@ async function initUploadSession(params: {
   totalBytes: number;
   totalChunks: number;
   authToken: string | null;
+  signal?: AbortSignal;
+  shouldAbort?: () => boolean;
 }): Promise<{
   uploadId: string;
   totalChunks: number;
@@ -127,6 +140,9 @@ async function initUploadSession(params: {
 }> {
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
+    if (params.signal?.aborted || params.shouldAbort?.()) {
+      throw new Error('Upload paused or cancelled');
+    }
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -147,7 +163,8 @@ async function initUploadSession(params: {
             totalChunks: params.totalChunks,
           }),
         },
-        20_000
+        20_000,
+        params.signal
       );
       if (!res.ok) {
         const msg = await extractUploadErrorMessage(res, 'Upload init failed');
@@ -169,6 +186,9 @@ async function initUploadSession(params: {
         } | null;
       };
     } catch (err) {
+      if (params.signal?.aborted || params.shouldAbort?.()) {
+        throw new Error('Upload paused or cancelled');
+      }
       lastErr = err instanceof Error ? err : new Error('Upload init failed');
       if (attempt < MAX_CHUNK_RETRIES) {
         await sleep(CHUNK_RETRY_DELAY_MS);
@@ -183,10 +203,27 @@ function sendSingleChunkXhr(params: {
   chunkIndex: number;
   chunkBlob: Blob;
   authToken: string | null;
+  signal?: AbortSignal;
   onChunkBytes: (loadedBytes: number) => void;
 }): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (params.signal?.aborted) {
+      reject(new Error(`Chunk ${params.chunkIndex} aborted`));
+      return;
+    }
     const xhr = new XMLHttpRequest();
+    const onAbortSignal = () => {
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    };
+    const cleanupSignal = () => {
+      params.signal?.removeEventListener('abort', onAbortSignal);
+    };
+    params.signal?.addEventListener('abort', onAbortSignal, { once: true });
+
     xhr.open(
       'PUT',
       `/api/videos/upload/chunk/${encodeURIComponent(params.uploadId)}/${params.chunkIndex}`,
@@ -205,6 +242,7 @@ function sendSingleChunkXhr(params: {
     };
 
     xhr.onload = () => {
+      cleanupSignal();
       if (xhr.status >= 200 && xhr.status < 300) {
         params.onChunkBytes(params.chunkBlob.size);
         resolve();
@@ -213,9 +251,18 @@ function sendSingleChunkXhr(params: {
       }
     };
 
-    xhr.onerror = () => reject(new Error(`Chunk ${params.chunkIndex} network error`));
-    xhr.onabort = () => reject(new Error(`Chunk ${params.chunkIndex} aborted`));
-    xhr.ontimeout = () => reject(new Error(`Chunk ${params.chunkIndex} timed out`));
+    xhr.onerror = () => {
+      cleanupSignal();
+      reject(new Error(`Chunk ${params.chunkIndex} network error`));
+    };
+    xhr.onabort = () => {
+      cleanupSignal();
+      reject(new Error(`Chunk ${params.chunkIndex} aborted`));
+    };
+    xhr.ontimeout = () => {
+      cleanupSignal();
+      reject(new Error(`Chunk ${params.chunkIndex} timed out`));
+    };
 
     xhr.send(params.chunkBlob);
   });
@@ -226,7 +273,8 @@ async function completeUploadSession(
   totalChunks: number,
   authToken: string | null,
   onStatusProgress?: (pct: number) => void,
-  shouldAbort?: () => boolean
+  shouldAbort?: () => boolean,
+  signal?: AbortSignal
 ): Promise<{
   url: string;
   fallbackMediaUrl?: string;
@@ -256,7 +304,7 @@ async function completeUploadSession(
   let lastErr: Error | null = null;
 
   for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
-    if (shouldAbort?.()) throw new Error('Upload cancelled');
+    if (signal?.aborted || shouldAbort?.()) throw new Error('Upload cancelled');
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
@@ -271,7 +319,8 @@ async function completeUploadSession(
           headers,
           body: JSON.stringify({ totalChunks }),
         },
-        25_000
+        25_000,
+        signal
       );
       if (!res.ok) {
         throw new Error(await extractUploadErrorMessage(res, 'Upload complete failed'));
@@ -309,9 +358,9 @@ async function completeUploadSession(
   const pollStartedAt = Date.now();
 
   while (Date.now() - pollStartedAt < maxPollDurationMs) {
-    if (shouldAbort?.()) throw new Error('Upload cancelled');
+    if (signal?.aborted || shouldAbort?.()) throw new Error('Upload cancelled');
     await sleep(1500);
-    if (shouldAbort?.()) throw new Error('Upload cancelled');
+    if (signal?.aborted || shouldAbort?.()) throw new Error('Upload cancelled');
 
     try {
       const headers: Record<string, string> = {};
@@ -321,7 +370,8 @@ async function completeUploadSession(
       const statusRes = await fetchWithUploadTimeout(
         `/api/videos/upload/status/${encodeURIComponent(uploadId)}`,
         { headers },
-        15_000
+        15_000,
+        signal
       );
       if (!statusRes.ok) {
         throw new Error(await extractUploadErrorMessage(statusRes, 'Status poll failed'));
@@ -447,6 +497,8 @@ export async function uploadVideoChunkedResumable(
     totalBytes,
     totalChunks,
     authToken: opts.authToken,
+    signal: opts.signal,
+    shouldAbort: opts.shouldAbort,
   });
 
   const uploadId = initRes.uploadId;
@@ -495,7 +547,7 @@ export async function uploadVideoChunkedResumable(
   });
 
   for (let idx = 0; idx < effectiveChunks; idx++) {
-    if (opts.shouldAbort?.()) {
+    if (opts.signal?.aborted || opts.shouldAbort?.()) {
       throw new Error('Upload cancelled');
     }
     if (uploadedSet.has(idx)) {
@@ -511,7 +563,7 @@ export async function uploadVideoChunkedResumable(
 
     // Initial attempt + 3 auto-retries with 3-second wait
     for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
-      if (opts.shouldAbort?.()) {
+      if (opts.signal?.aborted || opts.shouldAbort?.()) {
         throw new Error('Upload cancelled');
       }
       try {
@@ -520,6 +572,7 @@ export async function uploadVideoChunkedResumable(
           chunkIndex: idx,
           chunkBlob,
           authToken: opts.authToken,
+          signal: opts.signal,
           onChunkBytes: (loaded) => {
             const totalLoaded = Math.min(totalBytes, uploadedBytes + loaded);
             const rawPct = Math.round(
@@ -593,7 +646,8 @@ export async function uploadVideoChunkedResumable(
           totalChunks: effectiveChunks,
         });
       },
-      opts.shouldAbort
+      opts.shouldAbort,
+      opts.signal
     );
   } catch (err) {
     throw new ResumableUploadError(

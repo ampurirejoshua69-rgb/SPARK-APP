@@ -15,10 +15,10 @@ CREATE TABLE IF NOT EXISTS public.videos (
 
 ALTER TABLE public.videos ADD COLUMN IF NOT EXISTS country TEXT DEFAULT 'Uganda';
 
--- Enable public read and authenticated insert/update policies & grants
+-- Enable public read and authenticated owner insert/update policies & grants
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
-GRANT SELECT, INSERT ON TABLE public.videos TO anon, authenticated;
-GRANT UPDATE ON TABLE public.videos TO authenticated;
+GRANT SELECT ON TABLE public.videos TO anon, authenticated;
+GRANT INSERT, UPDATE ON TABLE public.videos TO authenticated;
 
 ALTER TABLE public.videos ENABLE ROW LEVEL SECURITY;
 
@@ -30,7 +30,8 @@ CREATE POLICY "Allow public read videos"
 DROP POLICY IF EXISTS "Allow insert videos" ON public.videos;
 CREATE POLICY "Allow insert videos"
   ON public.videos FOR INSERT
-  WITH CHECK (true);
+  TO authenticated
+  WITH CHECK (user_id = auth.uid()::text);
 
 DROP POLICY IF EXISTS "Allow owners update videos" ON public.videos;
 CREATE POLICY "Allow owners update videos"
@@ -50,9 +51,14 @@ CREATE POLICY "Allow public read videos bucket"
   USING (bucket_id = 'videos');
 
 DROP POLICY IF EXISTS "Allow public upload videos bucket" ON storage.objects;
-CREATE POLICY "Allow public upload videos bucket"
+DROP POLICY IF EXISTS "Allow authenticated upload own videos bucket" ON storage.objects;
+CREATE POLICY "Allow authenticated upload own videos bucket"
   ON storage.objects FOR INSERT
-  WITH CHECK (bucket_id = 'videos');
+  TO authenticated
+  WITH CHECK (
+    bucket_id = 'videos'
+    AND (storage.foldername(name))[1] = auth.uid()::text
+  );
 
 -- Optional shared state table for cross-instance persistence
 CREATE TABLE IF NOT EXISTS public.spark_state (
