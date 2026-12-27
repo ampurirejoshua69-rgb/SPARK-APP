@@ -19,6 +19,57 @@ export interface ParsedOAuthCallback {
   errorDescription: string | null;
 }
 
+export interface NativeAuthDiagnostics {
+  hasWindowCapacitor: boolean;
+  isNative: boolean;
+  platform: string;
+  isBrowserPluginAvailable: boolean;
+  isAppPluginAvailable: boolean;
+  isSecureContext: boolean;
+  hasCryptoSubtle: boolean;
+  origin: string;
+}
+
+export function getNativeAuthDiagnostics(): NativeAuthDiagnostics {
+  let hasWindowCapacitor = false;
+  let isNative = false;
+  let platform = 'web';
+  let isBrowserPluginAvailable = false;
+  let isAppPluginAvailable = false;
+
+  try {
+    hasWindowCapacitor =
+      typeof window !== 'undefined' &&
+      Boolean((window as unknown as { Capacitor?: unknown }).Capacitor);
+    isNative =
+      typeof Capacitor?.isNativePlatform === 'function' && Capacitor.isNativePlatform();
+    platform =
+      typeof Capacitor?.getPlatform === 'function' ? Capacitor.getPlatform() : 'unknown';
+    isBrowserPluginAvailable =
+      typeof Capacitor?.isPluginAvailable === 'function'
+        ? Capacitor.isPluginAvailable('Browser')
+        : false;
+    isAppPluginAvailable =
+      typeof Capacitor?.isPluginAvailable === 'function'
+        ? Capacitor.isPluginAvailable('App')
+        : false;
+  } catch (err) {
+    console.error('[SPARK Google Auth] Failed reading Capacitor diagnostics:', err);
+  }
+
+  return {
+    hasWindowCapacitor,
+    isNative,
+    platform,
+    isBrowserPluginAvailable,
+    isAppPluginAvailable,
+    isSecureContext: typeof window !== 'undefined' ? Boolean(window.isSecureContext) : false,
+    hasCryptoSubtle:
+      typeof globalThis !== 'undefined' && Boolean(globalThis.crypto?.subtle),
+    origin: typeof window !== 'undefined' ? window.location.origin : '',
+  };
+}
+
 export function isNativeCapacitor(): boolean {
   try {
     return typeof Capacitor?.isNativePlatform === 'function' && Capacitor.isNativePlatform();
@@ -92,20 +143,96 @@ export function parseOAuthCallbackUrl(rawUrl: string): ParsedOAuthCallback {
   };
 }
 
-export async function openNativeAuthBrowser(url: string): Promise<boolean> {
+export interface OpenNativeAuthBrowserResult {
+  ok: boolean;
+  error?: string;
+  stage?: 'validate_url' | 'plugin_check' | 'browser_open' | 'timeout';
+  timedOut?: boolean;
+}
+
+const BROWSER_OPEN_TIMEOUT_MS = 8000;
+
+export async function openNativeAuthBrowser(url: string): Promise<OpenNativeAuthBrowserResult> {
+  const diag = getNativeAuthDiagnostics();
+  console.log('[SPARK Google Auth] openNativeAuthBrowser() entered', {
+    isNative: diag.isNative,
+    platform: diag.platform,
+    isBrowserPluginAvailable: diag.isBrowserPluginAvailable,
+    hasUrl: Boolean(url),
+  });
+
   if (!url || !/^https:\/\//i.test(url)) {
-    return false;
+    const msg = 'Unable to open Google sign-in: invalid authorization URL (must be https).';
+    console.error('[SPARK Google Auth] Invalid auth URL', { hasUrl: Boolean(url) });
+    return { ok: false, stage: 'validate_url', error: msg };
   }
+
   try {
-    await Browser.open({
-      url,
-      presentationStyle: 'popover',
-      toolbarColor: '#000000',
-    });
-    return true;
+    const parsedHost = new URL(url).host;
+    console.log('[SPARK Google Auth] Valid authorization URL host:', parsedHost);
   } catch (err) {
-    console.error('[SPARK Native Auth Browser] Failed to open browser:', err);
-    return false;
+    const msg = err instanceof Error ? err.message : 'Malformed authorization URL.';
+    console.error('[SPARK Google Auth] URL parse error:', err);
+    return { ok: false, stage: 'validate_url', error: `Invalid Google sign-in URL: ${msg}` };
+  }
+
+  if (!diag.isBrowserPluginAvailable) {
+    const msg =
+      'Google sign-in browser plugin (@capacitor/browser) is not registered in this Android build. Please rebuild and sync the APK.';
+    console.error('[SPARK Google Auth] Browser plugin unavailable', diag);
+    return { ok: false, stage: 'plugin_check', error: msg };
+  }
+
+  let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  try {
+    console.log('[SPARK Google Auth] Invoking Capacitor Browser.open()...');
+    const openPromise = Browser.open({
+      url,
+      toolbarColor: '#000000',
+    }).then(
+      () => ({ status: 'resolved' as const }),
+      (err: unknown) => ({ status: 'rejected' as const, err })
+    );
+
+    const timeoutPromise = new Promise<{ status: 'timeout' }>((resolve) => {
+      timeoutHandle = globalThis.setTimeout(() => {
+        resolve({ status: 'timeout' });
+      }, BROWSER_OPEN_TIMEOUT_MS);
+    });
+
+    const outcome = await Promise.race([openPromise, timeoutPromise]);
+    if (timeoutHandle !== null) {
+      globalThis.clearTimeout(timeoutHandle);
+      timeoutHandle = null;
+    }
+
+    if (outcome.status === 'timeout') {
+      const msg =
+        'Chrome Custom Tab did not respond within 8 seconds. Please ensure Google Chrome is enabled and try again.';
+      console.error('[SPARK Google Auth] Browser.open() timed out after', BROWSER_OPEN_TIMEOUT_MS, 'ms');
+      return { ok: false, stage: 'timeout', timedOut: true, error: msg };
+    }
+
+    if (outcome.status === 'rejected') {
+      throw outcome.err;
+    }
+
+    console.log('[SPARK Google Auth] Capacitor Browser.open() resolved successfully');
+    return { ok: true };
+  } catch (err) {
+    if (timeoutHandle !== null) {
+      globalThis.clearTimeout(timeoutHandle);
+      timeoutHandle = null;
+    }
+    const rawMsg =
+      err instanceof Error && err.message
+        ? err.message
+        : typeof err === 'string'
+        ? err
+        : JSON.stringify(err);
+    const msg = `Unable to open browser for Google sign-in: ${rawMsg || 'Unknown native plugin error.'}`;
+    console.error('[SPARK Google Auth] Browser.open() rejected:', rawMsg, err);
+    return { ok: false, stage: 'browser_open', error: msg };
   }
 }
 

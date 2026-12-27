@@ -3,6 +3,7 @@ import { getSavedDataSaverChoice } from './liteMode';
 import {
   closeNativeAuthBrowser,
   getAuthRedirectUrl,
+  getNativeAuthDiagnostics,
   isNativeCapacitor,
   openNativeAuthBrowser,
   parseOAuthCallbackUrl,
@@ -1890,14 +1891,30 @@ export async function completeSupabaseOAuthCallback(rawUrl: string): Promise<{
 }
 
 export async function signInWithSupabaseGoogle(): Promise<{ ok: boolean; error?: string }> {
+  const diag = getNativeAuthDiagnostics();
+  console.log('[SPARK Google Auth] signInWithSupabaseGoogle() started', {
+    isSupabaseConfigured,
+    hasSupabaseClient: Boolean(supabase),
+    supabaseHost: (() => {
+      try {
+        return supabaseUrl ? new URL(supabaseUrl).host : 'empty';
+      } catch {
+        return 'invalid';
+      }
+    })(),
+    ...diag,
+  });
+
   if (!isSupabaseConfigured || !supabase) {
+    const msg = 'Google sign-in unavailable: Supabase configuration is missing.';
+    console.error('[SPARK Google Auth] Aborted:', msg);
     return {
       ok: false,
-      error: 'Google sign-in unavailable: Supabase configuration is missing.',
+      error: msg,
     };
   }
 
-  const isNative = isNativeCapacitor();
+  const isNative = diag.isNative;
   const redirectTo = isNative ? SPARK_OAUTH_REDIRECT_URL : getAuthRedirectUrl();
 
   const isFramed =
@@ -1911,43 +1928,86 @@ export async function signInWithSupabaseGoogle(): Promise<{ ok: boolean; error?:
       }
     })();
 
-  const { data, error } = await supabase.auth.signInWithOAuth({
+  console.log('[SPARK Google Auth] Calling supabase.auth.signInWithOAuth()', {
     provider: 'google',
-    options: {
-      redirectTo,
-      skipBrowserRedirect: isNative || isFramed,
-      queryParams: {
-        prompt: 'select_account',
-      },
-    },
+    redirectTo,
+    skipBrowserRedirect: isNative || isFramed,
+    isNative,
+    isFramed,
   });
 
-  if (error) {
-    return { ok: false, error: error.message };
+  let data: { provider: string; url: string | null } | null = null;
+  let oauthError: { message?: string } | null = null;
+  try {
+    const res = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        skipBrowserRedirect: isNative || isFramed,
+        queryParams: {
+          prompt: 'select_account',
+        },
+      },
+    });
+    data = res.data;
+    oauthError = res.error;
+  } catch (err) {
+    const rawMsg =
+      err instanceof Error && err.message ? err.message : String(err || 'Unknown OAuth error');
+    console.error('[SPARK Google Auth] signInWithOAuth() threw exception:', rawMsg, err);
+    return {
+      ok: false,
+      error: `Google sign-in failed to initialize: ${rawMsg}`,
+    };
   }
 
+  if (oauthError) {
+    const errMsg = oauthError.message || 'Supabase signInWithOAuth returned an error.';
+    console.error('[SPARK Google Auth] signInWithOAuth() returned error:', errMsg, oauthError);
+    return { ok: false, error: errMsg };
+  }
+
+  const returnedUrl = data?.url || '';
+  const hasValidHttpsUrl = Boolean(returnedUrl && /^https:\/\//i.test(returnedUrl));
+  let urlHost = 'none';
+  if (returnedUrl) {
+    try {
+      urlHost = new URL(returnedUrl).host;
+    } catch {
+      urlHost = 'malformed';
+    }
+  }
+  console.log('[SPARK Google Auth] signInWithOAuth() returned', {
+    hasUrl: Boolean(returnedUrl),
+    hasValidHttpsUrl,
+    urlHost,
+  });
+
   if (isNative) {
-    if (!data?.url || !/^https:\/\//i.test(data.url)) {
-      return {
-        ok: false,
-        error: 'Unable to start Google sign-in: invalid authorization URL.',
-      };
+    if (!hasValidHttpsUrl) {
+      const msg =
+        'Unable to start Google sign-in: Supabase did not return a valid HTTPS authorization URL.';
+      console.error('[SPARK Google Auth] Invalid URL on native:', { hasUrl: Boolean(returnedUrl), urlHost });
+      return { ok: false, error: msg };
     }
-    const opened = await openNativeAuthBrowser(data.url);
-    if (!opened) {
-      return {
-        ok: false,
-        error: 'Unable to open browser for Google sign-in. Please ensure Chrome is enabled.',
-      };
+    const openResult = await openNativeAuthBrowser(returnedUrl);
+    if (!openResult.ok) {
+      const msg =
+        openResult.error ||
+        'Unable to open browser for Google sign-in. Please ensure Chrome is enabled.';
+      console.error('[SPARK Google Auth] openNativeAuthBrowser() failed:', openResult);
+      return { ok: false, error: msg };
     }
+    console.log('[SPARK Google Auth] Native browser opened; waiting for OAuth callback deep link');
     return { ok: true };
   }
 
-  if (isFramed && data?.url && typeof window !== 'undefined') {
+  if (isFramed && returnedUrl && typeof window !== 'undefined') {
     try {
-      window.top?.location.assign(data.url);
-    } catch {
-      window.location.assign(data.url);
+      window.top?.location.assign(returnedUrl);
+    } catch (err) {
+      console.warn('[SPARK Google Auth] top navigation failed, using window.location.assign', err);
+      window.location.assign(returnedUrl);
     }
   }
 

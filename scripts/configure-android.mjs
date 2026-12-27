@@ -184,6 +184,80 @@ function copyIconsAndSplash() {
   );
 }
 
+export function patchBrowserPluginRaceCondition(javaSource) {
+  const buggyBlock = `        getContext().startActivity(intent);
+
+        Integer finalToolbarColor = toolbarColor;
+        setBrowserControllerListener((activity) -> {
+            try {
+                activity.open(implementation, url, finalToolbarColor);
+                browserControllerActivityInstance = activity;
+                call.resolve();
+            } catch (ActivityNotFoundException ex) {
+                Logger.error(getLogTag(), ex.getLocalizedMessage(), null);
+                call.reject("Unable to display URL");
+            }
+        });`;
+
+  const fixedBlock = `        Integer finalToolbarColor = toolbarColor;
+        setBrowserControllerListener((activity) -> {
+            try {
+                activity.open(implementation, url, finalToolbarColor);
+                browserControllerActivityInstance = activity;
+                call.resolve();
+            } catch (ActivityNotFoundException ex) {
+                Logger.error(getLogTag(), ex.getLocalizedMessage(), null);
+                call.reject("Unable to display URL");
+            } catch (Exception ex) {
+                Logger.error(getLogTag(), ex.getLocalizedMessage(), null);
+                call.reject("Unable to display URL: " + ex.getLocalizedMessage());
+            }
+        });
+
+        try {
+            getContext().startActivity(intent);
+        } catch (Exception ex) {
+            setBrowserControllerListener(null);
+            Logger.error(getLogTag(), ex.getLocalizedMessage(), null);
+            call.reject("Unable to launch browser activity: " + ex.getLocalizedMessage());
+        }`;
+
+  if (javaSource.includes(buggyBlock)) {
+    return javaSource.replace(buggyBlock, fixedBlock);
+  }
+  return javaSource;
+}
+
+function applyBrowserPluginPatch() {
+  const browserPluginPath = path.join(
+    rootDir,
+    'node_modules',
+    '@capacitor',
+    'browser',
+    'android',
+    'src',
+    'main',
+    'java',
+    'com',
+    'capacitorjs',
+    'plugins',
+    'browser',
+    'BrowserPlugin.java'
+  );
+  if (!fs.existsSync(browserPluginPath)) {
+    console.warn('[configure-android] BrowserPlugin.java not found; skipping race-condition patch.');
+    return;
+  }
+  const raw = fs.readFileSync(browserPluginPath, 'utf8');
+  const next = patchBrowserPluginRaceCondition(raw);
+  if (next !== raw) {
+    fs.writeFileSync(browserPluginPath, next, 'utf8');
+    console.log('[configure-android] Patched BrowserPlugin.java to register controller listener before startActivity().');
+  } else {
+    console.log('[configure-android] BrowserPlugin.java already patched or uses updated listener ordering.');
+  }
+}
+
 function main() {
   if (!fs.existsSync(manifestPath)) {
     console.error(`[configure-android] AndroidManifest.xml not found at ${manifestPath}`);
@@ -196,8 +270,9 @@ function main() {
 
   writeDarkColorsAndStyles();
   copyIconsAndSplash();
+  applyBrowserPluginPatch();
 
-  console.log('[configure-android] Successfully configured AndroidManifest.xml, deep links, permissions, theme colors, and app icons.');
+  console.log('[configure-android] Successfully configured AndroidManifest.xml, deep links, permissions, theme colors, app icons, and BrowserPlugin.');
 }
 
 // Run when executed directly from CLI

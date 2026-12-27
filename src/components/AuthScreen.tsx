@@ -33,7 +33,7 @@ import {
   supabase,
 } from '../lib/supabase';
 import { markPendingSignupPushPrompt } from '../lib/pushNotifications';
-import { onNativeAuthBrowserFinished } from '../lib/nativePlatform';
+import { getNativeAuthDiagnostics, onNativeAuthBrowserFinished } from '../lib/nativePlatform';
 import { CountryCode, UserRole } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -169,7 +169,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     errorToastTimerRef.current = window.setTimeout(() => {
       setErrorToast(null);
       errorToastTimerRef.current = null;
-    }, 4500);
+    }, 8000);
   };
 
   const filteredCountries = useMemo(() => {
@@ -219,7 +219,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
   useEffect(() => {
     if (!googleLoading) return;
+    const safetyTimer = window.setTimeout(() => {
+      console.warn('[SPARK Google Auth] Resetting googleLoading after 10s safety timeout');
+      setGoogleLoading(false);
+    }, 10_000);
     const unsubscribeBrowser = onNativeAuthBrowserFinished(() => {
+      console.log('[SPARK Google Auth] Native browser finished event received');
       // Allow a brief grace window for the appUrlOpen OAuth callback to land
       window.setTimeout(() => {
         setGoogleLoading(false);
@@ -234,6 +239,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      window.clearTimeout(safetyTimer);
       unsubscribeBrowser();
       document.removeEventListener('visibilitychange', handleVisibility);
     };
@@ -397,12 +403,32 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
   };
 
   const handleContinueWithGoogle = async () => {
-    if (googleLoading) return;
+    const diag = getNativeAuthDiagnostics();
+    console.log('[SPARK Google Auth] Button tapped: handleContinueWithGoogle()', {
+      mode,
+      signupStep,
+      googleLoading,
+      isSupabaseConfigured,
+      hasSupabaseClient: Boolean(supabase),
+      ...diag,
+    });
+
+    if (googleLoading) {
+      const msg = 'Google sign-in is already starting. Please wait a moment and try again.';
+      console.warn('[SPARK Google Auth] Tap ignored because googleLoading=true');
+      showErrorToast(msg);
+      return;
+    }
+
     setError(null);
     setInfoMessage(null);
 
     if (!isSupabaseConfigured || !supabase) {
       const msg = 'Google sign-in unavailable: Supabase configuration is missing.';
+      console.error('[SPARK Google Auth] Supabase not configured', {
+        isSupabaseConfigured,
+        hasSupabaseClient: Boolean(supabase),
+      });
       setError(msg);
       showErrorToast(msg);
       return;
@@ -412,6 +438,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     try {
       persistSignupDraftIfPresent();
       const res = await signInWithSupabaseGoogle();
+      console.log('[SPARK Google Auth] signInWithSupabaseGoogle() result:', {
+        ok: res.ok,
+        hasError: Boolean(res.error),
+      });
       if (!res.ok) {
         const msg = res.error || 'Google sign-in failed. Please try again.';
         console.error('[SPARK Google Sign-In Error]', msg);
