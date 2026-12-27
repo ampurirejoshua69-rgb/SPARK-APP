@@ -68,7 +68,7 @@ import {
 } from '../lib/recommendationAlgorithm';
 import { getPushEnvironmentStatus } from '../lib/pushNotifications';
 import { getFilterClassName } from '../lib/soundPlayer';
-import { formatFileSizeMb, validateVideoFileForUpload } from '../lib/supabase';
+import { formatFileSizeMb, MAX_VIDEO_UPLOAD_MB, validateVideoFileForUpload } from '../lib/supabase';
 import { MAX_STATUS_VIDEO_DURATION_SEC, trimVideoToMaxDuration } from '../lib/mediaCompression';
 import { isTechnicalErrorMessage, reportConnectionWeak } from '../lib/friendlyErrors';
 import {
@@ -90,12 +90,26 @@ import { VerifiedBadge } from './VerifiedBadge';
 
 const readStatusVideoDurationSec = (file: File): Promise<number> =>
   new Promise((resolve, reject) => {
+    let settled = false;
     const objectUrl = URL.createObjectURL(file);
     const probe = document.createElement('video');
     probe.preload = 'metadata';
-    probe.onloadedmetadata = () => {
-      const dur = probe.duration;
+    const cleanup = () => {
+      window.clearTimeout(timer);
       URL.revokeObjectURL(objectUrl);
+      probe.src = '';
+    };
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Could not read video metadata in time. Please pick a valid MP4, MOV, or WebM video.'));
+    }, 4000);
+    probe.onloadedmetadata = () => {
+      if (settled) return;
+      settled = true;
+      const dur = probe.duration;
+      cleanup();
       if (!Number.isFinite(dur) || dur <= 0) {
         reject(new Error('Could not read video duration. Please pick a valid video file.'));
         return;
@@ -103,7 +117,9 @@ const readStatusVideoDurationSec = (file: File): Promise<number> =>
       resolve(dur);
     };
     probe.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(new Error('Could not load video metadata. Please choose an MP4, MOV, or WebM video.'));
     };
     probe.src = objectUrl;
@@ -353,13 +369,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
 
     const preValidation = validateVideoFileForUpload(file);
-    if (
-      !preValidation.ok &&
-      preValidation.error !== 'Video too large, choose smaller video'
-    ) {
-      setStatusUploadError(
-        `${preValidation.error || 'Invalid video file.'} (${formatFileSizeMb(file.size)})`
-      );
+    if (!preValidation.ok) {
+      setStatusUploadError(preValidation.error || 'Invalid video file.');
       return;
     }
 
@@ -960,7 +971,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-white flex items-center gap-2">
                     <span className="h-2.5 w-2.5 rounded-full bg-[#8000FF]" />
-                    Status Videos (24h · Max 6 min · Public)
+                    Status Videos (24h · Max 6 min · Max {MAX_VIDEO_UPLOAD_MB} MB · Public)
                   </p>
                   <p className="text-xs text-zinc-400">
                     {myStatuses.length > 0

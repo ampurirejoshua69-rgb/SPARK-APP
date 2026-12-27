@@ -28,34 +28,18 @@ import { INITIAL_APP_STATE, TRENDING_SOUNDS } from '../data/seedData';
 
 const STORAGE_KEY = 'spark_app_state_v1';
 
-declare const __SPARK_SUPABASE_URL__: string;
-declare const __SPARK_SUPABASE_KEY__: string;
+const supabaseUrl = "https://ismwxijvappncrjxruro.supabase.co";
+const supabaseAnonKey = "sb_publishable_JmRBTfzONV4WkUgOg-hUIw_fOZTnXw0";
 
-const supabaseUrl =
-  (typeof __SPARK_SUPABASE_URL__ !== 'undefined' && __SPARK_SUPABASE_URL__) ||
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined) ||
-  '';
-const supabaseAnonKey =
-  (typeof __SPARK_SUPABASE_KEY__ !== 'undefined' && __SPARK_SUPABASE_KEY__) ||
-  (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) ||
-  (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ||
-  '';
+export const isSupabaseConfigured = true;
 
-export const isSupabaseConfigured =
-  Boolean(supabaseUrl && supabaseAnonKey) &&
-  !supabaseUrl.includes('YOUR_PROJECT_ID') &&
-  !supabaseAnonKey.includes('YOUR_SUPABASE_ANON_KEY') &&
-  !supabaseAnonKey.includes('YOUR_SUPABASE_PUBLISHABLE_KEY');
-
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
-      },
-    })
-  : null;
+export const supabase: SupabaseClient | null = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: {
+    persistSession: true,
+    autoRefreshToken: true,
+    detectSessionInUrl: true,
+  },
+});
 
 export interface SupabaseVideoRow {
   id: string;
@@ -159,7 +143,7 @@ export function isValidRemoteVideoUrl(url: string): boolean {
 }
 
 export const SUPABASE_VIDEOS_BUCKET = 'videos';
-export const MAX_VIDEO_UPLOAD_MB = 50;
+export const MAX_VIDEO_UPLOAD_MB = 100;
 export const MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024;
 
 export function formatFileSizeMb(bytes: number): string {
@@ -168,9 +152,17 @@ export function formatFileSizeMb(bytes: number): string {
   return mb < 0.1 ? `${mb.toFixed(2)} MB` : `${mb.toFixed(1)} MB`;
 }
 
+export function getVideoTooLargeMessage(sizeBytes?: number): string {
+  if (typeof sizeBytes === 'number' && Number.isFinite(sizeBytes) && sizeBytes > 0) {
+    return `Video is ${formatFileSizeMb(sizeBytes)} (Max ${MAX_VIDEO_UPLOAD_MB} MB). Please choose a smaller video.`;
+  }
+  return `Video exceeds Max ${MAX_VIDEO_UPLOAD_MB} MB limit. Please choose a smaller video.`;
+}
+
 export function validateVideoFileForUpload(file?: File | null): {
   ok: boolean;
   sizeMb: number;
+  tooLarge?: boolean;
   error?: string;
   mimeType?: string;
 } {
@@ -198,7 +190,8 @@ export function validateVideoFileForUpload(file?: File | null): {
     return {
       ok: false,
       sizeMb,
-      error: 'Video too large, choose smaller video',
+      tooLarge: true,
+      error: getVideoTooLargeMessage(file.size),
     };
   }
 
@@ -278,7 +271,7 @@ function mapStorageUploadErrorMessage(rawErr: unknown): string {
   if (
     /payload too large|maximum allowed size|exceeded the maximum|entity too large|\b413\b/i.test(msg)
   ) {
-    return 'Video too large, choose smaller video';
+    return getVideoTooLargeMessage();
   }
   return msg;
 }
@@ -313,6 +306,10 @@ export async function uploadMediaToSupabaseStorageWithError(
       blob = await res.blob();
     } else {
       blob = fileOrBlobUrl;
+    }
+
+    if (folder === 'videos' && blob.size > MAX_VIDEO_UPLOAD_BYTES) {
+      return { url: null, error: getVideoTooLargeMessage(blob.size) };
     }
 
     const { ext, contentType } = resolveUploadContentTypeAndExt(fileOrBlobUrl, blob, folder);
@@ -772,7 +769,7 @@ export async function saveVideoToSupabase(
           (pct) =>
             options?.onProgress?.(
               Math.max(8, Math.min(82, Math.round(8 + pct * 0.74))),
-              `Uploading ${video.isVideoFile ? 'video' : 'photo'}... ${Math.round(pct)}%`
+              `Uploading ${video.isVideoFile ? 'video' : 'photo'}...`
             )
         );
         if (uploaded.url) {
@@ -793,7 +790,7 @@ export async function saveVideoToSupabase(
           (pct) =>
             options?.onProgress?.(
               Math.max(8, Math.min(82, Math.round(8 + pct * 0.74))),
-              `Uploading ${video.isVideoFile ? 'video' : 'photo'}... ${Math.round(pct)}%`
+              `Uploading ${video.isVideoFile ? 'video' : 'photo'}...`
             )
         );
         if (uploaded.url) {

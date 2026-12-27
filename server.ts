@@ -1128,7 +1128,7 @@ async function startServer() {
     const cloudinaryReady = isCloudinaryConfigured();
 
     try {
-      if (isAlreadyH264Mp4 && (cloudinaryReady || (inputHeight > 0 && inputHeight <= 720 && inputSize <= 60 * 1024 * 1024))) {
+      if (isAlreadyH264Mp4 && (cloudinaryReady || (inputHeight > 0 && inputHeight <= 720 && inputSize <= 100 * 1024 * 1024))) {
         // Remux with +faststart (instant even on 3-minute videos); Cloudinary eager handles 480p & 720p
         await execFileAsync(
           'ffmpeg',
@@ -1292,6 +1292,10 @@ async function startServer() {
     const existingMeta = readSessionMeta(metaPath);
     const totalChunks = Math.max(1, Math.min(200, Number(body.totalChunks || existingMeta.totalChunks || 1)));
     const totalBytes = Math.max(1, Number(body.totalBytes || existingMeta.totalBytes || 0));
+    if (totalBytes > 100 * 1024 * 1024) {
+      res.status(413).json({ error: 'Video exceeds Max 100 MB limit. Please choose a smaller video.' });
+      return;
+    }
     const fileName = String(body.fileName || existingMeta.fileName || 'upload.mp4').slice(0, 120);
     const mimeType = String(body.mimeType || existingMeta.mimeType || 'video/mp4').slice(0, 80);
 
@@ -1525,6 +1529,10 @@ async function startServer() {
         const rawBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
         if (!rawBuffer.length) {
           res.status(400).json({ error: 'Empty upload payload.' });
+          return;
+        }
+        if (rawBuffer.length > 100 * 1024 * 1024) {
+          res.status(413).json({ error: 'Video exceeds Max 100 MB limit. Please choose a smaller video.' });
           return;
         }
 

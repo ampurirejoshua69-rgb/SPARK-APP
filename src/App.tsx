@@ -94,6 +94,7 @@ import {
   markAllNotificationsReadInSupabase,
   markNotificationReadInSupabase,
   markSupabaseInboxNotificationRead,
+  MAX_VIDEO_UPLOAD_MB,
   notifyFollowersInSupabase,
   onSupabaseAuthChange,
   removeMessageReactionInSupabase,
@@ -3409,10 +3410,7 @@ export default function App() {
 
     if (durationSec > MAX_STATUS_VIDEO_DURATION_SEC) {
       const formatCheck = validateVideoFileForUpload(file);
-      if (
-        !formatCheck.ok &&
-        formatCheck.error !== 'Video too large, choose smaller video'
-      ) {
+      if (!formatCheck.ok) {
         const errMsg = formatCheck.error || 'Please choose an MP4, WebM, or MOV video.';
         console.error('[SPARK Status Video Validation]', errMsg, file);
         return { ok: false, error: errMsg };
@@ -4414,10 +4412,19 @@ export default function App() {
     if (!file) return;
     setPlusUploadError(null);
 
-    const url = URL.createObjectURL(file);
     const detectedVideo =
       file.type.startsWith('video/') ||
       /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
+
+    if (detectedVideo) {
+      const validation = validateVideoFileForUpload(file);
+      if (!validation.ok) {
+        setPlusUploadError(validation.error || 'Invalid video file.');
+        return;
+      }
+    }
+
+    const url = URL.createObjectURL(file);
 
     const openPreviewAndPost = (durSec?: number) => {
       const needsAutoCut = Boolean(durSec && durSec > MAX_FEED_VIDEO_DURATION_SEC);
@@ -4448,18 +4455,23 @@ export default function App() {
       return;
     }
 
+    let settled = false;
     const probe = document.createElement('video');
     probe.preload = 'metadata';
     probe.muted = true;
+    const finishProbe = (durSec?: number) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      probe.src = '';
+      openPreviewAndPost(durSec);
+    };
+    const timer = window.setTimeout(() => finishProbe(), 2500);
     probe.onloadedmetadata = () => {
       const dur = probe.duration;
-      probe.src = '';
-      openPreviewAndPost(Number.isFinite(dur) && dur > 0 ? dur : undefined);
+      finishProbe(Number.isFinite(dur) && dur > 0 ? dur : undefined);
     };
-    probe.onerror = () => {
-      probe.src = '';
-      openPreviewAndPost();
-    };
+    probe.onerror = () => finishProbe();
     probe.src = url;
   };
 
@@ -4541,13 +4553,16 @@ export default function App() {
       resumeFile?: File;
       compressedReady?: boolean;
       progress?: number;
-    }
-  ) => {
+    },
+    options?: { foreground?: boolean }
+  ): Promise<PostSubmitResult> => {
+    const isForeground = Boolean(options?.foreground);
     const stableVideoId =
       resumeCheckpoint?.videoId || payload.videoId || `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let knownUploadedVideoUrl = resumeCheckpoint?.preUploadedVideoUrl || payload.preUploadedVideoUrl;
     let knownUploadedCoverUrl = resumeCheckpoint?.preUploadedCoverUrl || payload.preUploadedCoverUrl;
     let latestProgress = resumeCheckpoint?.progress ?? (knownUploadedVideoUrl ? 88 : 4);
+    let latestStageLabel = knownUploadedVideoUrl ? 'Saving post...' : `Uploading ${latestProgress}%`;
 
     const isStillActive = () => activeUploadIdsRef.current.has(jobId);
 
@@ -4565,23 +4580,35 @@ export default function App() {
       if (typeof patch.progress === 'number') {
         latestProgress = Math.max(latestProgress, patch.progress);
       }
-      setBackgroundUploads((prev) =>
-        prev.map((job) => {
-          if (job.id !== jobId) return job;
-          const mergedProgress =
-            typeof patch.progress === 'number'
-              ? Math.max(job.progress, patch.progress)
-              : job.progress;
-          return { ...job, ...patch, progress: mergedProgress };
-        })
-      );
+      if (patch.stageLabel) {
+        latestStageLabel = patch.stageLabel;
+      }
+      if (typeof patch.progress === 'number' || patch.stageLabel) {
+        payload.onProgress?.(latestProgress, latestStageLabel);
+      }
+      if (!isForeground) {
+        setBackgroundUploads((prev) =>
+          prev.map((job) => {
+            if (job.id !== jobId) return job;
+            const mergedProgress =
+              typeof patch.progress === 'number'
+                ? Math.max(job.progress, patch.progress)
+                : job.progress;
+            return { ...job, ...patch, progress: mergedProgress };
+          })
+        );
+      }
     };
 
     const failJob = (
       msg: string,
       extra?: Partial<BackgroundUploadJob>
-    ) => {
-      reportConnectionWeak('Background upload', msg);
+    ): PostSubmitResult => {
+      if (isForeground) {
+        console.error('[SPARK Post Video Error]', msg);
+      } else {
+        reportConnectionWeak('Background upload', msg);
+      }
       handleAnalyticsEvent('upload_fail');
       const durableVideoUrl = isDurableUrl(extra?.preUploadedVideoUrl || knownUploadedVideoUrl)
         ? (extra?.preUploadedVideoUrl || knownUploadedVideoUrl)
@@ -4593,7 +4620,7 @@ export default function App() {
       updateJob({
         status: 'error',
         stage: failStage,
-        errorMessage: CONNECTION_WEAK_TOAST_MESSAGE,
+        errorMessage: isForeground ? msg : CONNECTION_WEAK_TOAST_MESSAGE,
         preUploadedVideoUrl: durableVideoUrl,
         preUploadedCoverUrl: durableCoverUrl,
         retryPayload: {
@@ -4605,13 +4632,20 @@ export default function App() {
         },
         ...extra,
       });
+      return {
+        ok: false,
+        stage: failStage,
+        error: msg,
+        videoId: stableVideoId,
+        uploadedVideoUrl: durableVideoUrl,
+        uploadedCoverUrl: durableCoverUrl,
+      };
     };
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      failJob('Navigator offline during upload', {
+      return failJob('No internet connection. Please check your internet and retry.', {
         stage: knownUploadedVideoUrl ? 'insert' : 'storage',
       });
-      return;
     }
 
     try {
@@ -4673,7 +4707,7 @@ export default function App() {
           return null;
         });
 
-        if (!isStillActive()) return;
+        if (!isStillActive()) return { ok: false, stage: 'storage', error: 'Upload cancelled.' };
         if (processed?.file) {
           trimmedInClientFile = true;
           postMediaUrl = processed.objectUrl;
@@ -4689,8 +4723,7 @@ export default function App() {
       if (payload.isVideoFile && postSourceFile && !knownUploadedVideoUrl) {
         const finalValidation = validateVideoFileForUpload(postSourceFile);
         if (!finalValidation.ok) {
-          failJob(finalValidation.error || 'Invalid video file.', { stage: 'validation' });
-          return;
+          return failJob(finalValidation.error || 'Invalid video file.', { stage: 'validation' });
         }
       }
 
@@ -4701,7 +4734,7 @@ export default function App() {
         }
       }
 
-      if (!isStillActive()) return;
+      if (!isStillActive()) return { ok: false, stage: 'storage', error: 'Upload cancelled.' };
 
       const uploaderCountry =
         usersRef.current.find((u) => u.id === uploaderUserId)?.country ||
@@ -4754,7 +4787,7 @@ export default function App() {
         // country, caption, cover thumbnail, stable ID, and full error diagnostics).
         updateJob({
           progress: Math.max(latestProgress, knownUploadedVideoUrl ? 90 : 8),
-          stageLabel: knownUploadedVideoUrl ? 'Saving post...' : 'Uploading 8%',
+          stageLabel: knownUploadedVideoUrl ? 'Saving post...' : 'Uploading video...',
         });
 
         const remoteRes = await saveVideoToSupabase(baseVideo, postSourceFile, {
@@ -4764,7 +4797,7 @@ export default function App() {
             const clamped = Math.max(8, Math.min(96, Math.round(pct)));
             updateJob({
               progress: clamped,
-              stageLabel: clamped >= 90 ? 'Saving post...' : label ? label.replace(/\.\.\./g, '') : `Uploading ${clamped}%`,
+              stageLabel: clamped >= 90 ? 'Saving post...' : label || 'Uploading video...',
             });
           },
         });
@@ -4776,20 +4809,19 @@ export default function App() {
           knownUploadedCoverUrl = remoteRes.coverUrl;
         }
 
-        if (!isStillActive()) return;
+        if (!isStillActive()) return { ok: false, stage: 'storage', error: 'Upload cancelled.' };
 
         if (!remoteRes.savedRemote || !remoteRes.savedVideo) {
           const errMsg = remoteRes.error || 'Could not save post in Supabase.';
           const failStage =
             remoteRes.stage ||
             (remoteRes.storageSucceeded || knownUploadedVideoUrl ? 'insert' : 'storage');
-          failJob(errMsg, {
+          return failJob(errMsg, {
             stage: failStage,
             preUploadedVideoUrl: knownUploadedVideoUrl,
             preUploadedCoverUrl: knownUploadedCoverUrl,
             thumbnailUrl: knownUploadedCoverUrl || postCoverUrl,
           });
-          return;
         }
 
         finalVideo = {
@@ -4838,7 +4870,7 @@ export default function App() {
               });
             },
           });
-          if (!isStillActive()) return;
+          if (!isStillActive()) return { ok: false, stage: 'storage', error: 'Upload cancelled.' };
           knownUploadedVideoUrl = chunkRes.url;
           finalVideo.mediaUrl = chunkRes.url;
           if (chunkRes.fallbackMediaUrl) finalVideo.fallbackMediaUrl = chunkRes.fallbackMediaUrl;
@@ -4848,12 +4880,11 @@ export default function App() {
             updateJob({ thumbnailUrl: chunkRes.coverUrl });
           }
         } else if (!payload.isVideoFile && needsServerUpload && !knownUploadedVideoUrl) {
-          updateJob({ progress: 50, stageLabel: 'Uploading 50%' });
+          updateJob({ progress: 50, stageLabel: 'Uploading photo...' });
           const imgRes = await uploadImageToServer(postSourceFile || postMediaUrl, getAuthToken());
-          if (!isStillActive()) return;
+          if (!isStillActive()) return { ok: false, stage: 'storage', error: 'Upload cancelled.' };
           if (!imgRes?.url) {
-            failJob('Failed to upload photo to server.', { stage: 'storage' });
-            return;
+            return failJob('Failed to upload photo to server.', { stage: 'storage' });
           }
           knownUploadedVideoUrl = imgRes.url;
           finalVideo.mediaUrl = imgRes.url;
@@ -4863,7 +4894,7 @@ export default function App() {
       updateJob({ progress: 97, stageLabel: 'Publishing...' });
       try {
         const serverRes = await api.post<{ video: VideoPost }>('/api/videos', finalVideo);
-        if (!isStillActive()) return;
+        if (!isStillActive()) return { ok: false, stage: 'insert', error: 'Upload cancelled.' };
         if (serverRes?.video && !isSupabaseConfigured) {
           finalVideo = {
             ...finalVideo,
@@ -4910,16 +4941,27 @@ export default function App() {
       });
 
       // Keep "Posted" card visible briefly so user can tap it to open the new video, then auto-dismiss
-      clearJobTimer(jobId);
-      const timerId = window.setTimeout(() => {
+      if (isForeground) {
         activeUploadIdsRef.current.delete(jobId);
-        uploadCompleteTimersRef.current.delete(jobId);
-        setBackgroundUploads((prev) => prev.filter((j) => j.id !== jobId));
-      }, 4500);
-      uploadCompleteTimersRef.current.set(jobId, timerId);
+      } else {
+        clearJobTimer(jobId);
+        const timerId = window.setTimeout(() => {
+          activeUploadIdsRef.current.delete(jobId);
+          uploadCompleteTimersRef.current.delete(jobId);
+          setBackgroundUploads((prev) => prev.filter((j) => j.id !== jobId));
+        }, 4500);
+        uploadCompleteTimersRef.current.set(jobId, timerId);
+      }
+
+      return {
+        ok: true,
+        videoId: finalVideo.id,
+        uploadedVideoUrl: finalVideo.mediaUrl,
+        uploadedCoverUrl: finalVideo.coverUrl,
+      };
     } catch (err) {
       if (err instanceof ResumableUploadError) {
-        failJob(err.message || 'Upload interrupted. Tap Retry.', {
+        return failJob(err.message || 'Upload interrupted. Tap Retry.', {
           stage: knownUploadedVideoUrl ? 'insert' : 'storage',
           progress: Math.max(latestProgress, err.lastProgressPct),
           uploadSessionId: err.uploadSessionId,
@@ -4928,10 +4970,9 @@ export default function App() {
           resumeFile: err.resumeFile,
           compressedReady: true,
         });
-        return;
       }
       const errMsg = err instanceof Error && err.message ? err.message : 'Upload interrupted.';
-      failJob(errMsg, {
+      return failJob(errMsg, {
         stage: knownUploadedVideoUrl ? 'insert' : 'storage',
       });
     }
@@ -5026,7 +5067,8 @@ export default function App() {
     }
   };
 
-  // Create & Post Video or Photo — TikTok-style background upload: immediately returns user to Home feed
+  // Create & Post Video or Photo — keeps Post Video screen open with live progress,
+  // closes & navigates to Home feed on success, and shows the exact error on failure.
   const handlePostVideo = async (
     payload: PostVideoPayload
   ): Promise<PostSubmitResult> => {
@@ -5034,13 +5076,10 @@ export default function App() {
       return { ok: false, error: 'Please log in first.' };
     }
 
-    // Validate video type (mp4/webm/mov only) & max size BEFORE leaving composer
+    // Validate video type (mp4/webm/mov only) & max 100 MB size BEFORE uploading
     if (payload.isVideoFile && payload.sourceFile && !payload.preUploadedVideoUrl) {
       const validation = validateVideoFileForUpload(payload.sourceFile);
-      if (
-        !validation.ok &&
-        !(payload.needsClientProcess && validation.error === 'Video too large, choose smaller video')
-      ) {
+      if (!validation.ok) {
         const valMsg = validation.error || 'Invalid video file.';
         console.error('[SPARK Video Validation Error]', valMsg, payload.sourceFile);
         return { ok: false, stage: 'validation', error: valMsg };
@@ -5055,44 +5094,40 @@ export default function App() {
       videoId,
     };
 
-    const newJob: BackgroundUploadJob = {
-      id: jobId,
-      videoId,
-      title: (payload.title || payload.caption || 'New SPARK video').trim().slice(0, 60),
-      thumbnailUrl:
-        payload.preUploadedCoverUrl ||
-        payload.coverUrl ||
-        (!payload.isVideoFile ? payload.preUploadedVideoUrl || payload.mediaUrl : undefined),
-      mediaUrl: payload.preUploadedVideoUrl || payload.mediaUrl,
-      isVideoFile: payload.isVideoFile,
-      progress: payload.preUploadedVideoUrl ? 88 : 4,
-      stageLabel: payload.preUploadedVideoUrl ? 'Saving post...' : 'Uploading 4%',
-      status: 'uploading',
-      preUploadedVideoUrl: payload.preUploadedVideoUrl,
-      preUploadedCoverUrl: payload.preUploadedCoverUrl,
-      retryPayload: normalizedPayload,
-      createdAt: Date.now(),
-    };
-
-    // Enqueue / stack without cancelling any existing upload!
+    const initialProgress = payload.preUploadedVideoUrl ? 88 : 4;
     activeUploadIdsRef.current.add(jobId);
-    setBackgroundUploads((prev) => [...prev, newJob]);
 
-    // Immediately return user to Home feed (TikTok-style)
-    setStudioOverlay('none');
-    setCapturedMedia(null);
-    setDuetTargetVideo(null);
-    setActiveTab('home');
+    try {
+      const res = await runBackgroundUploadJob(
+        jobId,
+        normalizedPayload,
+        currentUser.id,
+        {
+          videoId,
+          preUploadedVideoUrl: payload.preUploadedVideoUrl,
+          preUploadedCoverUrl: payload.preUploadedCoverUrl,
+          progress: initialProgress,
+        },
+        { foreground: true }
+      );
 
-    // Run upload & Supabase insert in background
-    void runBackgroundUploadJob(jobId, normalizedPayload, currentUser.id, {
-      videoId,
-      preUploadedVideoUrl: payload.preUploadedVideoUrl,
-      preUploadedCoverUrl: payload.preUploadedCoverUrl,
-      progress: newJob.progress,
-    });
+      if (res.ok) {
+        setStudioOverlay('none');
+        setCapturedMedia(null);
+        setDuetTargetVideo(null);
+        setDeepLinkedVideoId(null);
+        setActiveTab('home');
+        if (res.videoId) {
+          setPinnedPostedVideoSignal({ videoId: res.videoId, nonce: Date.now() });
+        }
+        setPostBannerToast('Video posted!');
+        window.setTimeout(() => setPostBannerToast(null), 3000);
+      }
 
-    return { ok: true, videoId };
+      return res;
+    } finally {
+      activeUploadIdsRef.current.delete(jobId);
+    }
   };
 
   const handleRetryBackgroundUpload = (jobId: string) => {
@@ -6839,7 +6874,7 @@ export default function App() {
                   <div>
                     <p className="text-sm font-bold">Upload from Gallery</p>
                     <p className="text-[11px] text-purple-100">
-                      Open all Videos &amp; Photos from your phone gallery
+                      Open Videos &amp; Photos from your phone gallery · Max {MAX_VIDEO_UPLOAD_MB} MB
                     </p>
                   </div>
                 </button>

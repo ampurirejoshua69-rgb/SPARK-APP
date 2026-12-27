@@ -676,6 +676,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const url = URL.createObjectURL(file);
     const detectedVideo =
@@ -695,10 +696,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
       setOriginalDurationSec(willAutoTrim ? origDur! : null);
       setIsRemixRecordingOutput(false);
       setSourceTab('upload');
-      if (
-        preValidationError &&
-        !(willAutoTrim && preValidationError === 'Video too large, choose smaller video')
-      ) {
+      if (preValidationError) {
         setVideoError(preValidationError);
         setVideoErrorStage('validation');
       } else {
@@ -715,22 +713,32 @@ export const CreateView: React.FC<CreateViewProps> = ({
     const validation = validateVideoFileForUpload(file);
     const preErr = validation.ok ? undefined : validation.error;
 
+    if (!validation.ok) {
+      acceptFile(360, undefined, preErr);
+      return;
+    }
+
+    let settled = false;
     const probe = document.createElement('video');
     probe.preload = 'metadata';
     probe.muted = true;
+    const finishProbe = (durSec: number, origDur?: number) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      probe.src = '';
+      acceptFile(durSec, origDur, preErr);
+    };
+    const timer = window.setTimeout(() => finishProbe(360), 2500);
     probe.onloadedmetadata = () => {
       const rawDur = probe.duration;
       if (Number.isFinite(rawDur) && rawDur > 360) {
-        acceptFile(360, rawDur, preErr);
+        finishProbe(360, rawDur);
         return;
       }
-      acceptFile(
-        Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 360,
-        undefined,
-        preErr
-      );
+      finishProbe(Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 360);
     };
-    probe.onerror = () => acceptFile(360, undefined, preErr);
+    probe.onerror = () => finishProbe(360);
     probe.src = url;
   };
 
@@ -751,10 +759,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
 
     if (isPostingVideo && uploadedFile && !cachedUploadRef.current?.videoUrl) {
       const validation = validateVideoFileForUpload(uploadedFile);
-      if (
-        !validation.ok &&
-        !(needsAutoCut && validation.error === 'Video too large, choose smaller video')
-      ) {
+      if (!validation.ok) {
         console.error('[SPARK CreateView Validation]', validation.error, uploadedFile);
         setVideoError(validation.error || 'Invalid video file.');
         setVideoErrorStage('validation');
@@ -836,20 +841,24 @@ export const CreateView: React.FC<CreateViewProps> = ({
             coverUrl: result.uploadedCoverUrl || cachedUploadRef.current?.coverUrl,
           };
         }
-        reportConnectionWeak('CreateView submit', result.error);
+        const exactErr = result.error || 'Upload failed. Please try again.';
+        console.error('[SPARK CreateView Submit Error]', exactErr, result);
         setVideoErrorStage(result.stage || (cachedUploadRef.current?.videoUrl ? 'insert' : 'storage'));
-        setVideoError('Connection weak. Tap below to retry.');
+        setVideoError(exactErr);
         return;
       }
 
+      setUploadProgress(100);
       cachedUploadRef.current = null;
       setUploadedUrl('');
       setUploadedFile(undefined);
       setCaption('');
     } catch (err) {
-      reportConnectionWeak('CreateView submit', err);
+      const exactErr =
+        err instanceof Error && err.message ? err.message : 'Upload failed. Please try again.';
+      console.error('[SPARK CreateView Submit Error]', err);
       setVideoErrorStage('storage');
-      setVideoError('Connection weak. Tap below to retry.');
+      setVideoError(exactErr);
     } finally {
       setIsUploading(false);
     }
@@ -1175,10 +1184,10 @@ export const CreateView: React.FC<CreateViewProps> = ({
                         ? `${detectedQuality}${uploadedFile ? ` · ${formatFileSizeMb(uploadedFile.size)}` : ''}`
                         : '1080p HD Studio'}
                     </div>
-                    <div className="absolute bottom-3 left-3 right-3">
+                    <div className="absolute bottom-3 left-3 right-3 space-y-1.5">
                       <label className="w-full min-h-[44px] rounded-xl bg-black/75 backdrop-blur-md border border-white/20 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer hover:border-[#7C3AED]">
                         <Upload className="h-4 w-4 text-[#A78BFA]" />
-                        {uploadedUrl ? 'Change Photo / Video' : 'Gallery (Videos & Photos)'}
+                        {uploadedUrl ? 'Change Photo / Video' : `Gallery (Videos & Photos · Max ${MAX_VIDEO_UPLOAD_MB} MB)`}
                         <input
                           type="file"
                           accept="image/*,video/*"
@@ -1459,7 +1468,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
                   <span className="truncate pr-2 font-medium">{uploadedFile.name}</span>
                   <span className="font-mono text-white font-semibold shrink-0">
                     {formatFileSizeMb(uploadedFile.size)}
-                    {isVideoFile ? ` / ${MAX_VIDEO_UPLOAD_MB} MB` : ''}
+                    {isVideoFile ? ` (Max ${MAX_VIDEO_UPLOAD_MB} MB)` : ''}
                   </span>
                 </div>
                 {originalDurationSec && originalDurationSec > 360 && (
@@ -1470,67 +1479,69 @@ export const CreateView: React.FC<CreateViewProps> = ({
               </div>
             )}
 
-            {isUploading && (
-              <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 p-3.5 space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold text-white">
-                  <span className="flex items-center gap-2">
-                    <Loader2 className="h-4 w-4 animate-spin text-[#C4B5FD]" />
-                    {uploadStageLabel || 'Uploading...'}
-                  </span>
-                  <span className="font-mono text-[#C4B5FD] tabular-nums">{uploadProgress}%</span>
-                </div>
-                <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
-                  <div
-                    className="h-full bg-[#7C3AED] transition-all duration-200"
-                    style={{ width: `${Math.max(4, uploadProgress)}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {videoError && (
-              <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-3.5 space-y-2.5 text-xs text-zinc-200">
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
-                  <div className="min-w-0 space-y-1">
-                    <p className="font-bold text-white">
-                      {videoErrorStage === 'validation'
-                        ? 'Video check'
-                        : 'Connection weak'}
-                    </p>
-                    <p className="break-words text-[11px] leading-relaxed text-zinc-300">{videoError}</p>
+            <div className="sticky bottom-0 z-20 -mx-4 px-4 lg:-mx-10 lg:px-10 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/95 backdrop-blur-md border-t border-zinc-900 space-y-2.5">
+              {isUploading && (
+                <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-white">
+                    <span className="flex items-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin text-[#C4B5FD]" />
+                      {uploadStageLabel || 'Uploading...'}
+                    </span>
+                    <span className="font-mono text-[#C4B5FD] tabular-nums">{uploadProgress}%</span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-zinc-900 overflow-hidden">
+                    <div
+                      className="h-full bg-[#7C3AED] transition-all duration-200"
+                      style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                    />
                   </div>
                 </div>
-                {videoErrorStage !== 'validation' && (
-                  <button
-                    type="button"
-                    disabled={isUploading}
-                    onClick={() => void submitPost()}
-                    className="w-full min-h-[40px] rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    {cachedUploadRef.current?.videoUrl
-                      ? 'Retry Save Post'
-                      : 'Retry Upload'}
-                  </button>
-                )}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={isUploading}
-              className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
-            >
-              {isUploading ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Uploading {uploadProgress}%...
-                </>
-              ) : (
-                'Post to Home Feed & Profile'
               )}
-            </button>
+
+              {videoError && (
+                <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-3.5 space-y-2.5 text-xs text-zinc-200 max-h-36 overflow-y-auto">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-1">
+                      <p className="font-bold text-white">
+                        {videoErrorStage === 'validation'
+                          ? 'Video check'
+                          : 'Post failed'}
+                      </p>
+                      <p className="break-words text-[11px] leading-relaxed text-zinc-300">{videoError}</p>
+                    </div>
+                  </div>
+                  {videoErrorStage !== 'validation' && (
+                    <button
+                      type="button"
+                      disabled={isUploading}
+                      onClick={() => void submitPost()}
+                      className="w-full min-h-[40px] rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {cachedUploadRef.current?.videoUrl
+                        ? 'Retry Save Post'
+                        : 'Retry Upload'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isUploading}
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
+              >
+                {isUploading ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Uploading {uploadProgress}%...
+                  </>
+                ) : (
+                  'Post to Home Feed & Profile'
+                )}
+              </button>
+            </div>
           </form>
         ) : (
           /* Go Live Setup */
@@ -1654,10 +1665,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
                     e.target.value = '';
                     if (!file) return;
                     const preValidation = validateVideoFileForUpload(file);
-                    if (
-                      !preValidation.ok &&
-                      preValidation.error !== 'Video too large, choose smaller video'
-                    ) {
+                    if (!preValidation.ok) {
                       setLiveVideoError(preValidation.error || 'Unsupported video file.');
                       return;
                     }
@@ -1667,14 +1675,19 @@ export const CreateView: React.FC<CreateViewProps> = ({
                       let uploadFile = file;
                       let trimmedClip = false;
                       const rawDur = await new Promise<number>((resolve) => {
+                        let settled = false;
                         const probeUrl = URL.createObjectURL(file);
                         const probe = document.createElement('video');
                         probe.preload = 'metadata';
                         probe.muted = true;
                         const done = (d: number) => {
+                          if (settled) return;
+                          settled = true;
+                          window.clearTimeout(timer);
                           URL.revokeObjectURL(probeUrl);
                           resolve(d);
                         };
+                        const timer = window.setTimeout(() => done(0), 2500);
                         probe.onloadedmetadata = () =>
                           done(Number.isFinite(probe.duration) ? probe.duration : 0);
                         probe.onerror = () => done(0);

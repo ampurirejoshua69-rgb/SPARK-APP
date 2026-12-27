@@ -25,9 +25,7 @@ import {
   getDialCodeForCountry,
   WORLD_COUNTRIES,
 } from '../lib/currency';
-import { isTechnicalErrorMessage, reportConnectionWeak } from '../lib/friendlyErrors';
 import {
-  isSupabaseConfigured,
   sendSupabaseEmailOtp,
   signInWithSupabaseGoogle,
 } from '../lib/supabase';
@@ -342,6 +340,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
   };
 
   const handleContinueWithGoogle = async () => {
+    if (googleLoading) return;
     setError(null);
     setInfoMessage(null);
     setGoogleLoading(true);
@@ -349,11 +348,18 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
       persistSignupDraftIfPresent();
       const res = await signInWithSupabaseGoogle();
       if (!res.ok) {
-        reportConnectionWeak('Google Sign-In', res.error);
+        const msg = res.error || 'Google sign-in failed. Please try again.';
+        console.error('[SPARK Google Sign-In Error]', msg);
+        setError(msg);
         setGoogleLoading(false);
       }
     } catch (err) {
-      reportConnectionWeak('Google Sign-In', err);
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Google sign-in failed. Please try again.';
+      console.error('[SPARK Google Sign-In Error]', err);
+      setError(msg);
       setGoogleLoading(false);
     }
   };
@@ -369,10 +375,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
       setError('Please enter a valid email address.');
       return;
     }
-    if (!isSupabaseConfigured) {
-      reportConnectionWeak('Signup magic link', 'Auth service unavailable');
-      return;
-    }
 
     setSendingLink(true);
     try {
@@ -386,16 +388,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
         shouldCreateUser: true,
       });
       if (!res.ok) {
-        if (!res.error || isTechnicalErrorMessage(res.error)) {
-          reportConnectionWeak('Signup magic link', res.error);
-        } else {
-          setError(res.error);
-        }
+        const msg = res.error || 'Failed to send login link. Please try again.';
+        console.error('[SPARK Signup Magic Link Error]', msg);
+        setError(msg);
         return;
       }
       setSignupLinkSentTo(cleanEmail);
       setResendCooldown(30);
       setInfoMessage(MAGIC_LINK_SENT_MESSAGE);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to send login link. Please try again.';
+      console.error('[SPARK Signup Magic Link Error]', err);
+      setError(msg);
     } finally {
       setSendingLink(false);
     }
@@ -412,10 +419,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
       setError('Please enter a valid email address.');
       return;
     }
-    if (!isSupabaseConfigured) {
-      reportConnectionWeak('Login magic link', 'Auth service unavailable');
-      return;
-    }
 
     setSendingLink(true);
     try {
@@ -424,16 +427,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
         shouldCreateUser: true,
       });
       if (!res.ok) {
-        if (!res.error || isTechnicalErrorMessage(res.error)) {
-          reportConnectionWeak('Login magic link', res.error);
-        } else {
-          setError(res.error);
-        }
+        const msg = res.error || 'Failed to send login link. Please try again.';
+        console.error('[SPARK Login Magic Link Error]', msg);
+        setError(msg);
         return;
       }
       setLoginLinkSentTo(cleanEmail);
       setResendCooldown(30);
       setInfoMessage(MAGIC_LINK_SENT_MESSAGE);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Failed to send login link. Please try again.';
+      console.error('[SPARK Login Magic Link Error]', err);
+      setError(msg);
     } finally {
       setSendingLink(false);
     }
@@ -811,9 +819,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
               {/* Real Google OAuth via Supabase */}
               <button
                 type="button"
-                disabled={googleLoading || !isSupabaseConfigured}
                 onClick={() => void handleContinueWithGoogle()}
-                className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 disabled:opacity-60 text-zinc-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2.5"
+                className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 text-zinc-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2.5"
               >
                 <GoogleLogoIcon />
                 {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
@@ -876,8 +883,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
               <button
                 type="submit"
-                disabled={sendingLink || !isSupabaseConfigured}
-                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
               >
                 {sendingLink && <Loader2 className="h-4 w-4 animate-spin" />}
                 {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}
@@ -894,9 +900,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
           <div className="space-y-4">
             <button
               type="button"
-              disabled={googleLoading || !isSupabaseConfigured}
               onClick={() => void handleContinueWithGoogle()}
-              className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 disabled:opacity-60 text-zinc-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2.5"
+              className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 text-zinc-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2.5"
             >
               <GoogleLogoIcon />
               {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
@@ -966,8 +971,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
               <button
                 type="submit"
-                disabled={sendingLink || !isSupabaseConfigured}
-                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 active:scale-[0.99] text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
               >
                 {sendingLink && <Loader2 className="h-4 w-4 animate-spin" />}
                 {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}

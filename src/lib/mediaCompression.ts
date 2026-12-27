@@ -190,8 +190,8 @@ export async function trimAndCompressVideo(
       ? 2_500_000
       : 10_000_000;
     const audioBitrate = opts.target480p || opts.compressDataSaver ? 128_000 : 192_000;
-    // Cap total encoded size safely below the 50 MB storage limit (target <= 42 MB)
-    const maxTotalBps = Math.floor((42 * 1024 * 1024 * 8) / Math.max(1, clipDuration));
+    // Cap total encoded size safely below the 100 MB storage limit (target <= 90 MB)
+    const maxTotalBps = Math.floor((90 * 1024 * 1024 * 8) / Math.max(1, clipDuration));
     const videoBitrate = Math.min(
       baseVideoBitrate,
       Math.max(400_000, maxTotalBps - audioBitrate)

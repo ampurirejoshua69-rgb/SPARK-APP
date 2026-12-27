@@ -3751,10 +3751,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 e.target.value = '';
                 if (!file) return;
                 const preValidation = validateVideoFileForUpload(file);
-                if (
-                  !preValidation.ok &&
-                  preValidation.error !== 'Video too large, choose smaller video'
-                ) {
+                if (!preValidation.ok) {
                   setGoLiveError(preValidation.error || 'Unsupported video file.');
                   return;
                 }
@@ -3764,14 +3761,19 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   let uploadFile = file;
                   let trimmedClip = false;
                   const rawDur = await new Promise<number>((resolve) => {
+                    let settled = false;
                     const probeUrl = URL.createObjectURL(file);
                     const probe = document.createElement('video');
                     probe.preload = 'metadata';
                     probe.muted = true;
                     const done = (d: number) => {
+                      if (settled) return;
+                      settled = true;
+                      window.clearTimeout(timer);
                       URL.revokeObjectURL(probeUrl);
                       resolve(d);
                     };
+                    const timer = window.setTimeout(() => done(0), 2500);
                     probe.onloadedmetadata = () =>
                       done(Number.isFinite(probe.duration) ? probe.duration : 0);
                     probe.onerror = () => done(0);

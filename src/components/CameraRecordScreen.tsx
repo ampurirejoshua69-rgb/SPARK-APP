@@ -815,6 +815,7 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
 
   const handleGalleryUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const url = URL.createObjectURL(file);
     const detectedVideo =
@@ -858,15 +859,22 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
     }
 
     // Auto-cut videos longer than 6 minutes (360 seconds) to the 360s limit
+    let settled = false;
     const probe = document.createElement('video');
     probe.preload = 'metadata';
+    const done = (dur?: number) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      probe.src = '';
+      finalizeCapture(dur);
+    };
+    const timer = window.setTimeout(() => done(), 2500);
     probe.onloadedmetadata = () => {
       const dur = probe.duration;
-      finalizeCapture(Number.isFinite(dur) && dur > 0 ? dur : undefined);
+      done(Number.isFinite(dur) && dur > 0 ? dur : undefined);
     };
-    probe.onerror = () => {
-      finalizeCapture();
-    };
+    probe.onerror = () => done();
     probe.src = url;
   };
 

@@ -550,14 +550,6 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
     cachedUploadRef.current = null;
   }, [captured.mediaUrl, captured.sourceFile]);
 
-  const isAutoCuttingDuration =
-    effectiveIsVideoForValidation &&
-    (videoDurationSec > 360 ||
-      (captured.originalDurationSec ?? 0) > 360 ||
-      (trimEndSec > 0 && videoDurationSec > 0 && trimEndSec < videoDurationSec - 0.3) ||
-      trimStartSec > 0.2 ||
-      compressEnabled);
-
   useEffect(() => {
     if (!effectiveIsVideoForValidation || !captured.sourceFile) {
       if (postErrorStage === 'validation') {
@@ -568,45 +560,22 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
     }
     const validation = validateVideoFileForUpload(captured.sourceFile);
     if (!validation.ok) {
-      // Allow >50MB video if it is about to be cut/compressed down client-side
-      if (
-        isAutoCuttingDuration &&
-        validation.error === 'Video too large, choose smaller video'
-      ) {
-        if (postErrorStage === 'validation') {
-          setPostError(null);
-          setPostErrorStage(null);
-        }
-        return;
-      }
       setPostError(validation.error || 'Unsupported video file.');
       setPostErrorStage('validation');
     } else if (postErrorStage === 'validation') {
       setPostError(null);
       setPostErrorStage(null);
     }
-  }, [effectiveIsVideoForValidation, captured.sourceFile, postErrorStage, isAutoCuttingDuration]);
+  }, [effectiveIsVideoForValidation, captured.sourceFile, postErrorStage]);
 
   const runFeedPostSubmit = async () => {
     if (isUploading) return;
     setPostError(null);
     setPostErrorStage(null);
 
-    const willCutOrCompress = Boolean(
-      effectiveIsVideo &&
-        ((videoDurationSec > 0 &&
-          (trimStartSec > 0.2 || (trimEndSec > 0 && trimEndSec < videoDurationSec - 0.3))) ||
-          videoDurationSec > 360 ||
-          compressEnabled ||
-          (hdrInfo?.isHdr && convertHdrToSdr))
-    );
-
     if (effectiveIsVideo && captured.sourceFile && !cachedUploadRef.current?.videoUrl) {
       const validation = validateVideoFileForUpload(captured.sourceFile);
-      if (
-        !validation.ok &&
-        !(willCutOrCompress && validation.error === 'Video too large, choose smaller video')
-      ) {
+      if (!validation.ok) {
         console.error('[SPARK Composer Video Validation]', validation.error, captured.sourceFile);
         setPostError(validation.error || 'Invalid video file.');
         setPostErrorStage('validation');
@@ -715,16 +684,22 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
             coverUrl: result.uploadedCoverUrl || cachedUploadRef.current?.coverUrl,
           };
         }
-        reportConnectionWeak('Post submit', result.error);
+        const exactErr = result.error || 'Could not post video. Please try again.';
+        console.error('[SPARK Post Submit Error]', exactErr, result);
         setPostErrorStage(result.stage || (cachedUploadRef.current?.videoUrl ? 'insert' : 'storage'));
-        setPostError('Connection weak. Tap below to retry.');
+        setPostError(exactErr);
       } else {
+        setUploadProgress(100);
         cachedUploadRef.current = null;
+        soundEngine.stop();
+        onClose();
       }
     } catch (err) {
-      reportConnectionWeak('Post submit', err);
+      const exactErr =
+        err instanceof Error && err.message ? err.message : 'Upload failed. Please try again.';
+      console.error('[SPARK Post Submit Error]', err);
       setPostErrorStage('storage');
-      setPostError('Connection weak. Tap below to retry.');
+      setPostError(exactErr);
     } finally {
       setIsUploading(false);
     }
@@ -777,7 +752,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
             </button>
           </div>
 
-          <form onSubmit={handleSubmitFeedPost} className="flex-1 overflow-y-auto p-5 space-y-5">
+          <form id="spark-post-video-form" onSubmit={handleSubmitFeedPost} className="flex-1 overflow-y-auto p-5 space-y-5">
             {/* Playable Video Preview + Selected Cover */}
             <div className="flex gap-3.5 items-start">
               <div
@@ -876,12 +851,16 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                 <p className="text-xs font-semibold text-zinc-300">
                   {mediaMode === 'video' ? 'Video Ready to Post' : 'Photo Ready to Post'} · {privacy}
                 </p>
-                {sourceFileSizeMb && (
+                {sourceFileSizeMb ? (
                   <p className="text-[11px] font-semibold text-zinc-400">
                     File size: <span className="text-white font-mono">{sourceFileSizeMb}</span>
                     {effectiveIsVideo ? ` (MP4/WebM/MOV · Max ${MAX_VIDEO_UPLOAD_MB} MB)` : ''}
                   </p>
-                )}
+                ) : effectiveIsVideo ? (
+                  <p className="text-[11px] font-semibold text-zinc-400">
+                    MP4 / WebM / MOV · Max {MAX_VIDEO_UPLOAD_MB} MB
+                  </p>
+                ) : null}
                 <div className="rounded-xl bg-[#8000FF]/15 border border-[#8000FF]/35 px-2.5 py-1.5 flex items-center gap-1.5">
                   <Music2 className="h-3.5 w-3.5 text-[#C4B5FD] shrink-0" />
                   <span className="text-xs font-semibold text-white truncate">
@@ -1303,6 +1282,10 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
               </div>
             </div>
 
+          </form>
+
+          {/* Sticky Bottom Footer: Upload Progress, Exact Error Message & POST button */}
+          <div className="shrink-0 border-t border-zinc-900 bg-zinc-950/95 backdrop-blur-md p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3">
             {isUploading && (
               <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 p-3.5 space-y-2">
                 <div className="flex items-center justify-between text-xs font-bold text-white">
@@ -1322,14 +1305,14 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
             )}
 
             {postError && (
-              <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-3.5 space-y-2.5 text-xs text-zinc-200">
+              <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-3.5 space-y-2.5 text-xs text-zinc-200 max-h-36 overflow-y-auto">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
                   <div className="min-w-0 space-y-1">
                     <p className="font-bold text-white">
                       {postErrorStage === 'validation'
                         ? 'Video check'
-                        : 'Connection weak'}
+                        : 'Post failed'}
                     </p>
                     <p className="break-words text-[11px] leading-relaxed text-zinc-300">{postError}</p>
                   </div>
@@ -1352,6 +1335,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
 
             <button
               type="submit"
+              form="spark-post-video-form"
               disabled={isUploading}
               className="w-full min-h-[52px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-[#7C3AED]/35 transition-colors"
             >
@@ -1367,7 +1351,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                 </>
               )}
             </button>
-          </form>
+          </div>
 
           {showMusicModal && (
             <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-0 sm:p-4">
