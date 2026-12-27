@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Briefcase,
@@ -26,8 +27,10 @@ import {
   WORLD_COUNTRIES,
 } from '../lib/currency';
 import {
+  isSupabaseConfigured,
   sendSupabaseEmailOtp,
   signInWithSupabaseGoogle,
+  supabase,
 } from '../lib/supabase';
 import { markPendingSignupPushPrompt } from '../lib/pushNotifications';
 import { CountryCode, UserRole } from '../types';
@@ -144,16 +147,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
   // Shared UI status
   const [error, setError] = useState<string | null>(null);
+  const [errorToast, setErrorToast] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [sendingLink, setSendingLink] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [googleLoading, setGoogleLoading] = useState(false);
 
+  const errorToastTimerRef = useRef<number | null>(null);
   const countryBoxRef = useRef<HTMLDivElement | null>(null);
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraFileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
+
+  const showErrorToast = (message: string) => {
+    setErrorToast(message);
+    if (errorToastTimerRef.current !== null) {
+      window.clearTimeout(errorToastTimerRef.current);
+    }
+    errorToastTimerRef.current = window.setTimeout(() => {
+      setErrorToast(null);
+      errorToastTimerRef.current = null;
+    }, 4500);
+  };
 
   const filteredCountries = useMemo(() => {
     const q = country.trim().toLowerCase();
@@ -195,6 +211,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
   useEffect(() => {
     return () => {
       stopCameraStream();
+      if (errorToastTimerRef.current !== null) {
+        window.clearTimeout(errorToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -343,6 +362,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     if (googleLoading) return;
     setError(null);
     setInfoMessage(null);
+
+    if (!isSupabaseConfigured || !supabase) {
+      const msg = 'Google sign-in unavailable: Supabase configuration is missing.';
+      setError(msg);
+      showErrorToast(msg);
+      return;
+    }
+
     setGoogleLoading(true);
     try {
       persistSignupDraftIfPresent();
@@ -351,6 +378,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
         const msg = res.error || 'Google sign-in failed. Please try again.';
         console.error('[SPARK Google Sign-In Error]', msg);
         setError(msg);
+        showErrorToast(msg);
         setGoogleLoading(false);
       }
     } catch (err) {
@@ -360,6 +388,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
           : 'Google sign-in failed. Please try again.';
       console.error('[SPARK Google Sign-In Error]', err);
       setError(msg);
+      showErrorToast(msg);
       setGoogleLoading(false);
     }
   };
@@ -1036,6 +1065,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* Error Toast */}
+      {errorToast && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[110] w-[calc(100%-2rem)] max-w-sm rounded-xl bg-red-600 text-white px-4 py-3 shadow-2xl border border-red-400/50 flex items-center gap-2.5 text-xs font-semibold"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span className="flex-1 leading-snug">{errorToast}</span>
+          <button
+            type="button"
+            onClick={() => setErrorToast(null)}
+            aria-label="Dismiss error"
+            className="h-6 w-6 rounded-full hover:bg-white/15 flex items-center justify-center shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>

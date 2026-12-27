@@ -28,18 +28,40 @@ import { INITIAL_APP_STATE, TRENDING_SOUNDS } from '../data/seedData';
 
 const STORAGE_KEY = 'spark_app_state_v1';
 
-const supabaseUrl = "https://ismwxijvappncrjxruro.supabase.co";
-const supabaseAnonKey = "sb_publishable_JmRBTfzONV4WkUgOg-hUIw_fOZTnXw0";
+// Public Supabase project URL and publishable/anon key fallbacks (never use service_role key on client)
+const FALLBACK_SUPABASE_URL = 'https://ismwxijvappncrjxruro.supabase.co';
+const FALLBACK_SUPABASE_ANON_KEY = 'sb_publishable_JmRBTfzONV4WkUgOg-hUIw_fOZTnXw0';
 
-export const isSupabaseConfigured = true;
+declare const __SPARK_SUPABASE_URL__: string | undefined;
+declare const __SPARK_SUPABASE_KEY__: string | undefined;
 
-export const supabase: SupabaseClient | null = createClient(supabaseUrl, supabaseAnonKey, {
-  auth: {
-    persistSession: true,
-    autoRefreshToken: true,
-    detectSessionInUrl: true,
-  },
-});
+const viteEnv =
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+
+const supabaseUrl = (
+  viteEnv.VITE_SUPABASE_URL ||
+  (typeof __SPARK_SUPABASE_URL__ !== 'undefined' ? __SPARK_SUPABASE_URL__ : '') ||
+  FALLBACK_SUPABASE_URL
+).trim();
+
+const supabaseAnonKey = (
+  viteEnv.VITE_SUPABASE_ANON_KEY ||
+  viteEnv.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  (typeof __SPARK_SUPABASE_KEY__ !== 'undefined' ? __SPARK_SUPABASE_KEY__ : '') ||
+  FALLBACK_SUPABASE_ANON_KEY
+).trim();
+
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+
+export const supabase: SupabaseClient | null = isSupabaseConfigured
+  ? createClient(supabaseUrl, supabaseAnonKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    })
+  : null;
 
 export interface SupabaseVideoRow {
   id: string;
@@ -1710,8 +1732,11 @@ export async function sendSupabaseEmailOtp(payload: {
 }
 
 export async function signInWithSupabaseGoogle(): Promise<{ ok: boolean; error?: string }> {
-  if (!supabase) {
-    return { ok: false, error: 'Supabase Auth is not configured.' };
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      ok: false,
+      error: 'Google sign-in unavailable: Supabase configuration is missing.',
+    };
   }
 
   const redirectTo =
