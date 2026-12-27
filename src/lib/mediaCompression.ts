@@ -3,6 +3,7 @@ import {
   detectVideoHdrInfo,
   VideoHdrInfo,
 } from './hdrColor';
+import { MAX_VIDEO_UPLOAD_BYTES } from './supabase';
 
 export const MAX_FEED_VIDEO_DURATION_SEC = 360;
 export const MAX_STATUS_VIDEO_DURATION_SEC = 360;
@@ -14,6 +15,7 @@ export interface TrimCompressOptions {
   trimEndSec: number;
   compressDataSaver: boolean;
   target480p?: boolean;
+  forceCompress?: boolean;
   hdrInfo?: VideoHdrInfo;
   onProgress?: (pct: number) => void;
 }
@@ -100,15 +102,16 @@ export async function trimAndCompressVideo(
     const shortEdge = Math.min(srcW, srcH);
     const maxLongEdge = Math.max(srcW, srcH);
 
-    // Skip slow 1x client-side MediaRecorder when no trim or HDR tone-mapping is needed
-    // and we already have a source file; chunked upload + server ffmpeg handle transcoding
-    // without competing with active feed video playback.
+    // Skip slow 1x client-side MediaRecorder when no trim, compression, or HDR tone-mapping is needed
+    // and the source file is already within the 100 MB upload limit.
     if (
       opts.target480p &&
+      !opts.forceCompress &&
       !needsTrim &&
       !detectedHdr.isHdr &&
       opts.sourceFile &&
-      opts.sourceFile.size > 0
+      opts.sourceFile.size > 0 &&
+      opts.sourceFile.size <= MAX_VIDEO_UPLOAD_BYTES
     ) {
       opts.onProgress?.(100);
       return {
@@ -190,8 +193,8 @@ export async function trimAndCompressVideo(
       ? 2_500_000
       : 10_000_000;
     const audioBitrate = opts.target480p || opts.compressDataSaver ? 128_000 : 192_000;
-    // Cap total encoded size safely below the 100 MB storage limit (target <= 90 MB)
-    const maxTotalBps = Math.floor((90 * 1024 * 1024 * 8) / Math.max(1, clipDuration));
+    // Cap total encoded size safely below the 100 MB storage limit (target <= 85 MB)
+    const maxTotalBps = Math.floor((85 * 1024 * 1024 * 8) / Math.max(1, clipDuration));
     const videoBitrate = Math.min(
       baseVideoBitrate,
       Math.max(400_000, maxTotalBps - audioBitrate)

@@ -10,12 +10,12 @@ interface BackgroundUploadStackProps {
   onOpenVideo: (jobId: string) => void;
 }
 
-const RING_RADIUS = 14;
+const RING_RADIUS = 17;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
   jobs,
-  positionClassName = 'left-3 sm:left-4 top-[94px]',
+  positionClassName = 'left-3 sm:left-4 top-[102px]',
   onRetry,
   onDismiss,
   onOpenVideo,
@@ -34,6 +34,80 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
         const isError = job.status === 'error';
         const isSaveFailed =
           isError && (job.stage === 'insert' || Boolean(job.preUploadedVideoUrl));
+
+        // TikTok-style upper-left vertical thumbnail card while trimming / uploading
+        if (!isComplete && !isError) {
+          const isTrimming = /trim|cut|compress|process/i.test(job.stageLabel || '');
+          return (
+            <div
+              key={job.id}
+              className="pointer-events-auto relative w-[64px] h-[90px] rounded-xl overflow-hidden bg-zinc-900 border border-white/25 shadow-2xl"
+              title={job.stageLabel || `Uploading ${pct}%`}
+            >
+              {job.thumbnailUrl ? (
+                <img
+                  src={job.thumbnailUrl}
+                  alt={job.title}
+                  className="h-full w-full object-cover"
+                />
+              ) : job.isVideoFile && job.mediaUrl ? (
+                <video
+                  src={job.mediaUrl}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="h-full w-full object-cover"
+                />
+              ) : job.mediaUrl ? (
+                <img
+                  src={job.mediaUrl}
+                  alt={job.title}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="h-full w-full bg-gradient-to-br from-[#7C3AED]/45 via-zinc-900 to-black flex items-center justify-center">
+                  <Film className="h-5 w-5 text-white/75" />
+                </div>
+              )}
+
+              <div className="absolute inset-0 bg-black/45 flex flex-col items-center justify-center">
+                <div className="relative h-11 w-11 flex items-center justify-center">
+                  <svg className="h-11 w-11 -rotate-90" viewBox="0 0 42 42">
+                    <circle
+                      cx="21"
+                      cy="21"
+                      r={RING_RADIUS}
+                      fill="none"
+                      stroke="rgba(255,255,255,0.28)"
+                      strokeWidth="3"
+                    />
+                    <circle
+                      cx="21"
+                      cy="21"
+                      r={RING_RADIUS}
+                      fill="none"
+                      stroke="#FFFFFF"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeDasharray={RING_CIRCUMFERENCE}
+                      strokeDashoffset={strokeOffset}
+                      className="transition-[stroke-dashoffset] duration-150"
+                    />
+                  </svg>
+                  <span className="absolute text-[10px] font-extrabold text-white tabular-nums leading-none drop-shadow">
+                    {pct}%
+                  </span>
+                </div>
+              </div>
+
+              {isTrimming && (
+                <div className="absolute inset-x-1 bottom-1 rounded bg-black/70 px-1 py-0.5 text-center text-[8px] font-bold text-white/90 truncate">
+                  Trimming
+                </div>
+              )}
+            </div>
+          );
+        }
 
         return (
           <div
@@ -54,12 +128,10 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
             className={`pointer-events-auto rounded-2xl bg-zinc-950/92 backdrop-blur-md border shadow-2xl p-1.5 flex items-center gap-2 transition-all duration-200 ${
               isError
                 ? 'w-[268px] sm:w-[292px] border-zinc-700/80'
-                : isComplete
-                ? 'w-[186px] border-emerald-500/65 cursor-pointer hover:bg-zinc-900 active:scale-[0.98]'
-                : 'w-[178px] border-white/15'
+                : 'w-[186px] border-emerald-500/65 cursor-pointer hover:bg-zinc-900 active:scale-[0.98]'
             }`}
           >
-            {/* Video Thumbnail + Circular Progress Ring */}
+            {/* Video Thumbnail + Status Badge */}
             <div className="relative w-10 h-14 rounded-xl overflow-hidden bg-zinc-900 border border-white/10 shrink-0">
               {job.thumbnailUrl ? (
                 <img
@@ -67,54 +139,34 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
                   alt={job.title}
                   className="h-full w-full object-cover"
                 />
-              ) : job.isVideoFile ? (
-                <div className="h-full w-full bg-gradient-to-br from-[#7C3AED]/45 via-zinc-900 to-black flex items-center justify-center">
-                  <Film className="h-4 w-4 text-white/75" />
-                </div>
+              ) : job.isVideoFile && job.mediaUrl ? (
+                <video
+                  src={job.mediaUrl}
+                  muted
+                  playsInline
+                  preload="metadata"
+                  className="h-full w-full object-cover"
+                />
               ) : job.mediaUrl ? (
                 <img
                   src={job.mediaUrl}
                   alt={job.title}
                   className="h-full w-full object-cover"
                 />
-              ) : null}
+              ) : (
+                <div className="h-full w-full bg-gradient-to-br from-[#7C3AED]/45 via-zinc-900 to-black flex items-center justify-center">
+                  <Film className="h-4 w-4 text-white/75" />
+                </div>
+              )}
 
               <div className="absolute inset-0 bg-black/50 flex items-center justify-center">
                 {isComplete ? (
                   <div className="h-7 w-7 rounded-full bg-emerald-500 flex items-center justify-center text-white shadow-lg">
                     <Check className="h-4 w-4 stroke-[3]" />
                   </div>
-                ) : isError ? (
+                ) : (
                   <div className="h-7 w-7 rounded-full bg-zinc-800 border border-zinc-600 flex items-center justify-center text-amber-300 shadow-lg">
                     <AlertCircle className="h-4 w-4" />
-                  </div>
-                ) : (
-                  <div className="relative h-8 w-8 flex items-center justify-center">
-                    <svg className="h-8 w-8 -rotate-90" viewBox="0 0 36 36">
-                      <circle
-                        cx="18"
-                        cy="18"
-                        r={RING_RADIUS}
-                        fill="none"
-                        stroke="rgba(255,255,255,0.22)"
-                        strokeWidth="3"
-                      />
-                      <circle
-                        cx="18"
-                        cy="18"
-                        r={RING_RADIUS}
-                        fill="none"
-                        stroke="#FFFFFF"
-                        strokeWidth="3"
-                        strokeLinecap="round"
-                        strokeDasharray={RING_CIRCUMFERENCE}
-                        strokeDashoffset={strokeOffset}
-                        className="transition-[stroke-dashoffset] duration-150"
-                      />
-                    </svg>
-                    <span className="absolute text-[8.5px] font-extrabold text-white tabular-nums leading-none">
-                      {pct}%
-                    </span>
                   </div>
                 )}
               </div>
@@ -126,58 +178,50 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
                 <div className="min-w-0">
                   <p
                     className={`text-[11px] font-bold leading-tight truncate ${
-                      isComplete
-                        ? 'text-emerald-400'
-                        : isError
-                        ? 'text-amber-300'
-                        : 'text-white'
+                      isComplete ? 'text-emerald-400' : 'text-amber-300'
                     }`}
                   >
                     {isComplete
                       ? 'Posted'
-                      : isSaveFailed
-                      ? 'Connection weak'
-                      : isError
-                      ? 'Connection weak'
-                      : job.stageLabel || `Uploading ${pct}%`}
+                      : job.stage === 'validation'
+                      ? 'Video check'
+                      : 'Connection weak'}
                   </p>
                   <p className="text-[10px] text-zinc-400 truncate mt-0.5">
                     {isComplete
                       ? 'Tap to view video'
-                      : isError
-                      ? 'Tap Retry to continue'
-                      : job.title || 'New SPARK video'}
+                      : job.errorMessage || 'Tap Retry to continue'}
                   </p>
                 </div>
 
-                {(isError || isComplete) && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDismiss(job.id);
-                    }}
-                    aria-label={isComplete ? 'Dismiss posted notice' : 'Dismiss upload notice'}
-                    className="h-5 w-5 rounded-full bg-zinc-800/90 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 shrink-0"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDismiss(job.id);
+                  }}
+                  aria-label={isComplete ? 'Dismiss posted notice' : 'Dismiss upload notice'}
+                  className="h-5 w-5 rounded-full bg-zinc-800/90 hover:bg-zinc-700 flex items-center justify-center text-zinc-300 shrink-0"
+                >
+                  <X className="h-3 w-3" />
+                </button>
               </div>
 
               {isError ? (
                 <div className="mt-1.5 flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRetry(job.id);
-                    }}
-                    className="min-h-[26px] px-2.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.98] text-white text-[10px] font-bold flex items-center gap-1 transition-colors"
-                  >
-                    <RotateCw className="h-3 w-3" />
-                    {isSaveFailed ? 'Retry Save' : 'Retry'}
-                  </button>
+                  {job.stage !== 'validation' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRetry(job.id);
+                      }}
+                      className="min-h-[26px] px-2.5 rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.98] text-white text-[10px] font-bold flex items-center gap-1 transition-colors"
+                    >
+                      <RotateCw className="h-3 w-3" />
+                      {isSaveFailed ? 'Retry Save' : 'Retry'}
+                    </button>
+                  )}
                   {isSaveFailed && (
                     <span className="text-[9.5px] text-zinc-400 truncate">
                       Video ready
@@ -187,11 +231,7 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
               ) : (
                 <div className="mt-1.5 h-1 w-full rounded-full bg-white/15 overflow-hidden">
                   <div
-                    className={`h-full rounded-full transition-all duration-150 ${
-                      isComplete
-                        ? 'bg-emerald-500'
-                        : 'bg-gradient-to-r from-[#7C3AED] to-[#EC4899]'
-                    }`}
+                    className="h-full rounded-full transition-all duration-150 bg-emerald-500"
                     style={{ width: `${pct}%` }}
                   />
                 </div>

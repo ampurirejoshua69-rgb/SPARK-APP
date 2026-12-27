@@ -307,6 +307,7 @@ export interface PostVideoPayload {
   trimEndSec?: number;
   needsClientProcess?: boolean;
   compressDataSaver?: boolean;
+  forceCompress?: boolean;
   hdrInfo?: VideoHdrInfo;
   onProgress?: (pct: number, stageLabel?: string) => void;
   preUploadedVideoUrl?: string;

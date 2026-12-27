@@ -36,6 +36,7 @@ import { getFilterClassName, soundEngine, VIDEO_FILTERS } from '../lib/soundPlay
 import { reportConnectionWeak } from '../lib/friendlyErrors';
 import {
   formatFileSizeMb,
+  MAX_VIDEO_UPLOAD_BYTES,
   MAX_VIDEO_UPLOAD_MB,
   validateVideoFileForUpload,
 } from '../lib/supabase';
@@ -550,6 +551,12 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
     cachedUploadRef.current = null;
   }, [captured.mediaUrl, captured.sourceFile]);
 
+  const isBigVideoForBackgroundTrim = Boolean(
+    effectiveIsVideoForValidation &&
+      captured.sourceFile &&
+      captured.sourceFile.size > MAX_VIDEO_UPLOAD_BYTES
+  );
+
   useEffect(() => {
     if (!effectiveIsVideoForValidation || !captured.sourceFile) {
       if (postErrorStage === 'validation') {
@@ -559,7 +566,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
       return;
     }
     const validation = validateVideoFileForUpload(captured.sourceFile);
-    if (!validation.ok) {
+    if (!validation.ok && !validation.tooLarge) {
       setPostError(validation.error || 'Unsupported video file.');
       setPostErrorStage('validation');
     } else if (postErrorStage === 'validation') {
@@ -573,13 +580,18 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
     setPostError(null);
     setPostErrorStage(null);
 
+    let forceShrinkBigVideo = false;
     if (effectiveIsVideo && captured.sourceFile && !cachedUploadRef.current?.videoUrl) {
       const validation = validateVideoFileForUpload(captured.sourceFile);
       if (!validation.ok) {
-        console.error('[SPARK Composer Video Validation]', validation.error, captured.sourceFile);
-        setPostError(validation.error || 'Invalid video file.');
-        setPostErrorStage('validation');
-        return;
+        if (validation.tooLarge) {
+          forceShrinkBigVideo = true;
+        } else {
+          console.error('[SPARK Composer Video Validation]', validation.error, captured.sourceFile);
+          setPostError(validation.error || 'Invalid video file.');
+          setPostErrorStage('validation');
+          return;
+        }
       }
     }
 
@@ -604,7 +616,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
         videoDurationSec > 360);
     const needsHdrConvert = Boolean(effectiveIsVideo && hdrInfo?.isHdr && convertHdrToSdr);
     const needsClientProcess = Boolean(
-      effectiveIsVideo && (needsTrim || compressEnabled || needsHdrConvert)
+      effectiveIsVideo && (needsTrim || compressEnabled || needsHdrConvert || forceShrinkBigVideo)
     );
 
     const soundLabel = selectedSound
@@ -666,7 +678,8 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
         trimStartSec: needsTrim ? trimStartSec : undefined,
         trimEndSec: needsTrim ? effectiveTrimEnd || Math.min(videoDurationSec, 360) : undefined,
         needsClientProcess: cachedUploadRef.current?.videoUrl ? false : needsClientProcess,
-        compressDataSaver: compressEnabled,
+        compressDataSaver: Boolean(compressEnabled || forceShrinkBigVideo),
+        forceCompress: forceShrinkBigVideo,
         hdrInfo: hdrInfo || undefined,
         preUploadedVideoUrl: cachedUploadRef.current?.videoUrl,
         preUploadedCoverUrl: cachedUploadRef.current?.coverUrl,
@@ -861,6 +874,11 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                     MP4 / WebM / MOV · Max {MAX_VIDEO_UPLOAD_MB} MB
                   </p>
                 ) : null}
+                {isBigVideoForBackgroundTrim && (
+                  <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-2.5 py-1.5 text-[11px] font-medium text-[#E9D5FF]">
+                    Big video detected — SPARK will trim &amp; compress it in the background while you keep watching.
+                  </div>
+                )}
                 <div className="rounded-xl bg-[#8000FF]/15 border border-[#8000FF]/35 px-2.5 py-1.5 flex items-center gap-1.5">
                   <Music2 className="h-3.5 w-3.5 text-[#C4B5FD] shrink-0" />
                   <span className="text-xs font-semibold text-white truncate">

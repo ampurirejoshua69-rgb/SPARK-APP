@@ -94,6 +94,7 @@ import {
   markAllNotificationsReadInSupabase,
   markNotificationReadInSupabase,
   markSupabaseInboxNotificationRead,
+  MAX_VIDEO_UPLOAD_BYTES,
   MAX_VIDEO_UPLOAD_MB,
   notifyFollowersInSupabase,
   onSupabaseAuthChange,
@@ -4418,7 +4419,7 @@ export default function App() {
 
     if (detectedVideo) {
       const validation = validateVideoFileForUpload(file);
-      if (!validation.ok) {
+      if (!validation.ok && !validation.tooLarge) {
         setPlusUploadError(validation.error || 'Invalid video file.');
         return;
       }
@@ -4673,33 +4674,39 @@ export default function App() {
           .catch(() => undefined);
       }
 
-      // Optional client trim / HDR->SDR / Data Saver pass ONLY if requested and not yet uploaded
+      // Optional client trim / HDR->SDR / Data Saver / auto-shrink pass for big or long videos
+      const isOver100Mb = Boolean(
+        postSourceFile && postSourceFile.size > MAX_VIDEO_UPLOAD_BYTES
+      );
       if (
         payload.isVideoFile &&
-        payload.needsClientProcess &&
+        (payload.needsClientProcess || isOver100Mb) &&
         !knownUploadedVideoUrl &&
         !isCompressedReady
       ) {
         const isTrimming = Boolean(
           (payload.trimStartSec && payload.trimStartSec > 0.1) ||
-            (payload.trimEndSec && payload.trimEndSec > 0)
+            (payload.trimEndSec && payload.trimEndSec > 0) ||
+            isOver100Mb
         );
         updateJob({
           progress: Math.max(latestProgress, 6),
-          stageLabel: isTrimming ? 'Cutting video...' : 'Processing...',
+          stageLabel: isTrimming ? 'Trimming video...' : 'Compressing...',
         });
         const processed = await trimAndCompressVideo({
           mediaUrl: payload.mediaUrl,
           sourceFile: postSourceFile,
           trimStartSec: payload.trimStartSec ?? 0,
-          trimEndSec: payload.trimEndSec ?? 0,
-          compressDataSaver: Boolean(payload.compressDataSaver),
-          target480p: Boolean(payload.compressDataSaver),
+          trimEndSec:
+            payload.trimEndSec ?? (isOver100Mb ? MAX_FEED_VIDEO_DURATION_SEC : 0),
+          compressDataSaver: Boolean(payload.compressDataSaver || isOver100Mb),
+          target480p: Boolean(payload.compressDataSaver || isOver100Mb),
+          forceCompress: Boolean(payload.forceCompress || isOver100Mb),
           hdrInfo: payload.hdrInfo,
           onProgress: (pct) => {
             updateJob({
-              progress: Math.max(6, Math.min(18, Math.round(6 + pct * 0.12))),
-              stageLabel: isTrimming ? 'Cutting video...' : 'Processing...',
+              progress: Math.max(6, Math.min(24, Math.round(6 + pct * 0.18))),
+              stageLabel: isTrimming ? 'Trimming video...' : 'Compressing...',
             });
           },
         }).catch((err) => {
@@ -5067,8 +5074,8 @@ export default function App() {
     }
   };
 
-  // Create & Post Video or Photo — keeps Post Video screen open with live progress,
-  // closes & navigates to Home feed on success, and shows the exact error on failure.
+  // Create & Post Video or Photo — immediately returns to Home feed and runs
+  // trimming/compression + upload in the background with the upper-left progress card.
   const handlePostVideo = async (
     payload: PostVideoPayload
   ): Promise<PostSubmitResult> => {
@@ -5076,58 +5083,84 @@ export default function App() {
       return { ok: false, error: 'Please log in first.' };
     }
 
-    // Validate video type (mp4/webm/mov only) & max 100 MB size BEFORE uploading
+    let isBigVideo = false;
+    // Validate video type (mp4/webm/mov only); videos over 100 MB are auto-trimmed/compressed in background
     if (payload.isVideoFile && payload.sourceFile && !payload.preUploadedVideoUrl) {
       const validation = validateVideoFileForUpload(payload.sourceFile);
       if (!validation.ok) {
-        const valMsg = validation.error || 'Invalid video file.';
-        console.error('[SPARK Video Validation Error]', valMsg, payload.sourceFile);
-        return { ok: false, stage: 'validation', error: valMsg };
+        if (validation.tooLarge) {
+          isBigVideo = true;
+        } else {
+          const valMsg = validation.error || 'Invalid video file.';
+          console.error('[SPARK Video Validation Error]', valMsg, payload.sourceFile);
+          return { ok: false, stage: 'validation', error: valMsg };
+        }
       }
     }
 
     const videoId =
       payload.videoId || `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const jobId = `upload-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const needsTrimOrCompress = Boolean(
+      payload.needsClientProcess || isBigVideo
+    );
     const normalizedPayload: PostVideoPayload = {
       ...payload,
       videoId,
+      needsClientProcess: needsTrimOrCompress,
+      compressDataSaver: Boolean(payload.compressDataSaver || isBigVideo),
+      forceCompress: Boolean(payload.forceCompress || isBigVideo),
     };
 
-    const initialProgress = payload.preUploadedVideoUrl ? 88 : 4;
+    const initialProgress = payload.preUploadedVideoUrl ? 88 : isBigVideo ? 6 : 4;
+    const initialStageLabel = payload.preUploadedVideoUrl
+      ? 'Saving post...'
+      : isBigVideo || payload.needsClientProcess
+      ? 'Trimming video...'
+      : 'Uploading video...';
+
+    const newJob: BackgroundUploadJob = {
+      id: jobId,
+      videoId,
+      title: normalizedPayload.title || 'New SPARK video',
+      thumbnailUrl: normalizedPayload.coverUrl,
+      mediaUrl: normalizedPayload.mediaUrl,
+      isVideoFile: normalizedPayload.isVideoFile,
+      progress: initialProgress,
+      stageLabel: initialStageLabel,
+      status: 'uploading',
+      preUploadedVideoUrl: normalizedPayload.preUploadedVideoUrl,
+      preUploadedCoverUrl: normalizedPayload.preUploadedCoverUrl,
+      retryPayload: normalizedPayload,
+      createdAt: Date.now(),
+    };
+
     activeUploadIdsRef.current.add(jobId);
+    setBackgroundUploads((prev) => [newJob, ...prev]);
 
-    try {
-      const res = await runBackgroundUploadJob(
-        jobId,
-        normalizedPayload,
-        currentUser.id,
-        {
-          videoId,
-          preUploadedVideoUrl: payload.preUploadedVideoUrl,
-          preUploadedCoverUrl: payload.preUploadedCoverUrl,
-          progress: initialProgress,
-        },
-        { foreground: true }
-      );
+    // Immediately close Post Video / Studio screens and return to Home feed showing upper-left progress
+    setStudioOverlay('none');
+    setCapturedMedia(null);
+    setDuetTargetVideo(null);
+    setDeepLinkedVideoId(null);
+    setActiveTab('home');
 
-      if (res.ok) {
-        setStudioOverlay('none');
-        setCapturedMedia(null);
-        setDuetTargetVideo(null);
-        setDeepLinkedVideoId(null);
-        setActiveTab('home');
-        if (res.videoId) {
-          setPinnedPostedVideoSignal({ videoId: res.videoId, nonce: Date.now() });
-        }
-        setPostBannerToast('Video posted!');
-        window.setTimeout(() => setPostBannerToast(null), 3000);
-      }
-
-      return res;
-    } finally {
+    void runBackgroundUploadJob(
+      jobId,
+      normalizedPayload,
+      currentUser.id,
+      {
+        videoId,
+        preUploadedVideoUrl: normalizedPayload.preUploadedVideoUrl,
+        preUploadedCoverUrl: normalizedPayload.preUploadedCoverUrl,
+        progress: initialProgress,
+      },
+      { foreground: false }
+    ).finally(() => {
       activeUploadIdsRef.current.delete(jobId);
-    }
+    });
+
+    return { ok: true, videoId };
   };
 
   const handleRetryBackgroundUpload = (jobId: string) => {

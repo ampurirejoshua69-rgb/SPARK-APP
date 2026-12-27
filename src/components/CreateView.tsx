@@ -26,6 +26,7 @@ import { reportConnectionWeak } from '../lib/friendlyErrors';
 import {
   formatFileSizeMb,
   isValidRemoteVideoUrl,
+  MAX_VIDEO_UPLOAD_BYTES,
   MAX_VIDEO_UPLOAD_MB,
   saveVideoToSupabase,
   validateVideoFileForUpload,
@@ -711,9 +712,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
     }
 
     const validation = validateVideoFileForUpload(file);
-    const preErr = validation.ok ? undefined : validation.error;
+    const preErr = !validation.ok && !validation.tooLarge ? validation.error : undefined;
 
-    if (!validation.ok) {
+    if (!validation.ok && !validation.tooLarge) {
       acceptFile(360, undefined, preErr);
       return;
     }
@@ -756,14 +757,19 @@ export const CreateView: React.FC<CreateViewProps> = ({
     const mediaUrl = uploadedUrl || sampleUrl;
     const isPostingVideo = uploadedUrl ? isVideoFile : false;
     const needsAutoCut = Boolean(isPostingVideo && originalDurationSec && originalDurationSec > 360);
+    let forceShrinkBigVideo = false;
 
     if (isPostingVideo && uploadedFile && !cachedUploadRef.current?.videoUrl) {
       const validation = validateVideoFileForUpload(uploadedFile);
       if (!validation.ok) {
-        console.error('[SPARK CreateView Validation]', validation.error, uploadedFile);
-        setVideoError(validation.error || 'Invalid video file.');
-        setVideoErrorStage('validation');
-        return;
+        if (validation.tooLarge) {
+          forceShrinkBigVideo = true;
+        } else {
+          console.error('[SPARK CreateView Validation]', validation.error, uploadedFile);
+          setVideoError(validation.error || 'Invalid video file.');
+          setVideoErrorStage('validation');
+          return;
+        }
       }
     }
 
@@ -818,11 +824,13 @@ export const CreateView: React.FC<CreateViewProps> = ({
         soundStartSec,
         filterId: selectedFilter,
         qualityLabel: uploadedUrl ? detectedQuality : '1080p HD',
-        ...(needsAutoCut && !cachedUploadRef.current?.videoUrl
+        ...((needsAutoCut || forceShrinkBigVideo) && !cachedUploadRef.current?.videoUrl
           ? {
               trimStartSec: 0,
               trimEndSec: 360,
               needsClientProcess: true,
+              compressDataSaver: forceShrinkBigVideo,
+              forceCompress: forceShrinkBigVideo,
             }
           : {}),
         preUploadedVideoUrl: cachedUploadRef.current?.videoUrl,
@@ -1471,6 +1479,11 @@ export const CreateView: React.FC<CreateViewProps> = ({
                     {isVideoFile ? ` (Max ${MAX_VIDEO_UPLOAD_MB} MB)` : ''}
                   </span>
                 </div>
+                {isVideoFile && uploadedFile.size > MAX_VIDEO_UPLOAD_BYTES && (
+                  <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-3.5 py-2 text-xs text-[#E9D5FF]">
+                    Big video ({formatFileSizeMb(uploadedFile.size)}) — SPARK will trim &amp; compress it in the background when posted.
+                  </div>
+                )}
                 {originalDurationSec && originalDurationSec > 360 && (
                   <div className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-3.5 py-2 text-xs text-[#E9D5FF]">
                     Video is {Math.ceil(originalDurationSec)}s — it will be automatically cut to 6:00 (360s) when posted.
