@@ -1646,7 +1646,7 @@ export function loginUserInDb(
   const normalizedPhone = phone.trim();
   const found = state.users.find((u) => u.phone === normalizedPhone);
   if (!found) {
-    return { nextState: state, error: 'Account not found for that phone number. Please sign up with email or Google.' };
+    return { nextState: state, error: 'Account not found for that phone number. Please sign up first.' };
   }
   if (found.password && found.password !== password) {
     return { nextState: state, error: 'Incorrect password. Please try again.' };
