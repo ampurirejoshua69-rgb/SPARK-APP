@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import { stripSyntheticPhoneEmail } from '../lib/phoneAuth';
 
 export function getUserInitials(name?: string | null, email?: string | null): string {
-  const source = (name || '').trim() || (email ? email.split('@')[0].trim() : '');
+  const safeEmail = stripSyntheticPhoneEmail(email);
+  const source = (name || '').trim() || (safeEmail ? safeEmail.split('@')[0].trim() : '');
   if (!source) return 'U';
   const cleaned = source.replace(/^@+/, '').trim();
   const parts = cleaned.split(/[\s._-]+/).filter(Boolean);
@@ -26,9 +28,9 @@ export function resolveSupabaseDisplayName(
   const displayName =
     typeof meta.display_name === 'string' ? meta.display_name.trim() : '';
   if (displayName) return displayName;
-  const email = (user?.email || '').trim();
-  if (email.includes('@')) {
-    const prefix = email.split('@')[0].trim();
+  const safeEmail = stripSyntheticPhoneEmail(user?.email);
+  if (safeEmail && safeEmail.includes('@')) {
+    const prefix = safeEmail.split('@')[0].trim();
     if (prefix) return prefix;
   }
   return 'User';

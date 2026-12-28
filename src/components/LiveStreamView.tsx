@@ -69,6 +69,7 @@ import {
   subscribeToLiveGiftsRealtime,
   subscribeToLiveGuestsRealtime,
   subscribeToLiveRoomChat,
+  subscribeToLiveRtcSignaling,
   updateLiveGuestInSupabase,
   upsertLiveGuestInSupabase,
 } from '../lib/supabase';
@@ -740,11 +741,12 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     }
   }, [isHost, hasRemoteStream, guests.length, audioOnlyMode]);
 
-  // Real WebRTC Live Room Signaling (Host broadcasts camera stream to joined viewers)
+  // Real WebRTC Live Room Signaling (Host broadcasts camera stream over Express WS + Supabase Realtime fallback)
   useEffect(() => {
     const rtcConfig: RTCConfiguration = {
       iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
     };
+    const supabaseClientId = `sb-${currentUser.id}-${Math.random().toString(36).slice(2, 8)}`;
 
     const cleanupPeers = () => {
       Object.values(peerConnectionsRef.current).forEach((pc) => {
@@ -759,7 +761,10 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       setHasRemoteStream(false);
     };
 
-    const getOrCreatePeer = (remoteClientId: string): RTCPeerConnection => {
+    const getOrCreatePeer = (
+      remoteClientId: string,
+      transport: 'ws' | 'sb' = 'ws'
+    ): RTCPeerConnection => {
       const existing = peerConnectionsRef.current[remoteClientId];
       if (existing) return existing;
 
@@ -767,7 +772,15 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       peerConnectionsRef.current[remoteClientId] = pc;
 
       pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
+        if (!ev.candidate) return;
+        if (transport === 'sb') {
+          void sbRtc.send({
+            kind: 'ice',
+            fromUserId: currentUser.id,
+            targetClientId: remoteClientId,
+            candidate: ev.candidate.toJSON(),
+          });
+        } else {
           sparkRealtime.send('rtc:ice', {
             targetClientId: remoteClientId,
             candidate: ev.candidate,
@@ -799,6 +812,84 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       return pc;
     };
 
+    const sbRtc = subscribeToLiveRtcSignaling(stream.id, supabaseClientId, async (sig) => {
+      if (sig.kind === 'join') {
+        if (isHost) {
+          if (sig.fromUserId === currentUser.id) return;
+          const localStream = mediaStreamRef.current;
+          if (!localStream) return;
+          if (peerConnectionsRef.current[sig.fromClientId]) return;
+          try {
+            const pc = getOrCreatePeer(sig.fromClientId, 'sb');
+            localStream.getTracks().forEach((track) => {
+              pc.addTrack(track, localStream);
+            });
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            await sbRtc.send({
+              kind: 'offer',
+              fromUserId: currentUser.id,
+              targetClientId: sig.fromClientId,
+              sdp: offer,
+            });
+          } catch {
+            // Ignore offer failure for disconnected peer
+          }
+        } else if (sig.fromUserId === stream.creatorId && !remoteStreamRef.current) {
+          // Host camera started/restarted — request an offer from the host
+          void sbRtc.send({
+            kind: 'join',
+            fromUserId: currentUser.id,
+            targetClientId: sig.fromClientId,
+          });
+        }
+        return;
+      }
+
+      if (sig.kind === 'offer' && sig.sdp) {
+        try {
+          const pc = getOrCreatePeer(sig.fromClientId, 'sb');
+          await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+          const localGuestStream = selfGuestStreamRef.current;
+          if (localGuestStream) {
+            localGuestStream.getTracks().forEach((t) => pc.addTrack(t, localGuestStream));
+          }
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          await sbRtc.send({
+            kind: 'answer',
+            fromUserId: currentUser.id,
+            targetClientId: sig.fromClientId,
+            sdp: answer,
+          });
+        } catch {
+          // Ignore malformed offer
+        }
+        return;
+      }
+
+      if (sig.kind === 'answer' && sig.sdp) {
+        const pc = peerConnectionsRef.current[sig.fromClientId];
+        if (!pc) return;
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(sig.sdp));
+        } catch {
+          // Ignore invalid answer state
+        }
+        return;
+      }
+
+      if (sig.kind === 'ice' && sig.candidate) {
+        const pc = peerConnectionsRef.current[sig.fromClientId];
+        if (!pc) return;
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(sig.candidate));
+        } catch {
+          // Ignore stale ICE candidate
+        }
+      }
+    });
+
     const offPeers = sparkRealtime.on(
       'rtc:peers',
       async (data: {
@@ -814,7 +905,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
           if (peerConnectionsRef.current[peer.clientId]) continue;
 
           try {
-            const pc = getOrCreatePeer(peer.clientId);
+            const pc = getOrCreatePeer(peer.clientId, 'ws');
             localStream.getTracks().forEach((track) => {
               pc.addTrack(track, localStream);
             });
@@ -840,7 +931,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       }) => {
         if (data.liveId !== stream.id || !data.fromClientId || !data.sdp) return;
         try {
-          const pc = getOrCreatePeer(data.fromClientId);
+          const pc = getOrCreatePeer(data.fromClientId, 'ws');
           await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
           const localGuestStream = selfGuestStreamRef.current;
           if (localGuestStream) {
@@ -895,6 +986,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
     );
 
     sparkRealtime.send('live:join-room', { liveId: stream.id });
+    void sbRtc.send({ kind: 'join', fromUserId: currentUser.id });
     const offWsReconnect = sparkRealtime.on('ws:reconnected', () => {
       sparkRealtime.send('live:join-room', { liveId: stream.id });
     });
@@ -905,10 +997,11 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
       offAnswer();
       offIce();
       offWsReconnect();
+      sbRtc.unsubscribe();
       sparkRealtime.send('live:leave-room', { liveId: stream.id });
       cleanupPeers();
     };
-  }, [stream.id, isHost, currentUser.id, cameraActive]);
+  }, [stream.id, stream.creatorId, isHost, currentUser.id, cameraActive]);
 
   // Self Co-Host webcam/mic (honors guest.mode: 'voice' | 'video' and guest.isMuted)
   useEffect(() => {

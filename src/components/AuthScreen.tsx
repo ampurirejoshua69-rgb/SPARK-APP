@@ -5,13 +5,13 @@ import {
   ArrowRight,
   Briefcase,
   Camera,
-  CheckCircle2,
   ChevronDown,
+  Eye,
+  EyeOff,
   ImagePlus,
   Loader2,
-  Mail,
+  Lock,
   Phone,
-  RefreshCw,
   ShieldCheck,
   Sparkles,
   User as UserIcon,
@@ -27,9 +27,17 @@ import {
   WORLD_COUNTRIES,
 } from '../lib/currency';
 import {
+  FORGOT_PASSWORD_SMS_NOTICE,
+  normalizeUgandaPhone,
+  PASSWORD_MIN_LENGTH,
+  resolveLoginIdentifier,
+  stripSyntheticPhoneEmail,
+} from '../lib/phoneAuth';
+import {
   isSupabaseConfigured,
-  sendSupabaseEmailOtp,
+  signInWithSupabaseEmail,
   signInWithSupabaseGoogle,
+  signUpWithSupabaseEmail,
   supabase,
 } from '../lib/supabase';
 import { markPendingSignupPushPrompt } from '../lib/pushNotifications';
@@ -51,7 +59,7 @@ export interface PendingGoogleSignupDraft {
 }
 
 const PENDING_GOOGLE_SIGNUP_KEY = 'spark_pending_google_signup_v1';
-const MAGIC_LINK_SENT_MESSAGE = 'Check your email and tap the login link';
+const SHOW_GOOGLE_AUTH = false;
 
 export function savePendingGoogleSignupDraft(draft: PendingGoogleSignupDraft): void {
   if (typeof window === 'undefined') return;
@@ -132,27 +140,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
   const [telephone, setTelephone] = useState('+256 ');
   const [role, setRole] = useState<UserRole>('creator');
 
-  // Step 2 state (Optional profile picture + Email magic link + Google OAuth)
+  // Step 2 state (Optional profile picture + Phone number + Password + preserved Google OAuth)
   const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [email, setEmail] = useState('');
-  const [signupLinkSentTo, setSignupLinkSentTo] = useState<string | null>(null);
+  const [signupPhone, setSignupPhone] = useState('');
+  const [signupPassword, setSignupPassword] = useState('');
+  const [showSignupPassword, setShowSignupPassword] = useState(false);
 
-  // Log In tab state (Google OAuth + Email magic link only)
-  const [loginEmail, setLoginEmail] = useState(
-    savedAccountHint?.phone && savedAccountHint.phone.includes('@')
-      ? savedAccountHint.phone
-      : ''
+  // Log In tab state (Phone number or email + Password)
+  const [loginIdentifier, setLoginIdentifier] = useState(
+    stripSyntheticPhoneEmail(savedAccountHint?.phone) ||
+      (savedAccountHint?.phone && !savedAccountHint.phone.includes('@')
+        ? savedAccountHint.phone
+        : '')
   );
-  const [loginLinkSentTo, setLoginLinkSentTo] = useState<string | null>(null);
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   // Shared UI status
   const [error, setError] = useState<string | null>(null);
   const [googleError, setGoogleError] = useState<string | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
-  const [sendingLink, setSendingLink] = useState(false);
-  const [resendCooldown, setResendCooldown] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
 
   const errorToastTimerRef = useRef<number | null>(null);
@@ -196,12 +206,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, []);
-
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const t = window.setTimeout(() => setResendCooldown((s) => Math.max(0, s - 1)), 1000);
-    return () => window.clearTimeout(t);
-  }, [resendCooldown]);
 
   useEffect(() => {
     const handleOAuthError = (ev: Event) => {
@@ -298,14 +302,28 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
       setError('Please select or enter your country.');
       return;
     }
-    const dialCodeDigits = getDialCodeForCountry(country).replace(/[^\d]/g, '');
-    const phoneDigits = telephone.replace(/[^\d]/g, '');
-    if (
-      phoneDigits.length < 7 ||
-      (dialCodeDigits && phoneDigits.length <= dialCodeDigits.length + 3)
-    ) {
-      setError('Please enter a valid telephone number.');
-      return;
+
+    const isUganda = country.trim().toLowerCase() === 'uganda';
+    const ugCheck = normalizeUgandaPhone(telephone);
+    if (isUganda) {
+      if (!ugCheck.ok) {
+        setError(ugCheck.error);
+        showErrorToast(ugCheck.error);
+        return;
+      }
+      setTelephone(ugCheck.phone);
+      setSignupPhone(ugCheck.phone);
+    } else {
+      const dialCodeDigits = getDialCodeForCountry(country).replace(/[^\d]/g, '');
+      const phoneDigits = telephone.replace(/[^\d]/g, '');
+      if (
+        phoneDigits.length < 7 ||
+        (dialCodeDigits && phoneDigits.length <= dialCodeDigits.length + 3)
+      ) {
+        setError('Please enter a valid telephone number.');
+        return;
+      }
+      setSignupPhone(ugCheck.ok ? ugCheck.phone : telephone.trim());
     }
 
     setSignupStep(2);
@@ -389,13 +407,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     setCameraOpen(false);
   };
 
-  const persistSignupDraftIfPresent = () => {
+  const persistSignupDraftIfPresent = (normalizedPhoneOverride?: string) => {
     if (mode !== 'signup') return;
     markPendingSignupPushPrompt();
     savePendingGoogleSignupDraft({
       name: name.trim(),
       country: country.trim() || 'Uganda',
-      phone: telephone.trim(),
+      phone: (normalizedPhoneOverride || telephone).trim(),
       role,
       avatarDataUrl:
         avatarPreviewUrl && avatarPreviewUrl.length < 300_000
@@ -467,87 +485,128 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     }
   };
 
-  const handleSendSignupMagicLink = async (e?: React.FormEvent) => {
+  const handlePhoneSignup = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (sendingLink) return;
+    if (submitting) return;
     setError(null);
     setInfoMessage(null);
 
-    const cleanEmail = email.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setError('Please enter a valid email address.');
+    const phoneRes = normalizeUgandaPhone(signupPhone);
+    if (!phoneRes.ok) {
+      setError(phoneRes.error);
+      showErrorToast(phoneRes.error);
       return;
     }
 
-    setSendingLink(true);
+    if (signupPassword.length < PASSWORD_MIN_LENGTH) {
+      const msg = `Password is too weak. Use at least ${PASSWORD_MIN_LENGTH} characters.`;
+      setError(msg);
+      showErrorToast(msg);
+      return;
+    }
+
+    if (!isSupabaseConfigured || !supabase) {
+      const msg = 'Sign up unavailable: Supabase configuration is missing.';
+      setError(msg);
+      showErrorToast(msg);
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      persistSignupDraftIfPresent();
-      const res = await sendSupabaseEmailOtp({
-        email: cleanEmail,
+      persistSignupDraftIfPresent(phoneRes.phone);
+      const res = await signUpWithSupabaseEmail({
+        email: phoneRes.syntheticEmail,
+        password: signupPassword,
         name: name.trim(),
-        phone: telephone.trim(),
-        country: country.trim(),
+        phone: phoneRes.phone,
+        country: country.trim() || 'Uganda',
         role,
-        shouldCreateUser: true,
+        identifierKind: 'phone',
       });
-      if (!res.ok) {
-        const msg = res.error || 'Failed to send login link. Please try again.';
-        console.error('[SPARK Signup Magic Link Error]', msg);
-        setError(msg);
+      if (res.error) {
+        clearPendingGoogleSignupDraft();
+        console.error('[SPARK Phone Sign-Up Error]', res.error);
+        setError(res.error);
+        showErrorToast(res.error);
         return;
       }
-      setSignupLinkSentTo(cleanEmail);
-      setResendCooldown(30);
-      setInfoMessage(MAGIC_LINK_SENT_MESSAGE);
+      if (res.needsEmailConfirmation && !res.session) {
+        clearPendingGoogleSignupDraft();
+        const msg =
+          "Account created, but email confirmation is enabled on Supabase. Disable 'Confirm email' in Supabase Auth settings for instant phone login.";
+        setError(msg);
+        showErrorToast(msg);
+      }
     } catch (err) {
+      clearPendingGoogleSignupDraft();
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'Failed to send login link. Please try again.';
-      console.error('[SPARK Signup Magic Link Error]', err);
+          : 'Could not create your SPARK account. Please try again.';
+      console.error('[SPARK Phone Sign-Up Error]', err);
       setError(msg);
+      showErrorToast(msg);
     } finally {
-      setSendingLink(false);
+      setSubmitting(false);
     }
   };
 
-  const handleSendLoginMagicLink = async (e?: React.FormEvent) => {
+  const handlePhoneLogin = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (sendingLink) return;
+    if (submitting) return;
     setError(null);
     setInfoMessage(null);
 
-    const cleanEmail = loginEmail.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      setError('Please enter a valid email address.');
+    const identifierRes = resolveLoginIdentifier(loginIdentifier);
+    if (!identifierRes.ok) {
+      setError(identifierRes.error);
+      showErrorToast(identifierRes.error);
       return;
     }
 
-    setSendingLink(true);
+    if (!loginPassword) {
+      const msg = 'Enter your password.';
+      setError(msg);
+      showErrorToast(msg);
+      return;
+    }
+
+    if (!isSupabaseConfigured || !supabase) {
+      const msg = 'Log in unavailable: Supabase configuration is missing.';
+      setError(msg);
+      showErrorToast(msg);
+      return;
+    }
+
+    setSubmitting(true);
     try {
-      const res = await sendSupabaseEmailOtp({
-        email: cleanEmail,
-        shouldCreateUser: true,
+      const res = await signInWithSupabaseEmail({
+        email: identifierRes.authEmail,
+        password: loginPassword,
+        identifierKind: identifierRes.kind,
       });
-      if (!res.ok) {
-        const msg = res.error || 'Failed to send login link. Please try again.';
-        console.error('[SPARK Login Magic Link Error]', msg);
-        setError(msg);
-        return;
+      if (res.error) {
+        console.error('[SPARK Phone Login Error]', res.error);
+        setError(res.error);
+        showErrorToast(res.error);
       }
-      setLoginLinkSentTo(cleanEmail);
-      setResendCooldown(30);
-      setInfoMessage(MAGIC_LINK_SENT_MESSAGE);
     } catch (err) {
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'Failed to send login link. Please try again.';
-      console.error('[SPARK Login Magic Link Error]', err);
+          : 'Could not log in to SPARK. Please try again.';
+      console.error('[SPARK Phone Login Error]', err);
       setError(msg);
+      showErrorToast(msg);
     } finally {
-      setSendingLink(false);
+      setSubmitting(false);
     }
+  };
+
+  const handleForgotPassword = () => {
+    setError(null);
+    setInfoMessage(FORGOT_PASSWORD_SMS_NOTICE);
   };
 
   const countryConfig = COUNTRY_CONFIGS[country];
@@ -830,8 +889,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
               </p>
             </form>
           ) : (
-            /* ================= STEP 2: PROFILE PICTURE + MAGIC LINK + GOOGLE OAUTH ================= */
-            <form onSubmit={handleSendSignupMagicLink} className="space-y-4">
+            /* ================= STEP 2: PROFILE PICTURE + PHONE NUMBER + PASSWORD ================= */
+            <form onSubmit={handlePhoneSignup} className="space-y-4">
               <div className="flex items-center justify-between text-xs text-zinc-400">
                 <button
                   type="button"
@@ -921,91 +980,113 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
                 />
               </div>
 
-              {/* Real Google OAuth via Supabase */}
-              <button
-                type="button"
-                onClick={() => void handleContinueWithGoogle()}
-                className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 active:scale-[0.99] text-zinc-950 font-semibold text-sm transition-all flex items-center justify-center gap-2.5"
-              >
-                {googleLoading ? (
-                  <Loader2 className="h-4 w-4 animate-spin text-zinc-950 shrink-0" />
-                ) : (
-                  <GoogleLogoIcon />
-                )}
-                {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
-              </button>
-              {googleError && (
+              {SHOW_GOOGLE_AUTH && (
+                <>
+                  {/* Real Google OAuth via Supabase (hidden for now, preserved) */}
+                  <button
+                    type="button"
+                    onClick={() => void handleContinueWithGoogle()}
+                    className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 active:scale-[0.99] text-zinc-950 font-semibold text-sm transition-all flex items-center justify-center gap-2.5"
+                  >
+                    {googleLoading ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-zinc-950 shrink-0" />
+                    ) : (
+                      <GoogleLogoIcon />
+                    )}
+                    {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
+                  </button>
+                  {googleError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
+                    >
+                      <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                      <span>{googleError}</span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-3 text-[11px] text-zinc-500">
+                    <div className="h-px flex-1 bg-zinc-800" />
+                    <span>or continue with phone</span>
+                    <div className="h-px flex-1 bg-zinc-800" />
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Phone number
+                </label>
+                <div className="relative">
+                  <Phone className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={signupPhone}
+                    onChange={(e) => {
+                      setSignupPhone(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="0770123456 or +256770123456"
+                    autoComplete="tel"
+                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                </div>
+                <p className="text-[11px] text-zinc-500 mt-1">
+                  Accepted: 07XXXXXXXX, 2567XXXXXXXX, or +2567XXXXXXXX
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
+                  Password
+                </label>
+                <div className="relative">
+                  <Lock className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showSignupPassword ? 'text' : 'password'}
+                    value={signupPassword}
+                    onChange={(e) => {
+                      setSignupPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="At least 6 characters"
+                    autoComplete="new-password"
+                    minLength={PASSWORD_MIN_LENGTH}
+                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-11 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSignupPassword((prev) => !prev)}
+                    aria-label={showSignupPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 h-9 w-9 flex items-center justify-center text-zinc-400 hover:text-white"
+                  >
+                    {showSignupPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {error && (
                 <div
                   role="alert"
                   className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
                 >
                   <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
-                  <span>{googleError}</span>
-                </div>
-              )}
-
-              <div className="flex items-center gap-3 text-[11px] text-zinc-500">
-                <div className="h-px flex-1 bg-zinc-800" />
-                <span>or continue with email link</span>
-                <div className="h-px flex-1 bg-zinc-800" />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-                  Email
-                </label>
-                <div className="relative">
-                  <Mail className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="email"
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (signupLinkSentTo && e.target.value.trim() !== signupLinkSentTo) {
-                        setSignupLinkSentTo(null);
-                      }
-                    }}
-                    placeholder="you@example.com"
-                    autoComplete="email"
-                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-                  />
-                </div>
-              </div>
-
-              {signupLinkSentTo && (
-                <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2">
-                  <div className="flex items-center gap-2 text-emerald-300 text-xs font-semibold">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>{MAGIC_LINK_SENT_MESSAGE}</span>
-                  </div>
-                  <p className="text-[11px] text-emerald-200/80">
-                    Sent to <span className="font-semibold">{signupLinkSentTo}</span>.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={sendingLink || resendCooldown > 0}
-                    onClick={() => void handleSendSignupMagicLink()}
-                    className="inline-flex items-center gap-1 text-[11px] text-[#C4B5FD] hover:text-white disabled:text-zinc-500 font-medium"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    {resendCooldown > 0 ? `Resend link (${resendCooldown}s)` : 'Resend link'}
-                  </button>
-                </div>
-              )}
-
-              {error && (
-                <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs text-zinc-200">
-                  {error}
+                  <span>{error}</span>
                 </div>
               )}
 
               <button
                 type="submit"
-                disabled={sendingLink}
+                disabled={submitting}
                 className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] disabled:opacity-70 text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
               >
-                {sendingLink && <Loader2 className="h-4 w-4 animate-spin" />}
-                {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}
+                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                {submitting ? 'Creating Account...' : 'Create Account'}
               </button>
 
               <p className="text-center text-xs text-zinc-400 flex items-center justify-center gap-1.5 pt-1">
@@ -1015,99 +1096,130 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
             </form>
           )
         ) : (
-          /* ================= LOG IN FLOW (GOOGLE + EMAIL MAGIC LINK ONLY) ================= */
+          /* ================= LOG IN FLOW (PHONE NUMBER OR EMAIL + PASSWORD) ================= */
           <div className="space-y-4">
-            <button
-              type="button"
-              onClick={() => void handleContinueWithGoogle()}
-              className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 active:scale-[0.99] text-zinc-950 font-semibold text-sm transition-all flex items-center justify-center gap-2.5"
-            >
-              {googleLoading ? (
-                <Loader2 className="h-4 w-4 animate-spin text-zinc-950 shrink-0" />
-              ) : (
-                <GoogleLogoIcon />
-              )}
-              {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
-            </button>
-            {googleError && (
-              <div
-                role="alert"
-                className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
-              >
-                <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
-                <span>{googleError}</span>
-              </div>
+            {SHOW_GOOGLE_AUTH && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleContinueWithGoogle()}
+                  className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 active:scale-[0.99] text-zinc-950 font-semibold text-sm transition-all flex items-center justify-center gap-2.5"
+                >
+                  {googleLoading ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-zinc-950 shrink-0" />
+                  ) : (
+                    <GoogleLogoIcon />
+                  )}
+                  {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
+                </button>
+                {googleError && (
+                  <div
+                    role="alert"
+                    className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
+                  >
+                    <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                    <span>{googleError}</span>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-3 text-[11px] text-zinc-500">
+                  <div className="h-px flex-1 bg-zinc-800" />
+                  <span>or</span>
+                  <div className="h-px flex-1 bg-zinc-800" />
+                </div>
+              </>
             )}
 
-            <div className="flex items-center gap-3 text-[11px] text-zinc-500">
-              <div className="h-px flex-1 bg-zinc-800" />
-              <span>or</span>
-              <div className="h-px flex-1 bg-zinc-800" />
-            </div>
-
-            <form onSubmit={handleSendLoginMagicLink} className="space-y-4">
+            <form onSubmit={handlePhoneLogin} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                  Email Address
+                  Phone number or email
                 </label>
                 <div className="relative">
-                  <Mail className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Phone className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
-                    type="email"
-                    value={loginEmail}
+                    type="text"
+                    inputMode="tel"
+                    value={loginIdentifier}
                     onChange={(e) => {
-                      setLoginEmail(e.target.value);
-                      if (loginLinkSentTo && e.target.value.trim() !== loginLinkSentTo) {
-                        setLoginLinkSentTo(null);
-                      }
+                      setLoginIdentifier(e.target.value);
+                      if (error) setError(null);
+                      if (infoMessage) setInfoMessage(null);
                     }}
-                    placeholder="you@example.com"
-                    autoComplete="email"
+                    placeholder="0770123456 or you@example.com"
+                    autoComplete="username"
                     className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
                   />
                 </div>
               </div>
 
-              {loginLinkSentTo && (
-                <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 space-y-2">
-                  <div className="flex items-center gap-2 text-emerald-300 text-xs font-semibold">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>{MAGIC_LINK_SENT_MESSAGE}</span>
-                  </div>
-                  <p className="text-[11px] text-emerald-200/80">
-                    Sent to <span className="font-semibold">{loginLinkSentTo}</span>.
-                  </p>
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-medium text-zinc-400">
+                    Password
+                  </label>
                   <button
                     type="button"
-                    disabled={sendingLink || resendCooldown > 0}
-                    onClick={() => void handleSendLoginMagicLink()}
-                    className="inline-flex items-center gap-1 text-[11px] text-[#C4B5FD] hover:text-white disabled:text-zinc-500 font-medium"
+                    onClick={handleForgotPassword}
+                    className="text-xs font-medium text-[#A78BFA] hover:text-[#C4B5FD]"
                   >
-                    <RefreshCw className="h-3 w-3" />
-                    {resendCooldown > 0 ? `Resend link (${resendCooldown}s)` : 'Resend link'}
+                    Forgot password?
                   </button>
                 </div>
-              )}
+                <div className="relative">
+                  <Lock className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showLoginPassword ? 'text' : 'password'}
+                    value={loginPassword}
+                    onChange={(e) => {
+                      setLoginPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="Enter your password"
+                    autoComplete="current-password"
+                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-11 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowLoginPassword((prev) => !prev)}
+                    aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 h-9 w-9 flex items-center justify-center text-zinc-400 hover:text-white"
+                  >
+                    {showLoginPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
 
-              {infoMessage && !loginLinkSentTo && (
-                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 text-xs text-emerald-300">
+              {infoMessage && (
+                <div
+                  role="status"
+                  className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-3.5 py-2.5 text-xs text-[#DDD6FE]"
+                >
                   {infoMessage}
                 </div>
               )}
 
               {error && (
-                <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs text-zinc-200">
-                  {error}
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
+                >
+                  <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{error}</span>
                 </div>
               )}
 
               <button
                 type="submit"
-                disabled={sendingLink}
+                disabled={submitting}
                 className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] disabled:opacity-70 text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
               >
-                {sendingLink && <Loader2 className="h-4 w-4 animate-spin" />}
-                {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}
+                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
+                {submitting ? 'Logging In...' : 'Log In'}
               </button>
 
               <p className="text-center text-xs text-zinc-400 flex items-center justify-center gap-1.5 pt-1">

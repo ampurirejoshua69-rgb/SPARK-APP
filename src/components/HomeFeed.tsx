@@ -72,14 +72,11 @@ import {
   warmFeedVideosBatch,
 } from '../lib/videoPreloader';
 import {
-  formatBytesCompact,
-  getEstimatedVideoSizeLabel,
   getLiteImageUrl,
   getNetworkConnectionInfo,
   getPreferredVideoQuality,
   getVideoSourceForQuality,
   NetworkConnectionInfo,
-  probeVideoSizeBytes,
   subscribeNetworkChange,
   VideoQualityTier,
 } from '../lib/liteMode';
@@ -269,12 +266,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   // Play videos with sound by default (no mute toggle on the feed).
   const [feedMuted, setFeedMuted] = useState(false);
   const [pausedIds, setPausedIds] = useState<Record<string, boolean>>({});
-  const [liteUnlockedIds, setLiteUnlockedIds] = useState<Record<string, boolean>>({});
-  const [videoSizeBytesMap, setVideoSizeBytesMap] = useState<Record<string, number>>({});
   const [networkInfo, setNetworkInfo] = useState<NetworkConnectionInfo>(() =>
     getNetworkConnectionInfo()
   );
   const [cardQualityMap, setCardQualityMap] = useState<Record<string, VideoQualityTier>>({});
+  const [bufferingIds, setBufferingIds] = useState<Record<string, boolean>>({});
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
   const [unavailableIds, setUnavailableIds] = useState<Record<string, boolean>>({});
   const [retrySrcMap, setRetrySrcMap] = useState<Record<string, string>>({});
@@ -349,6 +345,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const retryAttemptsRef = useRef<Record<string, number>>({});
   const retryTimersRef = useRef<Record<string, number>>({});
   const abortRetryTimersRef = useRef<Record<string, number>>({});
+  const bufferingTimersRef = useRef<Record<string, number>>({});
+  const stallDowngradeTimersRef = useRef<Record<string, number>>({});
   const autoSkipTimersRef = useRef<Record<string, number>>({});
   const singleTapTimersRef = useRef<Record<string, number>>({});
   const manualPauseTsRef = useRef<Record<string, number>>({});
@@ -363,12 +361,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const uploadedSoundsRef = useRef(uploadedSounds);
   const visibleVideosRef = useRef<VideoPost[]>([]);
   const pendingSeekTimeRef = useRef<Record<string, number>>({});
-  const liteUnlockedRef = useRef<Record<string, boolean>>({});
-  const dataSaverRef = useRef<boolean>(dataSaver);
   const tapToPlayRef = useRef<boolean>(tapToPlayVideos);
   tapToPlayRef.current = tapToPlayVideos;
-  dataSaverRef.current = dataSaver;
-  liteUnlockedRef.current = liteUnlockedIds;
   pausedIdsRef.current = pausedIds;
   feedMutedRef.current = feedMuted;
   activeVideoIdRef.current = activeVideoId;
@@ -376,13 +370,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   uploadedSoundsRef.current = uploadedSounds;
 
   const isCardPaused = (videoId: string): boolean => {
-    if (dataSaverRef.current) {
-      const baseVid = visibleVideosRef.current.find((v) => v.id === videoId);
-      const isVid = !baseVid || (Boolean(baseVid.isVideoFile) && !isImageMediaUrl(baseVid.mediaUrl));
-      if (isVid && !liteUnlockedRef.current[videoId]) {
-        return true;
-      }
-    }
     const val = pausedIdsRef.current[videoId];
     return typeof val === 'boolean' ? val : tapToPlayRef.current;
   };
@@ -688,6 +675,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     if (feedTab === 'live') {
       setFeedTab('for-you');
     }
+    pausedIdsRef.current = { ...pausedIdsRef.current, [targetId]: false };
+    manualPauseTsRef.current[targetId] = 0;
     setPausedIds((prev) => ({ ...prev, [targetId]: false }));
     setActiveVideoId(targetId);
   }, [pinnedPostedVideoSignal, feedTab]);
@@ -752,6 +741,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       prevTopVideoIdRef.current = topId;
 
       setActiveVideoId(targetId);
+      pausedIdsRef.current = { ...pausedIdsRef.current, [targetId]: false };
+      manualPauseTsRef.current[targetId] = 0;
       setPausedIds((prev) => ({ ...prev, [targetId]: false }));
       feedContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
       window.requestAnimationFrame(() => {
@@ -766,7 +757,14 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           const topVid = visibleVideos[0];
           el.muted = feedMutedRef.current;
           el.volume = Math.max(0, Math.min(1, (topVid?.originalVolume ?? 100) / 100));
-          el.play().catch(() => {});
+          el.play().catch((err) => {
+            if (err?.name === 'AbortError') return;
+            el.muted = true;
+            feedMutedRef.current = true;
+            setFeedMuted(true);
+            soundEngine.setMuted(true);
+            el.play().catch(() => {});
+          });
         }
       });
       return;
@@ -791,15 +789,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const resolvedActiveVideo = resolvedActiveId
     ? visibleVideos.find((v) => v.id === resolvedActiveId)
     : undefined;
-  const resolvedActiveIsVid = Boolean(
-    resolvedActiveVideo &&
-      resolvedActiveVideo.isVideoFile &&
-      !isImageMediaUrl(resolvedActiveVideo.mediaUrl)
-  );
   const resolvedActivePaused = resolvedActiveId
-    ? dataSaver && resolvedActiveIsVid && !liteUnlockedIds[resolvedActiveId]
-      ? true
-      : pausedIds[resolvedActiveId] ?? tapToPlayVideos
+    ? (pausedIds[resolvedActiveId] ?? tapToPlayVideos)
     : false;
   const resolvedActiveQuality = resolvedActiveId
     ? cardQualityMap[resolvedActiveId] || getPreferredVideoQuality(dataSaver, networkInfo)
@@ -899,7 +890,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     });
   }, []);
 
-  // Adaptive quality upgrade ONLY if network improves while watching; starts at lowest quality in Lite/slow mode
+  // Adaptive quality adjusts cleanly when network/Lite Mode changes while preserving smooth playback
   useEffect(() => {
     if (!resolvedActiveId) return;
     const preferred = getPreferredVideoQuality(dataSaver, networkInfo);
@@ -914,7 +905,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         '480p': 2,
         original: 3,
       };
-      // Upgrade only if network improved to fast 4G and Lite Mode is off
+      const el = videoRefs.current[resolvedActiveId];
+      const hasStarted = Boolean(el && el.currentTime > 0.2);
+      // Upgrade if network improved to fast 4G and Lite Mode is off
       if (
         !dataSaver &&
         networkInfo.online &&
@@ -923,8 +916,18 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         (networkInfo.downlinkMbps ?? 2) >= 1.5 &&
         rank[preferred] > rank[current]
       ) {
-        const el = videoRefs.current[resolvedActiveId];
-        if (el && el.currentTime > 0.2) {
+        if (hasStarted && el) {
+          pendingSeekTimeRef.current[resolvedActiveId] = el.currentTime;
+        }
+        return { ...prev, [resolvedActiveId]: preferred };
+      }
+      // Step down if Lite Mode is enabled or network dropped to slow while video is struggling/not buffered
+      if (
+        (dataSaver || networkInfo.isSlow) &&
+        rank[preferred] < rank[current] &&
+        (!hasStarted || (el && el.readyState < 3))
+      ) {
+        if (hasStarted && el) {
           pendingSeekTimeRef.current[resolvedActiveId] = el.currentTime;
         }
         return { ...prev, [resolvedActiveId]: preferred };
@@ -932,29 +935,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       return prev;
     });
   }, [resolvedActiveId, dataSaver, networkInfo]);
-
-  // Probe active video byte size once when Lite Mode is on so Play button shows accurate file size
-  useEffect(() => {
-    if (!dataSaver || !resolvedActiveVideo?.mediaUrl) return;
-    if (
-      resolvedActiveVideo.fileSizeBytes ||
-      videoSizeBytesMap[resolvedActiveVideo.id] ||
-      isImageMediaUrl(resolvedActiveVideo.mediaUrl)
-    ) {
-      return;
-    }
-    const q = cardQualityMap[resolvedActiveVideo.id] || getPreferredVideoQuality(dataSaver, networkInfo);
-    const qualityUrl = getVideoSourceForQuality(resolvedActiveVideo, q);
-    let cancelled = false;
-    void probeVideoSizeBytes(qualityUrl).then((bytes) => {
-      if (!cancelled && bytes && bytes > 0) {
-        setVideoSizeBytesMap((prev) => ({ ...prev, [resolvedActiveVideo.id]: bytes }));
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [dataSaver, resolvedActiveVideo, cardQualityMap, networkInfo, videoSizeBytesMap]);
 
   // Batch-warm initial spread & upcoming videos (in Lite Mode, warms ONLY next video thumbnail)
   useEffect(() => {
@@ -1008,7 +988,77 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     };
   }, []);
 
+  const clearCardStallTimers = (cardId: string) => {
+    if (bufferingTimersRef.current[cardId]) {
+      window.clearTimeout(bufferingTimersRef.current[cardId]);
+      delete bufferingTimersRef.current[cardId];
+    }
+    if (stallDowngradeTimersRef.current[cardId]) {
+      window.clearTimeout(stallDowngradeTimersRef.current[cardId]);
+      delete stallDowngradeTimersRef.current[cardId];
+    }
+    setBufferingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+  };
+
+  const handleVideoBufferingOrStall = (cardId: string, videoObj: VideoPost) => {
+    if (activeVideoIdRef.current !== cardId || isCardPaused(cardId) || modalBlockingRef.current || document.hidden) {
+      return;
+    }
+    if (!bufferingTimersRef.current[cardId]) {
+      bufferingTimersRef.current[cardId] = window.setTimeout(() => {
+        delete bufferingTimersRef.current[cardId];
+        const elNow = videoRefs.current[cardId];
+        if (
+          activeVideoIdRef.current === cardId &&
+          !isCardPaused(cardId) &&
+          elNow &&
+          elNow.readyState < 3
+        ) {
+          setBufferingIds((prev) => (prev[cardId] ? prev : { ...prev, [cardId]: true }));
+        }
+      }, 1100);
+    }
+
+    if (!stallDowngradeTimersRef.current[cardId]) {
+      stallDowngradeTimersRef.current[cardId] = window.setTimeout(() => {
+        delete stallDowngradeTimersRef.current[cardId];
+        const elNow = videoRefs.current[cardId];
+        if (!elNow || activeVideoIdRef.current !== cardId || isCardPaused(cardId)) return;
+        if (elNow.readyState >= 3 && !elNow.paused) {
+          clearCardStallTimers(cardId);
+          return;
+        }
+        const curTier =
+          cardQualityMap[cardId] || getPreferredVideoQuality(dataSaver, getNetworkConnectionInfo());
+        const nextLowerTier: VideoQualityTier | null =
+          curTier === 'original'
+            ? '480p'
+            : curTier === '480p'
+            ? '360p'
+            : curTier === '360p'
+            ? '240p'
+            : null;
+        if (nextLowerTier && (isCloudinaryUrl(videoObj.mediaUrl) || (nextLowerTier === '480p' && videoObj.fallbackMediaUrl))) {
+          if (elNow.currentTime > 0.2) {
+            pendingSeekTimeRef.current[cardId] = elNow.currentTime;
+          }
+          setCardQualityMap((prev) => ({ ...prev, [cardId]: nextLowerTier }));
+        } else if (elNow.paused && !modalBlockingRef.current && !document.hidden) {
+          elNow.muted = feedMutedRef.current;
+          elNow.play().catch(() => {
+            elNow.muted = true;
+            feedMutedRef.current = true;
+            setFeedMuted(true);
+            soundEngine.setMuted(true);
+            elNow.play().catch(() => {});
+          });
+        }
+      }, 3200);
+    }
+  };
+
   const clearCardRecoveryTimers = (cardId: string) => {
+    clearCardStallTimers(cardId);
     if (retryTimersRef.current[cardId]) {
       window.clearTimeout(retryTimersRef.current[cardId]);
       delete retryTimersRef.current[cardId];
@@ -1119,7 +1169,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     const watchdog = window.setTimeout(() => {
       const el = videoRefs.current[currentId];
       if (!el) return;
-      if (dataSaverRef.current && !liteUnlockedRef.current[currentId]) return;
       if (el.readyState < 2 && el.currentTime === 0 && el.paused) {
         triggerVideoRetry(currentId, targetVideo);
       }
@@ -1131,11 +1180,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolvedActiveId, resolvedActivePaused, feedTab, isSplashVisible, unavailableIds]);
 
-  // Clean up retry/auto-skip/scroll timers on unmount
+  // Clean up retry/stall/auto-skip/scroll timers on unmount
   useEffect(() => {
     return () => {
       Object.values(retryTimersRef.current).forEach((t) => window.clearTimeout(t));
       Object.values(abortRetryTimersRef.current).forEach((t) => window.clearTimeout(t));
+      Object.values(bufferingTimersRef.current).forEach((t) => window.clearTimeout(t));
+      Object.values(stallDowngradeTimersRef.current).forEach((t) => window.clearTimeout(t));
       Object.values(autoSkipTimersRef.current).forEach((t) => window.clearTimeout(t));
       Object.values(singleTapTimersRef.current).forEach((t) => window.clearTimeout(t));
       if (scrollSettleTimerRef.current !== null) {
@@ -1216,14 +1267,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
     Object.entries(videoRefs.current).forEach(([id, videoEl]) => {
       if (!videoEl) return;
-      const lockedInLite = dataSaverRef.current && !liteUnlockedRef.current[id];
       const shouldPlay =
         feedTab !== 'live' &&
         !modalBlocking &&
         !document.hidden &&
         id === currentId &&
         !resolvedActivePaused &&
-        !lockedInLite &&
         outroVideoId !== id;
 
       if (!shouldPlay) {
@@ -1577,20 +1626,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-
-    // In Lite Mode, single tap on locked card immediately unlocks & starts playing
-    if (
-      dataSaverRef.current &&
-      tappedVideo?.isVideoFile &&
-      !isImageMediaUrl(tappedVideo.mediaUrl) &&
-      !liteUnlockedRef.current[videoId]
-    ) {
-      liteUnlockedRef.current = { ...liteUnlockedRef.current, [videoId]: true };
-      setLiteUnlockedIds((prev) => ({ ...prev, [videoId]: true }));
-      pausedIdsRef.current = { ...pausedIdsRef.current, [videoId]: false };
-      setPausedIds((prev) => ({ ...prev, [videoId]: false }));
-      return;
-    }
 
     if (singleTapTimersRef.current[videoId]) {
       window.clearTimeout(singleTapTimersRef.current[videoId]);
@@ -2556,24 +2591,16 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 ? index === currentIndex
                 : index === currentIndex || index === currentIndex + 1;
               const isActualVideo = Boolean(video.isVideoFile) && !isImageMediaUrl(video.mediaUrl);
-              const isLiteUnlocked = !dataSaver || Boolean(liteUnlockedIds[video.id]);
               const isInMountWindow =
                 index >= currentIndex - 1 && index <= currentIndex + (lowBandwidth ? 1 : 2);
-              const shouldMountVideo = isActualVideo && isInMountWindow && isLiteUnlocked;
-              const isPaused =
-                dataSaver && isActualVideo && !isLiteUnlocked
-                  ? true
-                  : (pausedIds[video.id] ?? tapToPlayVideos);
+              const shouldMountVideo = isActualVideo && isInMountWindow;
+              const isPaused = pausedIds[video.id] ?? tapToPlayVideos;
               const isRetrying = !!retryingIds[video.id];
               const isUnavailable = !!unavailableIds[video.id];
               const activeQuality =
                 cardQualityMap[video.id] || getPreferredVideoQuality(dataSaver, networkInfo);
               const activeSrc =
                 retrySrcMap[video.id] || getVideoSourceForQuality(video, activeQuality);
-              const probedBytes = videoSizeBytesMap[video.id];
-              const videoSizeLabel = probedBytes
-                ? formatBytesCompact(probedBytes)
-                : getEstimatedVideoSizeLabel(video, dataSaver);
               const needsCloudinaryPoster =
                 !video.coverUrl && isActualVideo && isCloudinaryUrl(video.mediaUrl);
               const liteThumbSrc = getLiteImageUrl(
@@ -2626,13 +2653,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             ref={getVideoRefSetter(video.id)}
                             src={activeSrc}
                             poster={liteThumbSrc || video.coverUrl}
-                            autoPlay={isActiveCard && !isPaused && !modalBlocking && isLiteUnlocked}
+                            autoPlay={isActiveCard && !isPaused && !modalBlocking}
                             loop
                             muted={feedMuted}
                             playsInline
                             preload={
                               dataSaver || lowBandwidth
-                                ? isActiveCard && isLiteUnlocked
+                                ? isActiveCard
                                   ? 'auto'
                                   : 'none'
                                 : isActiveCard || isInPreloadWindow
@@ -2648,9 +2675,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                 } catch {
                                   // Ignore seek error
                                 }
-                              }
-                              if (dataSaverRef.current && !liteUnlockedRef.current[video.id]) {
-                                return;
                               }
                               const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
                               if (
@@ -2740,7 +2764,17 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                 prev[video.id] ? { ...prev, [video.id]: false } : prev
                               );
                             }}
+                            onCanPlayThrough={() => {
+                              clearCardStallTimers(video.id);
+                            }}
+                            onWaiting={() => {
+                              handleVideoBufferingOrStall(video.id, video);
+                            }}
+                            onStalled={() => {
+                              handleVideoBufferingOrStall(video.id, video);
+                            }}
                             onPlay={(e) => {
+                              clearCardStallTimers(video.id);
                               const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
                               if (activeNow === video.id && !isCardPaused(video.id)) {
                                 startOrSyncMusicForVideo(video, e.currentTarget, e.currentTarget.muted || feedMutedRef.current);
@@ -2916,10 +2950,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       {/* Bottom Caption Readability Scrim */}
                       <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/55 to-transparent pointer-events-none" />
 
-                      {/* Retrying Overlay (max 2 fast retries, never loops forever) */}
-                      {isActualVideo && isRetrying && !isUnavailable && !isPaused && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none bg-black/45">
-                          {video.coverUrl && (
+                      {/* Retrying / Weak-Network Adaptive Buffering Overlay */}
+                      {isActualVideo && (isRetrying || bufferingIds[video.id]) && !isUnavailable && !isPaused && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none bg-black/35">
+                          {isRetrying && video.coverUrl && (
                             <img
                               src={video.coverUrl}
                               alt={video.title}
@@ -2929,7 +2963,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           )}
                           <div className="relative z-10 px-4 py-2 rounded-full bg-black/80 border border-white/15 flex items-center gap-2 text-xs font-semibold text-white">
                             <Loader2 className="h-4 w-4 animate-spin text-[#A78BFA]" />
-                            <span>Loading video...</span>
+                            <span>
+                              {bufferingIds[video.id] && (dataSaver || networkInfo.isSlow)
+                                ? 'Weak network · optimizing...'
+                                : 'Loading video...'}
+                            </span>
                           </div>
                         </div>
                       )}
@@ -2960,28 +2998,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                         </div>
                       )}
 
-                      {/* Lite Mode Tap-to-Play Overlay OR Manual Pause Indicator */}
-                      {dataSaver && isActualVideo && !isLiteUnlocked && !isUnavailable ? (
-                        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-black/35 pointer-events-none">
-                          <div className="h-16 w-16 rounded-full bg-black/75 backdrop-blur-md flex items-center justify-center text-white border border-white/25 shadow-2xl">
+                      {/* Manual Pause Indicator */}
+                      {isPaused && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none">
+                          <div className="h-16 w-16 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center text-white border border-white/20">
                             <Play className="h-7 w-7 fill-white ml-0.5" />
                           </div>
-                          <div className="px-3 py-1 rounded-full bg-black/80 border border-white/15 flex items-center gap-2 text-[11px] font-bold text-white shadow-lg">
-                            <span>Play</span>
-                            <span className="text-amber-300">{videoSizeLabel}</span>
-                            {activeQuality !== 'original' && (
-                              <span className="text-zinc-300">· {activeQuality}</span>
-                            )}
-                          </div>
                         </div>
-                      ) : (
-                        isPaused && (
-                          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none">
-                            <div className="h-16 w-16 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center text-white border border-white/20">
-                              <Play className="h-7 w-7 fill-white ml-0.5" />
-                            </div>
-                          </div>
-                        )
                       )}
 
                       {/* Double-tap Heart Bursts */}

@@ -1,6 +1,11 @@
 import { VideoPost } from '../types';
-import { getCloudinary480pFallbackUrl, isImageMediaUrl } from './cloudinary';
-import { getLiteImageUrl, getNetworkConnectionInfo } from './liteMode';
+import { isImageMediaUrl } from './cloudinary';
+import {
+  getLiteImageUrl,
+  getNetworkConnectionInfo,
+  getPreferredVideoQuality,
+  getVideoSourceForQuality,
+} from './liteMode';
 
 const warmedCoverUrls = new Set<string>();
 const warmedMediaUrls = new Set<string>();
@@ -119,10 +124,11 @@ export function warmFeedVideosBatch(
 
   slice.forEach((v) => warmCoverImage(v.coverUrl));
 
+  const preferredQuality = getPreferredVideoQuality(dataSaver, net);
   const chunkBytes = 655_359;
   const videoUrls = slice
     .filter((v) => v.isVideoFile && v.mediaUrl && !isImageMediaUrl(v.mediaUrl))
-    .map((v) => v.mediaUrl || getCloudinary480pFallbackUrl(v.mediaUrl) || '')
+    .map((v) => getVideoSourceForQuality(v, preferredQuality) || v.mediaUrl || '')
     .filter(
       (url) =>
         Boolean(url) &&

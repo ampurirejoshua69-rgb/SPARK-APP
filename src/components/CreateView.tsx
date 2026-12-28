@@ -84,7 +84,7 @@ const QUALITY_CONFIGS: Record<
     width: 1280,
     height: 720,
     frameRate: 30,
-    videoBitsPerSecond: 5_000_000,
+    videoBitsPerSecond: 3_000_000,
     audioBitsPerSecond: 128_000,
   },
   '1080p': {
@@ -92,18 +92,18 @@ const QUALITY_CONFIGS: Record<
     badge: '1080p HD',
     width: 1920,
     height: 1080,
-    frameRate: 60,
-    videoBitsPerSecond: 10_000_000,
-    audioBitsPerSecond: 192_000,
+    frameRate: 30,
+    videoBitsPerSecond: 4_500_000,
+    audioBitsPerSecond: 128_000,
   },
   '4k': {
     label: '4K Ultra HD',
     badge: '4K UHD',
-    width: 3840,
-    height: 2160,
-    frameRate: 60,
-    videoBitsPerSecond: 16_000_000,
-    audioBitsPerSecond: 256_000,
+    width: 2560,
+    height: 1440,
+    frameRate: 30,
+    videoBitsPerSecond: 6_500_000,
+    audioBitsPerSecond: 192_000,
   },
 };
 
@@ -195,8 +195,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
 
   // Camera Recorder state
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
-  const [videoQuality, setVideoQuality] = useState<VideoQualityPreset>(dataSaver ? '720p' : '1080p');
-  const [detectedQuality, setDetectedQuality] = useState<string>(dataSaver ? '720p Data Saver' : '1080p HD');
+  const [videoQuality, setVideoQuality] = useState<VideoQualityPreset>('720p');
+  const [detectedQuality, setDetectedQuality] = useState<string>(dataSaver ? '720p Data Saver' : '720p HD');
   const [recordCameraReady, setRecordCameraReady] = useState(false);
   const [recordCameraError, setRecordCameraError] = useState<string | null>(null);
   const [cameraRetryTick, setCameraRetryTick] = useState(0);
@@ -418,9 +418,11 @@ export const CreateView: React.FC<CreateViewProps> = ({
       let recordingStream = recordStreamRef.current;
       if (remixSource && remixType) {
         const canvas = document.createElement('canvas');
-        canvas.width = 1080;
-        canvas.height = 1920;
-        const ctx = canvas.getContext('2d');
+        canvas.width = 720;
+        canvas.height = 1280;
+        const ctx =
+          canvas.getContext('2d', { alpha: false, desynchronized: true }) ||
+          canvas.getContext('2d');
         if (!ctx) throw new Error('Could not prepare the remix video layout.');
         remixCanvasRef.current = canvas;
         const canvasStream = canvas.captureStream(30);
@@ -460,28 +462,33 @@ export const CreateView: React.FC<CreateViewProps> = ({
         }
 
         const stitchStartedAt = performance.now();
-        const drawFrame = () => {
+        let lastDrawAt = 0;
+        const drawFrame = (now = performance.now()) => {
+          remixAnimationRef.current = requestAnimationFrame(drawFrame);
+          if (now - lastDrawAt < 30) return;
+          lastDrawAt = now;
           ctx.fillStyle = '#090612';
           ctx.fillRect(0, 0, canvas.width, canvas.height);
           if (remixType === 'duet') {
-            if (sourceElement) drawCover(sourceElement, 0, 0, 540, 1920);
-            if (recordVideoRef.current) drawCover(recordVideoRef.current, 540, 0, 540, 1920);
+            if (sourceElement) drawCover(sourceElement, 0, 0, 360, 1280);
+            if (recordVideoRef.current && recordVideoRef.current.readyState >= 2) {
+              drawCover(recordVideoRef.current, 360, 0, 360, 1280);
+            }
             ctx.fillStyle = '#7C3AED';
-            ctx.fillRect(534, 0, 12, 1920);
+            ctx.fillRect(356, 0, 8, 1280);
           } else {
             const elapsed = (performance.now() - stitchStartedAt) / 1000;
             if (elapsed < 3 && sourceElement) {
-              drawCover(sourceElement, 0, 0, 1080, 1920);
+              drawCover(sourceElement, 0, 0, 720, 1280);
               ctx.fillStyle = 'rgba(0,0,0,0.55)';
-              ctx.fillRect(36, 48, 250, 62);
+              ctx.fillRect(24, 32, 180, 44);
               ctx.fillStyle = '#FFFFFF';
-              ctx.font = 'bold 34px sans-serif';
-              ctx.fillText('ORIGINAL CLIP', 58, 91);
-            } else if (recordVideoRef.current) {
-              drawCover(recordVideoRef.current, 0, 0, 1080, 1920);
+              ctx.font = 'bold 24px sans-serif';
+              ctx.fillText('ORIGINAL CLIP', 38, 62);
+            } else if (recordVideoRef.current && recordVideoRef.current.readyState >= 2) {
+              drawCover(recordVideoRef.current, 0, 0, 720, 1280);
             }
           }
-          remixAnimationRef.current = requestAnimationFrame(drawFrame);
         };
         drawFrame();
       }
@@ -539,11 +546,11 @@ export const CreateView: React.FC<CreateViewProps> = ({
       }
 
       const preferredTypes = [
-        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=h264,opus',
         'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=h264,opus',
+        'video/webm;codecs=vp9,opus',
         'video/webm',
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
         'video/mp4',
       ];
       const supportedMime =
@@ -554,7 +561,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
       try {
         recorder = new MediaRecorder(finalRecordingStream, {
           ...(supportedMime ? { mimeType: supportedMime } : {}),
-          videoBitsPerSecond: dataSaver ? Math.min(q.videoBitsPerSecond, 2_000_000) : q.videoBitsPerSecond,
+          videoBitsPerSecond: dataSaver ? Math.min(q.videoBitsPerSecond, 2_500_000) : q.videoBitsPerSecond,
           audioBitsPerSecond: dataSaver ? 96_000 : q.audioBitsPerSecond,
         });
       } catch {
@@ -566,6 +573,23 @@ export const CreateView: React.FC<CreateViewProps> = ({
         if (e.data && e.data.size > 0) {
           recordedChunksRef.current.push(e.data);
         }
+      };
+      recorder.onerror = () => {
+        if (remixAnimationRef.current !== null) cancelAnimationFrame(remixAnimationRef.current);
+        remixAnimationRef.current = null;
+        remixCaptureStreamRef.current?.getTracks().forEach((track) => track.stop());
+        remixCaptureStreamRef.current = null;
+        remixCanvasRef.current = null;
+        soundEngine.stop();
+        audioMixContextRef.current?.close().catch(() => {});
+        audioMixContextRef.current = null;
+        if (recordTimerRef.current !== null) {
+          window.clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+        recordedChunksRef.current = [];
+        setIsRecording(false);
+        setVideoError('Recording interrupted on this device. Please try again.');
       };
       recorder.onstop = () => {
         if (remixAnimationRef.current !== null) cancelAnimationFrame(remixAnimationRef.current);
@@ -583,14 +607,18 @@ export const CreateView: React.FC<CreateViewProps> = ({
           supportedMime ||
           'video/webm';
         const blob = new Blob(recordedChunksRef.current, { type: mime });
-        if (!blob.size) {
+        recordedChunksRef.current = [];
+        if (blob.size < 1024) {
           setVideoError('The camera did not produce a playable recording. Please record again.');
           setIsRecording(false);
+          if (recordTimerRef.current !== null) {
+            window.clearInterval(recordTimerRef.current);
+            recordTimerRef.current = null;
+          }
           return;
         }
         const ext = mime.includes('mp4') ? 'mp4' : mime.includes('quicktime') ? 'mov' : 'webm';
         const recordedFile = new File([blob], `spark-cam-${Date.now()}.${ext}`, { type: mime });
-        recordedChunksRef.current = [];
         const url = URL.createObjectURL(recordedFile);
         setUploadedFile(recordedFile);
         setUploadedUrl(url);
@@ -604,7 +632,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
         }
       };
       mediaRecorderRef.current = recorder;
-      recorder.start(250);
+      recorder.start(1000);
       setIsRecording(true);
       recordTimerRef.current = window.setInterval(() => {
         setRecordSeconds((s) => {

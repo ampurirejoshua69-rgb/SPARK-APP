@@ -2482,8 +2482,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     </div>
                     <p className="text-xs text-zinc-400">
                       {isDataSaverAuto
-                        ? 'Auto on 2G/3G & Save-Data · 240p/360p streaming, tap-to-play & 360p uploads'
-                        : 'Saved manual choice · 240p/360p streaming, tap-to-play & 360p uploads'}
+                        ? 'Auto on 2G/3G & Save-Data · 240p/360p auto-play & 360p uploads'
+                        : 'Saved manual choice · 240p/360p auto-play & 360p uploads'}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">

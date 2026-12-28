@@ -2291,12 +2291,13 @@ async function startServer() {
         return;
       }
 
-      const cleanEmail = (supaUser.email || '').trim().toLowerCase();
-      let found =
-        db.state.users.find((u) => u.id === supaUser.id) ||
-        (cleanEmail
-          ? db.state.users.find((u) => (u.email || '').trim().toLowerCase() === cleanEmail)
-          : undefined);
+      const rawSupaEmail = (supaUser.email || '').trim().toLowerCase();
+      const isSyntheticPhoneEmail = /^\d+@phone\.spark\.app$/i.test(rawSupaEmail);
+      const cleanEmail = isSyntheticPhoneEmail ? '' : rawSupaEmail;
+      const syntheticDigits = isSyntheticPhoneEmail
+        ? rawSupaEmail.split('@')[0].replace(/\D/g, '')
+        : '';
+      const syntheticPhone = syntheticDigits ? `+${syntheticDigits}` : '';
 
       const meta = supaUser.user_metadata || {};
       const preferredCountry: CountryCode =
@@ -2304,6 +2305,20 @@ async function startServer() {
         (typeof meta.country === 'string' && meta.country.trim()
           ? (meta.country.trim().slice(0, 64) as CountryCode)
           : 'Uganda');
+      const cleanPhoneCandidate =
+        (typeof body.phone === 'string' && body.phone.trim().slice(0, 32)) ||
+        (typeof meta.phone === 'string' && meta.phone.trim().slice(0, 32)) ||
+        (supaUser.phone || '').slice(0, 32) ||
+        syntheticPhone;
+
+      let found =
+        db.state.users.find((u) => u.id === supaUser.id) ||
+        (cleanEmail
+          ? db.state.users.find((u) => (u.email || '').trim().toLowerCase() === cleanEmail)
+          : undefined) ||
+        (cleanPhoneCandidate
+          ? db.state.users.find((u) => (u.phone || '').trim() === cleanPhoneCandidate)
+          : undefined);
       const isGooglePhotoUrl = (val: unknown): boolean => {
         if (typeof val !== 'string') return false;
         const lower = val.trim().toLowerCase();
@@ -2327,11 +2342,8 @@ async function startServer() {
           (typeof body.name === 'string' && body.name.trim().slice(0, 80)) ||
           (typeof meta.full_name === 'string' && meta.full_name.trim().slice(0, 80)) ||
           (typeof meta.name === 'string' && meta.name.trim().slice(0, 80)) ||
-          (cleanEmail ? cleanEmail.split('@')[0].slice(0, 80) : 'User');
-        const cleanPhone =
-          (typeof body.phone === 'string' && body.phone.trim().slice(0, 32)) ||
-          (typeof meta.phone === 'string' && meta.phone.trim().slice(0, 32)) ||
-          (supaUser.phone || '').slice(0, 32);
+          (cleanEmail ? cleanEmail.split('@')[0].slice(0, 80) : cleanPhoneCandidate || 'User');
+        const cleanPhone = cleanPhoneCandidate;
         const userRole: UserRole =
           body.role === 'hirer' || meta.role === 'hirer' ? 'hirer' : 'creator';
         const slug =
@@ -2398,6 +2410,11 @@ async function startServer() {
         }
         if (cleanEmail && !found.email) {
           found.email = cleanEmail;
+        } else if (found.email && /^\d+@phone\.spark\.app$/i.test(found.email)) {
+          delete found.email;
+        }
+        if (!found.phone && cleanPhoneCandidate) {
+          found.phone = cleanPhoneCandidate;
         }
         const metaDisplayName =
           (typeof meta.full_name === 'string' && meta.full_name.trim().slice(0, 80)) ||

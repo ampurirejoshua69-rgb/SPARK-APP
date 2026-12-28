@@ -394,13 +394,30 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
       if (isPaused) {
         v.pause();
       } else {
-        v.play().catch(() => {});
+        v.play().catch(() => {
+          if (!v.muted) {
+            v.muted = true;
+            setPreviewMuted(true);
+            v.play().catch(() => setIsPaused(true));
+          } else {
+            setIsPaused(true);
+          }
+        });
       }
     }
     const pv = postPreviewVideoRef.current;
     if (pv && step === 'post') {
       pv.muted = previewMuted;
       pv.volume = Math.max(0, Math.min(1, originalVolume / 100));
+      if (pv.paused) {
+        pv.play().catch(() => {
+          if (!pv.muted) {
+            pv.muted = true;
+            setPreviewMuted(true);
+            pv.play().catch(() => {});
+          }
+        });
+      }
     }
     soundEngine.setVolume(soundVolume / 100);
     soundEngine.setMuted(previewMuted);
@@ -1422,9 +1439,21 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                 autoPlay
                 loop
                 playsInline
+                preload="auto"
                 onLoadedMetadata={(e) => {
-                  e.currentTarget.muted = previewMuted;
-                  e.currentTarget.volume = Math.max(0, Math.min(1, originalVolume / 100));
+                  const v = e.currentTarget;
+                  v.playbackRate = captured.playbackRate || 1;
+                  v.muted = previewMuted;
+                  v.volume = Math.max(0, Math.min(1, originalVolume / 100));
+                  if (!isPaused && v.paused) {
+                    v.play().catch(() => {
+                      if (!v.muted) {
+                        v.muted = true;
+                        setPreviewMuted(true);
+                        v.play().catch(() => setIsPaused(true));
+                      }
+                    });
+                  }
                 }}
                 onPlay={(e) => {
                   if (selectedSound && !showMusicModal && activeTool !== 'sound') {

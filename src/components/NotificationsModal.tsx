@@ -164,9 +164,9 @@ export function formatNotificationActionText(
     case 'message':
       return 'sent you a message';
     case 'new_post':
-      return 'who you follow posted a new video. Tap to watch.';
+      return 'who you follow posted a new video.';
     case 'live':
-      return 'is live now. Tap to watch.';
+      return 'is live now.';
     case 'gift':
       return 'sent you a gift';
     default:

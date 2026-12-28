@@ -247,11 +247,13 @@ export const BackgroundUploadStack: React.FC<BackgroundUploadStackProps> = ({
                       ? 'Posted'
                       : job.stage === 'validation'
                       ? 'Video check'
-                      : 'Weak network, retrying...'}
+                      : job.stage === 'insert'
+                      ? 'Save interrupted'
+                      : 'Upload paused · weak network'}
                   </p>
                   <p className="text-[10px] text-zinc-400 truncate mt-0.5">
                     {isComplete
-                      ? 'Tap to view video'
+                      ? 'Playing now'
                       : job.errorMessage || 'Tap Retry to continue'}
                   </p>
                 </div>

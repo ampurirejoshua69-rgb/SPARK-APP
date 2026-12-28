@@ -61,6 +61,7 @@ import {
   saveDataSaverChoice,
   subscribeNetworkChange,
 } from './lib/liteMode';
+import { stripSyntheticPhoneEmail } from './lib/phoneAuth';
 import {
   api,
   getAdminToken,
@@ -372,6 +373,8 @@ export default function App() {
   const [profileModalUserId, setProfileModalUserId] = useState<string | null>(null);
   const [profileModalTab, setProfileModalTab] = useState<'profile' | 'business'>('profile');
   const [activeLiveId, setActiveLiveId] = useState<string | null>(null);
+  const activeLiveIdRef = useRef<string | null>(null);
+  activeLiveIdRef.current = activeLiveId;
   const [showWallet, setShowWallet] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showPushPrompt, setShowPushPrompt] = useState(false);
@@ -824,7 +827,7 @@ export default function App() {
           avatarUrl: safeAvatar,
           country: me.country,
           phone: me.phone,
-          email: me.email,
+          email: stripSyntheticPhoneEmail(me.email),
         });
       }
     }
@@ -907,7 +910,7 @@ export default function App() {
             name: displayName,
             handle: `@${handleSlug}`,
             phone: remote.phone || '',
-            email: remote.email,
+            email: stripSyntheticPhoneEmail(remote.email),
             role: 'creator',
             country: remote.country || 'Uganda',
             avatar: remote.avatar || '',
@@ -2237,7 +2240,10 @@ export default function App() {
       };
       writeSavedAccountHint({
         ...sanitizedResUser,
-        phone: sanitizedResUser.email || sanitizedResUser.phone,
+        phone:
+          sanitizedResUser.phone ||
+          stripSyntheticPhoneEmail(sanitizedResUser.email) ||
+          '',
       });
       setState((prev) => {
         const mergedById = new Map<string, VideoPost>();
@@ -2326,12 +2332,13 @@ export default function App() {
       }
       writeSavedAccountHint({
         ...mapped,
-        phone: mapped.email || mapped.phone,
+        phone: mapped.phone || stripSyntheticPhoneEmail(mapped.email) || '',
       });
       setState((prev) => {
         const existing = prev.users.find(
           (u) =>
             u.id === mapped.id ||
+            (mapped.phone && u.phone === mapped.phone) ||
             (mapped.email && u.email?.toLowerCase() === mapped.email.toLowerCase())
         );
         const synced = walletSyncedRef.current;
@@ -2343,8 +2350,10 @@ export default function App() {
               totalCoinsGifted:
                 synced && synced.userId === existing.id ? synced.totalCoinsGifted : 0,
               name: resolvedMeta?.name?.trim() || mapped.name || existing.name,
-              phone: resolvedMeta?.phone?.trim() || existing.phone,
-              email: mapped.email || existing.email,
+              phone: resolvedMeta?.phone?.trim() || mapped.phone || existing.phone,
+              email:
+                stripSyntheticPhoneEmail(mapped.email) ||
+                stripSyntheticPhoneEmail(existing.email),
               country: resolvedMeta?.country || existing.country,
               role: resolvedMeta?.role || existing.role,
               // Never overwrite existing saved avatar with Google photo
@@ -2612,7 +2621,7 @@ export default function App() {
     const actorName =
       currentUser?.name?.trim() ||
       currentUser?.handle?.replace(/^@/, '').trim() ||
-      currentUser?.email?.split('@')[0] ||
+      stripSyntheticPhoneEmail(currentUser?.email)?.split('@')[0] ||
       'User';
     return {
       actorId: currentUser?.id || '',
@@ -3025,15 +3034,17 @@ export default function App() {
             setBackgroundDownloads((prev) => prev.filter((d) => d.id !== taskId));
           }, 6000);
         } else {
-          reportConnectionWeak('Download video export', 'Export failed');
+          const errMsg =
+            result.error || 'Weak network interrupted download. Please try again.';
+          reportConnectionWeak('Download video export', errMsg);
           setBackgroundDownloads((prev) =>
             prev.map((d) =>
               d.id === taskId
                 ? {
                     ...d,
                     stage: 'error',
-                    message: CONNECTION_WEAK_TOAST_MESSAGE,
-                    error: CONNECTION_WEAK_TOAST_MESSAGE,
+                    message: errMsg,
+                    error: errMsg,
                   }
                 : d
             )
@@ -3042,14 +3053,18 @@ export default function App() {
       })
       .catch((err) => {
         reportConnectionWeak('Download video export', err);
+        const errMsg =
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : 'Weak network interrupted download. Please try again.';
         setBackgroundDownloads((prev) =>
           prev.map((d) =>
             d.id === taskId
               ? {
                   ...d,
                   stage: 'error',
-                  message: CONNECTION_WEAK_TOAST_MESSAGE,
-                  error: CONNECTION_WEAK_TOAST_MESSAGE,
+                  message: errMsg,
+                  error: errMsg,
                 }
               : d
           )
@@ -3266,7 +3281,7 @@ export default function App() {
             name: remoteProfile.name || 'SPARK Creator',
             handle: remoteProfile.handle || '@creator',
             phone: remoteProfile.phone || '',
-            email: remoteProfile.email,
+            email: stripSyntheticPhoneEmail(remoteProfile.email),
             role: 'creator',
             country: remoteProfile.country || currentUser.country || 'Uganda',
             avatar: remoteProfile.avatar || '',
@@ -4882,10 +4897,14 @@ export default function App() {
         ? extra?.preUploadedCoverUrl || knownUploadedCoverUrl
         : undefined;
       const failStage = extra?.stage || (durableVideoUrl ? 'insert' : 'storage');
+      const clearFailMsg =
+        msg && msg.length <= 120
+          ? msg
+          : CONNECTION_WEAK_TOAST_MESSAGE;
       updateJob({
         status: 'error',
         stage: failStage,
-        errorMessage: isForeground ? msg : CONNECTION_WEAK_TOAST_MESSAGE,
+        errorMessage: isForeground ? msg : clearFailMsg,
         preUploadedVideoUrl: durableVideoUrl,
         preUploadedCoverUrl: durableCoverUrl,
         retryPayload: {
@@ -5222,7 +5241,7 @@ export default function App() {
         actorAvatar: uploadActor.actorAvatar,
         type: 'new_post',
         title: 'New Video',
-        body: `${uploadActor.actorName} who you follow posted a new video. Tap to watch.`,
+        body: `${uploadActor.actorName} who you follow posted a new video.`,
         entityType: 'video',
         entityId: finalVideo.id,
       }).then((r) => {
@@ -5237,7 +5256,7 @@ export default function App() {
       updateJob({
         progress: 100,
         status: 'complete',
-        stageLabel: 'Posted',
+        stageLabel: 'Playing now',
         savedVideo: finalVideo,
         thumbnailUrl: finalVideo.coverUrl || postCoverUrl || knownUploadedCoverUrl,
       });
@@ -5245,12 +5264,19 @@ export default function App() {
       if (isForeground) {
         activeUploadIdsRef.current.delete(jobId);
       } else {
+        setDeepLinkedVideoId(null);
+        if (!activeLiveIdRef.current) {
+          setStudioOverlay('none');
+          setActiveTab('home');
+        }
+        setPinnedPostedVideoSignal({ videoId: finalVideo.id, nonce: Date.now() });
+
         clearJobTimer(jobId);
         const timerId = window.setTimeout(() => {
           activeUploadIdsRef.current.delete(jobId);
           uploadCompleteTimersRef.current.delete(jobId);
           setBackgroundUploads((prev) => prev.filter((j) => j.id !== jobId));
-        }, 4500);
+        }, 2600);
         uploadCompleteTimersRef.current.set(jobId, timerId);
       }
 
@@ -5350,7 +5376,7 @@ export default function App() {
         actorAvatar: pasteActor.actorAvatar,
         type: 'new_post',
         title: 'New Video',
-        body: `${pasteActor.actorName} who you follow posted a new video. Tap to watch.`,
+        body: `${pasteActor.actorName} who you follow posted a new video.`,
         entityType: 'video',
         entityId: persistedVideo.id,
       }).then((r) => {
@@ -5712,7 +5738,7 @@ export default function App() {
         actorAvatar: liveActor.actorAvatar,
         type: 'live',
         title: 'Live Now',
-        body: `${liveActor.actorName} is live now. Tap to watch.`,
+        body: `${liveActor.actorName} is live now.`,
         entityType: 'live',
         entityId: createdLive.id,
       }).then((r) => {
@@ -5753,7 +5779,7 @@ export default function App() {
         actorAvatar: liveActor.actorAvatar,
         type: 'live',
         title: 'Live Now',
-        body: `${liveActor.actorName} is live now. Tap to watch.`,
+        body: `${liveActor.actorName} is live now.`,
         entityType: 'live',
         entityId: fallbackLive.id,
       }).then((r) => {
@@ -6363,7 +6389,10 @@ export default function App() {
     writeSavedAccountHint({
       ...currentUser,
       name: trimmedName,
-      phone: currentUser.email || currentUser.phone,
+      phone:
+        currentUser.phone ||
+        stripSyntheticPhoneEmail(currentUser.email) ||
+        '',
     });
     void api.patch('/api/profile', { name: trimmedName, country: cleanCountry }).catch(() => {});
     markNamePromptDismissed(currentUser.id);
@@ -7634,7 +7663,7 @@ export default function App() {
                   </div>
                   <p className="text-[11px] text-zinc-400 truncate">
                     {dl.stage === 'error'
-                      ? CONNECTION_WEAK_TOAST_MESSAGE
+                      ? dl.error || 'Weak network interrupted download. Please try again.'
                       : dl.stage === 'complete'
                       ? `Saved ${dl.filename || 'MP4'} to your device`
                       : dl.message}

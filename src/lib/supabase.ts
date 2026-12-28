@@ -1,6 +1,12 @@
 import { createClient, RealtimeChannel, Session, SupabaseClient, User as SupabaseAuthUser } from '@supabase/supabase-js';
 import { getSavedDataSaverChoice } from './liteMode';
 import {
+  isSyntheticPhoneEmail,
+  mapSupabaseAuthErrorMessage,
+  stripSyntheticPhoneEmail,
+  syntheticEmailToPhone,
+} from './phoneAuth';
+import {
   closeNativeAuthBrowser,
   getAuthRedirectUrl,
   getNativeAuthDiagnostics,
@@ -1669,20 +1675,22 @@ export function mapSupabaseAuthUserToSparkUser(
   fallbackCountry: CountryCode = 'Uganda'
 ): User {
   const meta = (authUser.user_metadata || {}) as Record<string, unknown>;
-  const email = (authUser.email || '').trim();
+  const rawEmail = (authUser.email || '').trim();
+  const visibleEmail = stripSyntheticPhoneEmail(rawEmail);
+  const rawPhone =
+    (typeof meta.phone === 'string' && meta.phone.trim()) ||
+    authUser.phone ||
+    syntheticEmailToPhone(rawEmail) ||
+    '';
   const rawName =
     (typeof meta.full_name === 'string' && meta.full_name.trim()) ||
     (typeof meta.name === 'string' && meta.name.trim()) ||
-    (email ? email.split('@')[0] : 'User');
+    (visibleEmail ? visibleEmail.split('@')[0] : rawPhone || 'User');
   const role: UserRole = meta.role === 'hirer' ? 'hirer' : 'creator';
   const country: CountryCode =
     typeof meta.country === 'string' && meta.country.trim()
       ? (meta.country as CountryCode)
       : fallbackCountry;
-  const rawPhone =
-    (typeof meta.phone === 'string' && meta.phone.trim()) ||
-    authUser.phone ||
-    '';
   const metaAvatar =
     (typeof meta.avatar_url === 'string' && meta.avatar_url.trim()) ||
     (typeof meta.picture === 'string' && meta.picture.trim()) ||
@@ -1705,7 +1713,7 @@ export function mapSupabaseAuthUserToSparkUser(
     name: rawName,
     handle,
     phone: rawPhone,
-    email: email || undefined,
+    email: visibleEmail,
     role,
     country,
     // Always let public.profiles.avatar_url be the source of truth; never seed Google photos
@@ -2168,6 +2176,7 @@ export async function signUpWithSupabaseEmail(payload: {
   phone?: string;
   role: UserRole;
   country: CountryCode;
+  identifierKind?: 'phone' | 'email';
 }): Promise<{
   user: SupabaseAuthUser | null;
   session: Session | null;
@@ -2183,47 +2192,82 @@ export async function signUpWithSupabaseEmail(payload: {
     };
   }
 
+  const identifierKind =
+    payload.identifierKind ||
+    (isSyntheticPhoneEmail(payload.email) ? 'phone' : 'email');
+
+  const cleanName = payload.name.trim();
   const slug =
-    payload.name
-      .trim()
+    cleanName
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '')
       .slice(0, 18) || 'user';
 
-  const { data, error } = await supabase.auth.signUp({
-    email: payload.email.trim(),
-    password: payload.password,
-    options: {
-      emailRedirectTo: getAuthRedirectUrl(),
-      data: {
-        name: payload.name.trim(),
-        phone: (payload.phone || '').trim(),
-        role: payload.role,
-        country: payload.country,
-        handle: `@${slug}`,
+  try {
+    const { data, error } = await supabase.auth.signUp({
+      email: payload.email.trim(),
+      password: payload.password,
+      options: {
+        emailRedirectTo: getAuthRedirectUrl(),
+        data: {
+          name: cleanName,
+          full_name: cleanName,
+          phone: (payload.phone || '').trim(),
+          role: payload.role,
+          country: payload.country,
+          handle: `@${slug}`,
+        },
       },
-    },
-  });
+    });
 
-  if (error) {
+    if (error) {
+      return {
+        user: null,
+        session: null,
+        needsEmailConfirmation: false,
+        error: mapSupabaseAuthErrorMessage(error, {
+          mode: 'signup',
+          identifierKind,
+        }),
+      };
+    }
+
+    // Supabase returns empty identities when an account already exists with email confirmation enabled
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      return {
+        user: null,
+        session: null,
+        needsEmailConfirmation: false,
+        error: mapSupabaseAuthErrorMessage(
+          { code: 'user_already_exists', message: 'User already registered' },
+          { mode: 'signup', identifierKind }
+        ),
+      };
+    }
+
+    return {
+      user: data.user,
+      session: data.session,
+      needsEmailConfirmation: Boolean(data.user && !data.session),
+    };
+  } catch (err) {
+    console.error('[SPARK Phone Sign-Up Error]', err);
     return {
       user: null,
       session: null,
       needsEmailConfirmation: false,
-      error: error.message,
+      error: mapSupabaseAuthErrorMessage(err, {
+        mode: 'signup',
+        identifierKind,
+      }),
     };
   }
-
-  return {
-    user: data.user,
-    session: data.session,
-    needsEmailConfirmation: Boolean(data.user && !data.session),
-  };
 }
 
 export async function signInWithSupabaseEmail(payload: {
   email: string;
   password: string;
+  identifierKind?: 'phone' | 'email';
 }): Promise<{
   user: SupabaseAuthUser | null;
   session: Session | null;
@@ -2237,23 +2281,42 @@ export async function signInWithSupabaseEmail(payload: {
     };
   }
 
-  const { data, error } = await supabase.auth.signInWithPassword({
-    email: payload.email.trim(),
-    password: payload.password,
-  });
+  const identifierKind =
+    payload.identifierKind ||
+    (isSyntheticPhoneEmail(payload.email) ? 'phone' : 'email');
 
-  if (error) {
+  try {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: payload.email.trim(),
+      password: payload.password,
+    });
+
+    if (error) {
+      return {
+        user: null,
+        session: null,
+        error: mapSupabaseAuthErrorMessage(error, {
+          mode: 'login',
+          identifierKind,
+        }),
+      };
+    }
+
+    return {
+      user: data.user,
+      session: data.session,
+    };
+  } catch (err) {
+    console.error('[SPARK Phone Login Error]', err);
     return {
       user: null,
       session: null,
-      error: error.message,
+      error: mapSupabaseAuthErrorMessage(err, {
+        mode: 'login',
+        identifierKind,
+      }),
     };
   }
-
-  return {
-    user: data.user,
-    session: data.session,
-  };
 }
 
 export async function signOutSupabaseAuth(): Promise<void> {
@@ -4358,6 +4421,92 @@ export function subscribeToLiveRoomChat(
     unsubscribe: () => {
       isSubscribed = false;
       pendingMsgs.length = 0;
+      void client.removeChannel(channel);
+    },
+  };
+}
+
+export interface LiveRtcSignalPayload {
+  kind: 'join' | 'offer' | 'answer' | 'ice';
+  liveId: string;
+  fromClientId: string;
+  fromUserId: string;
+  targetClientId?: string;
+  sdp?: RTCSessionDescriptionInit;
+  candidate?: RTCIceCandidateInit;
+}
+
+export function subscribeToLiveRtcSignaling(
+  liveId: string,
+  localClientId: string,
+  onSignal: (signal: LiveRtcSignalPayload) => void
+): {
+  send: (signal: Omit<LiveRtcSignalPayload, 'liveId' | 'fromClientId'>) => Promise<void>;
+  unsubscribe: () => void;
+} {
+  if (!supabase || !liveId) {
+    return {
+      send: async () => {},
+      unsubscribe: () => {},
+    };
+  }
+
+  const client = supabase;
+  let isSubscribed = false;
+  const pendingSignals: LiveRtcSignalPayload[] = [];
+
+  const channel = client
+    .channel(`spark-live-rtc-${liveId}`, {
+      config: { broadcast: { self: false } },
+    })
+    .on('broadcast', { event: 'rtc_signal' }, (payload) => {
+      const msg = (payload as { payload?: LiveRtcSignalPayload } | null)?.payload;
+      if (!msg || msg.liveId !== liveId || msg.fromClientId === localClientId) return;
+      if (msg.targetClientId && msg.targetClientId !== localClientId) return;
+      onSignal(msg);
+    })
+    .subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        isSubscribed = true;
+        while (pendingSignals.length > 0) {
+          const queued = pendingSignals.shift();
+          if (queued) {
+            void channel.send({
+              type: 'broadcast',
+              event: 'rtc_signal',
+              payload: queued,
+            });
+          }
+        }
+      }
+    });
+
+  return {
+    send: async (signal) => {
+      const fullPayload: LiveRtcSignalPayload = {
+        ...signal,
+        liveId,
+        fromClientId: localClientId,
+      };
+      if (!isSubscribed) {
+        if (pendingSignals.length < 32) {
+          pendingSignals.push(fullPayload);
+        }
+        return;
+      }
+      try {
+        await channel.send({
+          type: 'broadcast',
+          event: 'rtc_signal',
+          payload: fullPayload,
+        });
+      } catch {
+        // Best-effort broadcast
+      }
+    },
+    unsubscribe: () => {
+      isSubscribed = false;
+      pendingSignals.length = 0;
       void client.removeChannel(channel);
     },
   };

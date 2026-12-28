@@ -85,9 +85,12 @@ async function fetchDirectBlob(
     onProgress?.({
       progress: startPct,
       stage: 'fetching',
-      message: `Preparing download ${startPct}%...`,
+      message: `Downloading video ${startPct}%...`,
     });
-    const res = await fetch(url);
+    const res = await fetchWithExportTimeout(url, {}, 30_000);
+    if (!res.ok) {
+      throw new Error(`Failed to read local video (${res.status})`);
+    }
     const blob = await res.blob();
     return { blob, mime: blob.type || 'video/mp4' };
   }
@@ -95,59 +98,77 @@ async function fetchDirectBlob(
   onProgress?.({
     progress: startPct,
     stage: 'fetching',
-    message: `Preparing download ${startPct}%...`,
+    message: `Downloading video ${startPct}%...`,
   });
-  const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) {
-    throw new Error(`Failed to fetch file (${res.status})`);
-  }
 
-  const mime = res.headers.get('content-type') || '';
-  const totalBytes = Number(res.headers.get('content-length') || 0);
+  const controller = new AbortController();
+  let idleTimer = window.setTimeout(() => controller.abort(), 35_000);
+  const bumpIdleTimer = () => {
+    window.clearTimeout(idleTimer);
+    idleTimer = window.setTimeout(() => controller.abort(), 35_000);
+  };
 
-  if (!res.body) {
-    const rawBlob = await res.blob();
-    return { blob: rawBlob, mime: rawBlob.type || mime };
-  }
-
-  const reader = res.body.getReader();
-  const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let receivedBytes = 0;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value && value.byteLength > 0) {
-      const copy = new Uint8Array(value.byteLength);
-      copy.set(value);
-      chunks.push(copy);
-      receivedBytes += value.byteLength;
-
-      let pct = startPct + 2;
-      if (totalBytes > 0) {
-        pct = Math.min(
-          endPct,
-          Math.max(startPct, startPct + Math.round((receivedBytes / totalBytes) * (endPct - startPct)))
-        );
-      } else {
-        pct = Math.min(endPct - 1, startPct + chunks.length);
-      }
-
-      onProgress?.({
-        progress: pct,
-        stage: 'fetching',
-        message: `Preparing download ${pct}%...`,
-      });
+  try {
+    const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch file (${res.status})`);
     }
-  }
 
-  if (receivedBytes === 0) {
-    throw new Error('Downloaded file was empty');
-  }
+    const mime = res.headers.get('content-type') || '';
+    const totalBytes = Number(res.headers.get('content-length') || 0);
 
-  const effectiveMime = mime || 'video/mp4';
-  const blob = new Blob(chunks, { type: effectiveMime });
-  return { blob, mime: effectiveMime };
+    if (!res.body) {
+      const rawBlob = await res.blob();
+      return { blob: rawBlob, mime: rawBlob.type || mime };
+    }
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array<ArrayBuffer>[] = [];
+    let receivedBytes = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bumpIdleTimer();
+      if (value && value.byteLength > 0) {
+        const copy = new Uint8Array(value.byteLength);
+        copy.set(value);
+        chunks.push(copy);
+        receivedBytes += value.byteLength;
+
+        let pct = startPct + 2;
+        if (totalBytes > 0) {
+          pct = Math.min(
+            endPct,
+            Math.max(startPct, startPct + Math.round((receivedBytes / totalBytes) * (endPct - startPct)))
+          );
+        } else {
+          pct = Math.min(endPct - 1, startPct + chunks.length);
+        }
+
+        onProgress?.({
+          progress: pct,
+          stage: 'fetching',
+          message: `Downloading video ${pct}%...`,
+        });
+      }
+    }
+
+    if (receivedBytes === 0) {
+      throw new Error('Downloaded file was empty');
+    }
+
+    const effectiveMime = mime || 'video/mp4';
+    const blob = new Blob(chunks, { type: effectiveMime });
+    return { blob, mime: effectiveMime };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Weak network interrupted download. Please try again.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(idleTimer);
+  }
 }
 
 export function isVideoPost(video: Partial<VideoPost>): boolean {
@@ -985,7 +1006,12 @@ export async function downloadBrandedSparkVideo(
   creatorHandle: string,
   onProgress?: (info: DownloadProgressInfo) => void,
   creatorName?: string
-): Promise<{ ok: boolean; filename: string; bakedWatermarkAndOutro?: boolean }> {
+): Promise<{
+  ok: boolean;
+  filename: string;
+  bakedWatermarkAndOutro?: boolean;
+  error?: string;
+}> {
   const formattedHandle = formatCreatorHandle(creatorHandle);
   const displayName = formatCreatorDisplayName(creatorName, formattedHandle);
   const safeHandle = formattedHandle.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -1028,15 +1054,23 @@ export async function downloadBrandedSparkVideo(
 
   try {
     let fetched: { blob: Blob; mime: string };
+    let directError: unknown = null;
     try {
       fetched = await fetchDirectBlob(video.mediaUrl, onProgress);
-    } catch {
+    } catch (err) {
+      directError = err;
       const fallbackExt = inferExtensionFromUrlOrMime(video.mediaUrl, '', isVideo);
       const fallbackName = filename.replace(/\.mp4$/, `.${fallbackExt}`);
       const proxyUrl = `/api/videos/raw-download?url=${encodeURIComponent(
         video.mediaUrl
       )}&filename=${encodeURIComponent(fallbackName)}`;
-      fetched = await fetchDirectBlob(proxyUrl, onProgress);
+      try {
+        fetched = await fetchDirectBlob(proxyUrl, onProgress);
+      } catch {
+        throw directError instanceof Error
+          ? directError
+          : new Error('Weak network interrupted download. Please try again.');
+      }
     }
 
     onProgress?.({
@@ -1069,7 +1103,7 @@ export async function downloadBrandedSparkVideo(
     onProgress?.({
       progress: 95,
       stage: 'saving',
-      message: 'Preparing download 95%...',
+      message: 'Saving to device 95%...',
     });
 
     const saveBlob =
@@ -1090,36 +1124,19 @@ export async function downloadBrandedSparkVideo(
       filename: outFilename,
       bakedWatermarkAndOutro: Boolean(baked),
     };
-  } catch {
+  } catch (err) {
     const fallbackExt = inferExtensionFromUrlOrMime(video.mediaUrl, '', isVideo);
     const fallbackName = filename.replace(/\.mp4$/i, `.${fallbackExt}`);
-    const downloadUrl =
-      video.mediaUrl.startsWith('http://') ||
-      video.mediaUrl.startsWith('https://') ||
-      video.mediaUrl.startsWith('/')
-        ? `/api/videos/raw-download?url=${encodeURIComponent(
-            video.mediaUrl
-          )}&filename=${encodeURIComponent(fallbackName)}`
-        : video.mediaUrl;
-
-    const link = document.createElement('a');
-    link.href = downloadUrl;
-    link.download = fallbackName;
-    link.style.display = 'none';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
-    onProgress?.({
-      progress: 100,
-      stage: 'complete',
-      message: 'Download Complete',
-    });
+    const message =
+      err instanceof Error && err.message.trim()
+        ? err.message.trim()
+        : 'Weak network interrupted download. Please try again.';
 
     return {
-      ok: true,
+      ok: false,
       filename: fallbackName,
       bakedWatermarkAndOutro: false,
+      error: message,
     };
   }
 }
