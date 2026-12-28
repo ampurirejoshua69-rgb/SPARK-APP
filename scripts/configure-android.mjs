@@ -110,15 +110,68 @@ function writeDarkColorsAndStyles() {
   const stylesPath = path.join(valuesDir, 'styles.xml');
   if (fs.existsSync(stylesPath)) {
     let styles = fs.readFileSync(stylesPath, 'utf8');
+    // Avoid DayNight auto-inversion/ForceDark turning white buttons gray on Android OEM Dark Mode
+    styles = styles.replace(
+      /parent="Theme\.AppCompat\.DayNight\.NoActionBar"/g,
+      'parent="Theme.AppCompat.NoActionBar"'
+    );
     if (!styles.includes('android:statusBarColor')) {
       styles = styles.replace(
         /<style name="AppTheme\.NoActionBar"[^>]*>/,
         (tag) =>
           `${tag}\n        <item name="android:statusBarColor">#000000</item>\n        <item name="android:navigationBarColor">#000000</item>\n        <item name="android:windowBackground">#000000</item>`
       );
-      fs.writeFileSync(stylesPath, styles, 'utf8');
     }
+    fs.writeFileSync(stylesPath, styles, 'utf8');
   }
+}
+
+function configureMainActivityWebView() {
+  const mainActivityPath = path.join(
+    androidDir,
+    'app',
+    'src',
+    'main',
+    'java',
+    'com',
+    'spark',
+    'app',
+    'MainActivity.java'
+  );
+  if (!fs.existsSync(mainActivityPath)) {
+    console.warn('[configure-android] MainActivity.java not found; skipping WebView dark-mode opt-out.');
+    return;
+  }
+
+  const desiredMainActivity = `package com.spark.app;
+
+import android.os.Build;
+import android.os.Bundle;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        try {
+            WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+            if (webView != null) {
+                WebSettings settings = webView.getSettings();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    settings.setAlgorithmicDarkeningAllowed(false);
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    settings.setForceDark(WebSettings.FORCE_DARK_OFF);
+                }
+            }
+        } catch (Exception ignored) {
+            // Preserve startup even if OEM WebView omits optional settings
+        }
+    }
+}
+`;
+  fs.writeFileSync(mainActivityPath, desiredMainActivity, 'utf8');
 }
 
 function copyIconsAndSplash() {
@@ -269,10 +322,11 @@ function main() {
   fs.writeFileSync(manifestPath, patchedManifest, 'utf8');
 
   writeDarkColorsAndStyles();
+  configureMainActivityWebView();
   copyIconsAndSplash();
   applyBrowserPluginPatch();
 
-  console.log('[configure-android] Successfully configured AndroidManifest.xml, deep links, permissions, theme colors, app icons, and BrowserPlugin.');
+  console.log('[configure-android] Successfully configured AndroidManifest.xml, deep links, permissions, theme colors, MainActivity WebView, app icons, and BrowserPlugin.');
 }
 
 // Run when executed directly from CLI

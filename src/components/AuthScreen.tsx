@@ -148,6 +148,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
   // Shared UI status
   const [error, setError] = useState<string | null>(null);
+  const [googleError, setGoogleError] = useState<string | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [sendingLink, setSendingLink] = useState(false);
@@ -208,6 +209,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
       setGoogleLoading(false);
       if (detail?.error) {
         setError(detail.error);
+        setGoogleError(detail.error);
         showErrorToast(detail.error);
       }
     };
@@ -421,6 +423,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     }
 
     setError(null);
+    setGoogleError(null);
     setInfoMessage(null);
 
     if (!isSupabaseConfigured || !supabase) {
@@ -430,6 +433,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
         hasSupabaseClient: Boolean(supabase),
       });
       setError(msg);
+      setGoogleError(msg);
       showErrorToast(msg);
       return;
     }
@@ -446,6 +450,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
         const msg = res.error || 'Google sign-in failed. Please try again.';
         console.error('[SPARK Google Sign-In Error]', msg);
         setError(msg);
+        setGoogleError(msg);
         showErrorToast(msg);
         setGoogleLoading(false);
       }
@@ -456,6 +461,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
           : 'Google sign-in failed. Please try again.';
       console.error('[SPARK Google Sign-In Error]', err);
       setError(msg);
+      setGoogleError(msg);
       showErrorToast(msg);
       setGoogleLoading(false);
     }
@@ -609,6 +615,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
             onClick={() => {
               setMode('login');
               setError(null);
+              setGoogleError(null);
               setInfoMessage(null);
             }}
             className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors ${
@@ -624,6 +631,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
             onClick={() => {
               setMode('signup');
               setError(null);
+              setGoogleError(null);
               setInfoMessage(null);
             }}
             className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors ${
@@ -917,11 +925,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
               <button
                 type="button"
                 onClick={() => void handleContinueWithGoogle()}
-                className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 text-zinc-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2.5"
+                className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 active:scale-[0.99] text-zinc-950 font-semibold text-sm transition-all flex items-center justify-center gap-2.5"
               >
-                <GoogleLogoIcon />
+                {googleLoading ? (
+                  <Loader2 className="h-4 w-4 animate-spin text-zinc-950 shrink-0" />
+                ) : (
+                  <GoogleLogoIcon />
+                )}
                 {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
               </button>
+              {googleError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
+                >
+                  <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                  <span>{googleError}</span>
+                </div>
+              )}
 
               <div className="flex items-center gap-3 text-[11px] text-zinc-500">
                 <div className="h-px flex-1 bg-zinc-800" />
@@ -980,7 +1001,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
               <button
                 type="submit"
-                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
+                disabled={sendingLink}
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] disabled:opacity-70 text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
               >
                 {sendingLink && <Loader2 className="h-4 w-4 animate-spin" />}
                 {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}
@@ -998,11 +1020,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
             <button
               type="button"
               onClick={() => void handleContinueWithGoogle()}
-              className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 text-zinc-950 font-semibold text-sm transition-colors flex items-center justify-center gap-2.5"
+              className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 active:scale-[0.99] text-zinc-950 font-semibold text-sm transition-all flex items-center justify-center gap-2.5"
             >
-              <GoogleLogoIcon />
+              {googleLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin text-zinc-950 shrink-0" />
+              ) : (
+                <GoogleLogoIcon />
+              )}
               {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
             </button>
+            {googleError && (
+              <div
+                role="alert"
+                className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
+              >
+                <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
+                <span>{googleError}</span>
+              </div>
+            )}
 
             <div className="flex items-center gap-3 text-[11px] text-zinc-500">
               <div className="h-px flex-1 bg-zinc-800" />
@@ -1068,7 +1103,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
               <button
                 type="submit"
-                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
+                disabled={sendingLink}
+                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] disabled:opacity-70 text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
               >
                 {sendingLink && <Loader2 className="h-4 w-4 animate-spin" />}
                 {sendingLink ? 'Sending Login Link...' : 'Send Login Link'}
