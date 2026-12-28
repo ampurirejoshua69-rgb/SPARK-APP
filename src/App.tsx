@@ -98,7 +98,6 @@ import {
   fetchVideoCommentsBatchFromSupabase,
   fetchVideoCommentsFromSupabase,
   fetchVideosFromSupabaseWithStatus,
-  completeSupabaseOAuthCallback,
   formatChatClockTime,
   getSupabaseAuthSession,
   isSupabaseConfigured,
@@ -140,7 +139,6 @@ import {
   upsertMessageReactionInSupabase,
   validateVideoFileForUpload,
 } from './lib/supabase';
-import { registerNativeAppUrlListener } from './lib/nativePlatform';
 import {
   CONNECTION_WEAK_TOAST_MESSAGE,
   handleSparkError,
@@ -192,8 +190,8 @@ import {
 import { SplashScreen } from './components/SplashScreen';
 import {
   AuthScreen,
-  clearPendingGoogleSignupDraft,
-  readPendingGoogleSignupDraft,
+  clearPendingSignupDraft,
+  readPendingSignupDraft,
 } from './components/AuthScreen';
 import {
   isGooglePhotoUrl,
@@ -1088,15 +1086,6 @@ export default function App() {
         }));
       }
     });
-    const unsubscribeNativeDeepLink = registerNativeAppUrlListener((url) => {
-      if (cancelled) return;
-      void completeSupabaseOAuthCallback(url).then((res) => {
-        if (!res.handled || res.ok) return;
-        const msg = res.error || 'Google sign-in could not be completed. Please try again.';
-        console.error('[SPARK Native OAuth Callback Error]', msg);
-        window.dispatchEvent(new CustomEvent('spark:oauth-error', { detail: { error: msg } }));
-      });
-    });
     const unsubscribeSupabaseAuth = onSupabaseAuthChange((event, session) => {
       if (cancelled) return;
       if (event === 'SIGNED_IN' && session) {
@@ -1142,7 +1131,6 @@ export default function App() {
     window.addEventListener('online', handleOnlineSync);
     return () => {
       cancelled = true;
-      unsubscribeNativeDeepLink();
       unsubscribeSupabaseAuth();
       unsubscribeNet();
       window.removeEventListener('online', handleOnlineSync);
@@ -2151,34 +2139,36 @@ export default function App() {
   ): Promise<string | null> => {
     const supaName = resolveSupabaseDisplayName(session.user);
     let resolvedMeta = metadata;
-    const pendingGoogleDraft = readPendingGoogleSignupDraft();
+    const pendingSignupDraft = readPendingSignupDraft();
     let existingProfile: Partial<User> | null = null;
 
-    if (pendingGoogleDraft && (pendingGoogleDraft.name || pendingGoogleDraft.avatarDataUrl || pendingGoogleDraft.role)) {
+    if (
+      pendingSignupDraft &&
+      (pendingSignupDraft.name || pendingSignupDraft.avatarDataUrl || pendingSignupDraft.role)
+    ) {
       let uploadedDraftAvatar: string | undefined;
-      if (pendingGoogleDraft.avatarDataUrl) {
+      if (pendingSignupDraft.avatarDataUrl) {
         const up = await uploadSignupProfilePicture(
-          pendingGoogleDraft.avatarDataUrl,
+          pendingSignupDraft.avatarDataUrl,
           session.user.id
         );
         if (up) uploadedDraftAvatar = up;
       }
       const saveRes = await saveSupabaseUserProfile({
-        name: pendingGoogleDraft.name || supaName,
-        country: pendingGoogleDraft.country || 'Uganda',
-        phone: pendingGoogleDraft.phone || '',
-        role: pendingGoogleDraft.role,
-        // Never fall back to Google photo; only save the user's picked picture
+        name: pendingSignupDraft.name || supaName,
+        country: pendingSignupDraft.country || 'Uganda',
+        phone: pendingSignupDraft.phone || '',
+        role: pendingSignupDraft.role,
         avatarUrl: uploadedDraftAvatar || undefined,
       });
       if (!saveRes.error) {
-        clearPendingGoogleSignupDraft();
+        clearPendingSignupDraft();
       }
       resolvedMeta = {
-        name: pendingGoogleDraft.name || undefined,
-        country: pendingGoogleDraft.country,
-        phone: pendingGoogleDraft.phone,
-        role: pendingGoogleDraft.role,
+        name: pendingSignupDraft.name || undefined,
+        country: pendingSignupDraft.country,
+        phone: pendingSignupDraft.phone,
+        role: pendingSignupDraft.role,
         ...(uploadedDraftAvatar ? { avatarUrl: uploadedDraftAvatar } : {}),
       };
     } else if (isSupabaseConfigured) {

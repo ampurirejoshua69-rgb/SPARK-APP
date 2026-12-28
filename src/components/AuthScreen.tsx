@@ -36,12 +36,10 @@ import {
 import {
   isSupabaseConfigured,
   signInWithSupabaseEmail,
-  signInWithSupabaseGoogle,
   signUpWithSupabaseEmail,
   supabase,
 } from '../lib/supabase';
 import { markPendingSignupPushPrompt } from '../lib/pushNotifications';
-import { getNativeAuthDiagnostics, onNativeAuthBrowserFinished } from '../lib/nativePlatform';
 import { CountryCode, UserRole } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -50,7 +48,7 @@ export interface AuthActionResult {
   info?: string | null;
 }
 
-export interface PendingGoogleSignupDraft {
+export interface PendingSignupDraft {
   name: string;
   country: CountryCode;
   phone: string;
@@ -58,74 +56,50 @@ export interface PendingGoogleSignupDraft {
   avatarDataUrl?: string;
 }
 
-const PENDING_GOOGLE_SIGNUP_KEY = 'spark_pending_google_signup_v1';
-const SHOW_GOOGLE_AUTH = false;
+const PENDING_SIGNUP_KEY = 'spark_pending_signup_v1';
 
-export function savePendingGoogleSignupDraft(draft: PendingGoogleSignupDraft): void {
+export function savePendingSignupDraft(draft: PendingSignupDraft): void {
   if (typeof window === 'undefined') return;
   try {
     const serialized = JSON.stringify(draft);
-    window.localStorage.setItem(PENDING_GOOGLE_SIGNUP_KEY, serialized);
-    window.sessionStorage.removeItem(PENDING_GOOGLE_SIGNUP_KEY);
+    window.localStorage.setItem(PENDING_SIGNUP_KEY, serialized);
+    window.sessionStorage.removeItem(PENDING_SIGNUP_KEY);
   } catch {
     // Ignore storage quota errors
   }
 }
 
-export function readPendingGoogleSignupDraft(): PendingGoogleSignupDraft | null {
+export function readPendingSignupDraft(): PendingSignupDraft | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw =
-      window.localStorage.getItem(PENDING_GOOGLE_SIGNUP_KEY) ||
-      window.sessionStorage.getItem(PENDING_GOOGLE_SIGNUP_KEY);
+      window.localStorage.getItem(PENDING_SIGNUP_KEY) ||
+      window.sessionStorage.getItem(PENDING_SIGNUP_KEY);
     if (!raw) return null;
-    return JSON.parse(raw) as PendingGoogleSignupDraft;
+    return JSON.parse(raw) as PendingSignupDraft;
   } catch {
     return null;
   }
 }
 
-export function clearPendingGoogleSignupDraft(): void {
+export function clearPendingSignupDraft(): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(PENDING_GOOGLE_SIGNUP_KEY);
-    window.sessionStorage.removeItem(PENDING_GOOGLE_SIGNUP_KEY);
+    window.localStorage.removeItem(PENDING_SIGNUP_KEY);
+    window.sessionStorage.removeItem(PENDING_SIGNUP_KEY);
   } catch {
     // Ignore storage errors
   }
 }
 
-export function readAndClearPendingGoogleSignupDraft(): PendingGoogleSignupDraft | null {
-  const draft = readPendingGoogleSignupDraft();
-  if (draft) clearPendingGoogleSignupDraft();
+export function readAndClearPendingSignupDraft(): PendingSignupDraft | null {
+  const draft = readPendingSignupDraft();
+  if (draft) clearPendingSignupDraft();
   return draft;
 }
 
 interface AuthScreenProps {
   savedAccountHint?: { name: string; handle: string; phone: string } | null;
-}
-
-function GoogleLogoIcon() {
-  return (
-    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="#EA4335"
-        d="M12 10.2v3.9h5.4c-.2 1.3-1.6 3.9-5.4 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.8 9.1-9.2 0-.6-.1-1.1-.2-1.6H12z"
-      />
-      <path
-        fill="#34A853"
-        d="M3.6 7.4l3.2 2.3C7.7 7.6 9.7 6 12 6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5c-3.7 0-6.9 2.1-8.4 4.9z"
-      />
-      <path
-        fill="#FBBC05"
-        d="M12 21.5c2.5 0 4.7-.8 6.3-2.3l-2.9-2.4c-.8.5-1.9.9-3.4.9-3.7 0-5.1-2.5-5.4-3.8l-3.2 2.4c1.6 3.1 4.8 5.2 8.6 5.2z"
-      />
-      <path
-        fill="#4285F4"
-        d="M21.1 12.3c0-.6-.1-1.1-.2-1.6H12v3.9h5.4c-.3 1.2-1 2.2-2 2.8l2.9 2.4c1.7-1.6 2.8-4 2.8-7.5z"
-      />
-    </svg>
-  );
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
@@ -140,7 +114,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
   const [telephone, setTelephone] = useState('+256 ');
   const [role, setRole] = useState<UserRole>('creator');
 
-  // Step 2 state (Optional profile picture + Phone number + Password + preserved Google OAuth)
+  // Step 2 state (Optional profile picture + Phone number + Password)
   const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [signupPhone, setSignupPhone] = useState('');
@@ -159,11 +133,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
 
   // Shared UI status
   const [error, setError] = useState<string | null>(null);
-  const [googleError, setGoogleError] = useState<string | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
 
   const errorToastTimerRef = useRef<number | null>(null);
   const countryBoxRef = useRef<HTMLDivElement | null>(null);
@@ -206,50 +178,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
     document.addEventListener('mousedown', onPointerDown);
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, []);
-
-  useEffect(() => {
-    const handleOAuthError = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ error?: string }>).detail;
-      setGoogleLoading(false);
-      if (detail?.error) {
-        setError(detail.error);
-        setGoogleError(detail.error);
-        showErrorToast(detail.error);
-      }
-    };
-    window.addEventListener('spark:oauth-error', handleOAuthError);
-    return () => {
-      window.removeEventListener('spark:oauth-error', handleOAuthError);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!googleLoading) return;
-    const safetyTimer = window.setTimeout(() => {
-      console.warn('[SPARK Google Auth] Resetting googleLoading after 10s safety timeout');
-      setGoogleLoading(false);
-    }, 10_000);
-    const unsubscribeBrowser = onNativeAuthBrowserFinished(() => {
-      console.log('[SPARK Google Auth] Native browser finished event received');
-      // Allow a brief grace window for the appUrlOpen OAuth callback to land
-      window.setTimeout(() => {
-        setGoogleLoading(false);
-      }, 1500);
-    });
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        window.setTimeout(() => {
-          setGoogleLoading(false);
-        }, 1800);
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      window.clearTimeout(safetyTimer);
-      unsubscribeBrowser();
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [googleLoading]);
 
   const stopCameraStream = () => {
     if (cameraStreamRef.current) {
@@ -410,7 +338,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
   const persistSignupDraftIfPresent = (normalizedPhoneOverride?: string) => {
     if (mode !== 'signup') return;
     markPendingSignupPushPrompt();
-    savePendingGoogleSignupDraft({
+    savePendingSignupDraft({
       name: name.trim(),
       country: country.trim() || 'Uganda',
       phone: (normalizedPhoneOverride || telephone).trim(),
@@ -420,69 +348,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
           ? avatarPreviewUrl
           : undefined,
     });
-  };
-
-  const handleContinueWithGoogle = async () => {
-    const diag = getNativeAuthDiagnostics();
-    console.log('[SPARK Google Auth] Button tapped: handleContinueWithGoogle()', {
-      mode,
-      signupStep,
-      googleLoading,
-      isSupabaseConfigured,
-      hasSupabaseClient: Boolean(supabase),
-      ...diag,
-    });
-
-    if (googleLoading) {
-      const msg = 'Google sign-in is already starting. Please wait a moment and try again.';
-      console.warn('[SPARK Google Auth] Tap ignored because googleLoading=true');
-      showErrorToast(msg);
-      return;
-    }
-
-    setError(null);
-    setGoogleError(null);
-    setInfoMessage(null);
-
-    if (!isSupabaseConfigured || !supabase) {
-      const msg = 'Google sign-in unavailable: Supabase configuration is missing.';
-      console.error('[SPARK Google Auth] Supabase not configured', {
-        isSupabaseConfigured,
-        hasSupabaseClient: Boolean(supabase),
-      });
-      setError(msg);
-      setGoogleError(msg);
-      showErrorToast(msg);
-      return;
-    }
-
-    setGoogleLoading(true);
-    try {
-      persistSignupDraftIfPresent();
-      const res = await signInWithSupabaseGoogle();
-      console.log('[SPARK Google Auth] signInWithSupabaseGoogle() result:', {
-        ok: res.ok,
-        hasError: Boolean(res.error),
-      });
-      if (!res.ok) {
-        const msg = res.error || 'Google sign-in failed. Please try again.';
-        console.error('[SPARK Google Sign-In Error]', msg);
-        setError(msg);
-        setGoogleError(msg);
-        showErrorToast(msg);
-        setGoogleLoading(false);
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Google sign-in failed. Please try again.';
-      console.error('[SPARK Google Sign-In Error]', err);
-      setError(msg);
-      setGoogleError(msg);
-      showErrorToast(msg);
-      setGoogleLoading(false);
-    }
   };
 
   const handlePhoneSignup = async (e?: React.FormEvent) => {
@@ -525,21 +390,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
         identifierKind: 'phone',
       });
       if (res.error) {
-        clearPendingGoogleSignupDraft();
+        clearPendingSignupDraft();
         console.error('[SPARK Phone Sign-Up Error]', res.error);
         setError(res.error);
         showErrorToast(res.error);
         return;
       }
       if (res.needsEmailConfirmation && !res.session) {
-        clearPendingGoogleSignupDraft();
+        clearPendingSignupDraft();
         const msg =
           "Account created, but email confirmation is enabled on Supabase. Disable 'Confirm email' in Supabase Auth settings for instant phone login.";
         setError(msg);
         showErrorToast(msg);
       }
     } catch (err) {
-      clearPendingGoogleSignupDraft();
+      clearPendingSignupDraft();
       const msg =
         err instanceof Error && err.message
           ? err.message
@@ -674,7 +539,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
             onClick={() => {
               setMode('login');
               setError(null);
-              setGoogleError(null);
               setInfoMessage(null);
             }}
             className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors ${
@@ -690,7 +554,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
             onClick={() => {
               setMode('signup');
               setError(null);
-              setGoogleError(null);
               setInfoMessage(null);
             }}
             className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors ${
@@ -980,39 +843,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
                 />
               </div>
 
-              {SHOW_GOOGLE_AUTH && (
-                <>
-                  {/* Real Google OAuth via Supabase (hidden for now, preserved) */}
-                  <button
-                    type="button"
-                    onClick={() => void handleContinueWithGoogle()}
-                    className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 active:scale-[0.99] text-zinc-950 font-semibold text-sm transition-all flex items-center justify-center gap-2.5"
-                  >
-                    {googleLoading ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-zinc-950 shrink-0" />
-                    ) : (
-                      <GoogleLogoIcon />
-                    )}
-                    {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
-                  </button>
-                  {googleError && (
-                    <div
-                      role="alert"
-                      className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
-                    >
-                      <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
-                      <span>{googleError}</span>
-                    </div>
-                  )}
-
-                  <div className="flex items-center gap-3 text-[11px] text-zinc-500">
-                    <div className="h-px flex-1 bg-zinc-800" />
-                    <span>or continue with phone</span>
-                    <div className="h-px flex-1 bg-zinc-800" />
-                  </div>
-                </>
-              )}
-
               <div>
                 <label className="block text-xs font-medium text-zinc-300 mb-1.5">
                   Phone number
@@ -1097,40 +927,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
           )
         ) : (
           /* ================= LOG IN FLOW (PHONE NUMBER OR EMAIL + PASSWORD) ================= */
-          <div className="space-y-4">
-            {SHOW_GOOGLE_AUTH && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void handleContinueWithGoogle()}
-                  className="w-full min-h-[46px] rounded-xl bg-white hover:bg-zinc-100 active:scale-[0.99] text-zinc-950 font-semibold text-sm transition-all flex items-center justify-center gap-2.5"
-                >
-                  {googleLoading ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-zinc-950 shrink-0" />
-                  ) : (
-                    <GoogleLogoIcon />
-                  )}
-                  {googleLoading ? 'Connecting to Google...' : 'Continue with Google'}
-                </button>
-                {googleError && (
-                  <div
-                    role="alert"
-                    className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
-                  >
-                    <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
-                    <span>{googleError}</span>
-                  </div>
-                )}
-
-                <div className="flex items-center gap-3 text-[11px] text-zinc-500">
-                  <div className="h-px flex-1 bg-zinc-800" />
-                  <span>or</span>
-                  <div className="h-px flex-1 bg-zinc-800" />
-                </div>
-              </>
-            )}
-
-            <form onSubmit={handlePhoneLogin} className="space-y-4">
+          <form onSubmit={handlePhoneLogin} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1.5">
                   Phone number or email
@@ -1227,7 +1024,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
                 SPARK will never share your information publicly.
               </p>
             </form>
-          </div>
         )}
 
         <div className="mt-6 pt-5 border-t border-zinc-900">
