@@ -159,6 +159,8 @@ public class MainActivity extends BridgeActivity {
             WebView webView = getBridge() != null ? getBridge().getWebView() : null;
             if (webView != null) {
                 WebSettings settings = webView.getSettings();
+                settings.setMediaPlaybackRequiresUserGesture(false);
+                settings.setDomStorageEnabled(true);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     settings.setAlgorithmicDarkeningAllowed(false);
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

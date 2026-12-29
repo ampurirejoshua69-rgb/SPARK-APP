@@ -103,52 +103,50 @@ export function warmFeedVideosBatch(
   const net = getNetworkConnectionInfo();
   if (!net.online) return;
 
-  const constrainNetwork = dataSaver || net.isSlow;
+  const constrainNetwork = dataSaver || net.isSlow || net.effectiveType !== '4g';
+
+  const currentVideo = videos[Math.max(0, startIndex)];
+  const nextVideo = videos[Math.max(0, startIndex + 1)];
+  if (currentVideo?.coverUrl) {
+    warmCoverImage(getLiteImageUrl(currentVideo.coverUrl, constrainNetwork));
+  }
+  if (nextVideo?.coverUrl) {
+    warmCoverImage(getLiteImageUrl(nextVideo.coverUrl, constrainNetwork));
+  } else if (nextVideo && !nextVideo.isVideoFile && nextVideo.mediaUrl) {
+    warmCoverImage(getLiteImageUrl(nextVideo.mediaUrl, constrainNetwork));
+  }
 
   if (constrainNetwork) {
-    const currentVideo = videos[Math.max(0, startIndex)];
-    const nextVideo = videos[Math.max(0, startIndex + 1)];
-    if (currentVideo?.coverUrl) {
-      warmCoverImage(getLiteImageUrl(currentVideo.coverUrl, true));
-    }
-    if (nextVideo?.coverUrl) {
-      warmCoverImage(getLiteImageUrl(nextVideo.coverUrl, true));
-    } else if (nextVideo && !nextVideo.isVideoFile && nextVideo.mediaUrl) {
-      warmCoverImage(getLiteImageUrl(nextVideo.mediaUrl, true));
-    }
     return;
   }
 
-  const endIndex = Math.min(videos.length, startIndex + count);
-  const slice = videos.slice(Math.max(0, startIndex), endIndex);
+  // Even on fast 4G, only warm covers for at most `count` cards (capped at 3)
+  // and warm at most 1 small head chunk for the single next video so we never
+  // waste user mobile data or starve the active video.
+  const coverEnd = Math.min(videos.length, startIndex + Math.min(3, count));
+  videos.slice(Math.max(0, startIndex), coverEnd).forEach((v) => warmCoverImage(v.coverUrl));
 
-  slice.forEach((v) => warmCoverImage(v.coverUrl));
+  if (
+    !nextVideo ||
+    !nextVideo.isVideoFile ||
+    !nextVideo.mediaUrl ||
+    isImageMediaUrl(nextVideo.mediaUrl)
+  ) {
+    return;
+  }
 
   const preferredQuality = getPreferredVideoQuality(dataSaver, net);
-  const chunkBytes = 655_359;
-  const videoUrls = slice
-    .filter((v) => v.isVideoFile && v.mediaUrl && !isImageMediaUrl(v.mediaUrl))
-    .map((v) => getVideoSourceForQuality(v, preferredQuality) || v.mediaUrl || '')
-    .filter(
-      (url) =>
-        Boolean(url) &&
-        !warmedMediaUrls.has(url) &&
-        !inFlightMediaUrls.has(url) &&
-        !brokenMediaUrls.has(url)
-    );
-
-  if (videoUrls.length === 0) return;
-
-  const concurrency = 2;
-  let cursor = 0;
-
-  const runNext = () => {
-    if (cursor >= videoUrls.length) return;
-    const url = videoUrls[cursor++];
-    void warmVideoHeadChunk(url, chunkBytes).finally(runNext);
-  };
-
-  for (let i = 0; i < Math.min(concurrency, videoUrls.length); i++) {
-    runNext();
+  const nextUrl = getVideoSourceForQuality(nextVideo, preferredQuality);
+  if (
+    !nextUrl ||
+    warmedMediaUrls.has(nextUrl) ||
+    inFlightMediaUrls.has(nextUrl) ||
+    brokenMediaUrls.has(nextUrl)
+  ) {
+    return;
   }
+
+  // Small 256 KB head chunk to start the next swipe smoothly without burning data
+  const chunkBytes = 262_143;
+  void warmVideoHeadChunk(nextUrl, chunkBytes);
 }

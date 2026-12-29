@@ -57,6 +57,7 @@ import {
   loadCachedFeedSnapshot,
   NetworkConnectionInfo,
   resolveEffectiveLiteMode,
+  runWithExponentialBackoff,
   saveCachedFeedSnapshot,
   saveDataSaverChoice,
   subscribeNetworkChange,
@@ -151,7 +152,6 @@ import {
   writeCachedSessionUser,
 } from './lib/appLaunch';
 import {
-  CONNECTION_WEAK_TOAST_MESSAGE,
   handleSparkError,
   reportConnectionWeak,
   showNetworkStatusToast,
@@ -170,6 +170,7 @@ import {
   ChatMessage,
   ChatThread,
   CoinPackage,
+  CommentItem,
   CountryCode,
   CreatorReview,
   CropAspect,
@@ -367,7 +368,13 @@ export default function App() {
   );
   const [state, setState] = useState<AppState>(() => {
     const local = loadAppState();
-    const cachedFeed = local.videos.length === 0 ? loadCachedFeedSnapshot() : [];
+    const cachedFeed = loadCachedFeedSnapshot();
+    const mergedVideos =
+      cachedFeed.length > 0 && local.videos.length === 0
+        ? cachedFeed
+        : cachedFeed.length > local.videos.length
+        ? cachedFeed
+        : local.videos;
     const pendingUpdate = isPendingUpdateLogin();
     const hasPersistedSession =
       !pendingUpdate && (hasStoredSupabaseSessionToken() || Boolean(getAuthToken()));
@@ -382,7 +389,7 @@ export default function App() {
     return {
       ...local,
       users: restoredUsers,
-      videos: cachedFeed.length > 0 ? cachedFeed : local.videos,
+      videos: mergedVideos,
       currentUserId: restoredUserId,
       adminEmail: getAdminToken() ? local.adminEmail : null,
     };
@@ -487,6 +494,7 @@ export default function App() {
   const pendingUpdateLoginRef = useRef<boolean>(isPendingUpdateLogin());
   const updateSignOutDoneRef = useRef<boolean>(!isPendingUpdateLogin());
   const usersRef = useRef<User[]>([]);
+  const videosCountRef = useRef<number>(0);
   const backgroundUploadsRef = useRef<BackgroundUploadJob[]>([]);
   const dataSaverRef = useRef<boolean>(false);
   const sessionLoggedRef = useRef(false);
@@ -500,6 +508,7 @@ export default function App() {
   activeTabRef.current = activeTab;
   currentUserIdRef.current = state.currentUserId;
   usersRef.current = state.users;
+  videosCountRef.current = state.videos.length;
   backgroundUploadsRef.current = backgroundUploads;
 
   useEffect(() => {
@@ -750,27 +759,67 @@ export default function App() {
       window.clearTimeout(videoSyncRetryTimerRef.current);
       videoSyncRetryTimerRef.current = null;
     }
+
+    const hasCachedVideos = () =>
+      videosCountRef.current > 0 || loadCachedFeedSnapshot().length > 0;
+
+    // Rule: Show full-screen Connection weak overlay ONLY if navigator.onLine is false
+    // AND there is no cached feed, OR Supabase feed fetch fails after 3 retries with backoff.
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setVideosError(CONNECTION_WEAK_TOAST_MESSAGE);
+      if (hasCachedVideos()) {
+        setVideosError(null);
+        showNetworkStatusToast('Offline — showing cached videos');
+      } else {
+        setVideosError('Connection weak. Please tap Refresh to retry.');
+      }
       setVideosLoading(false);
       return;
     }
+
     setVideosLoading(true);
     let syncFailed = false;
     try {
-      const [feedRes, userRes] = await Promise.all([
-        fetchVideosFromSupabaseWithStatus(60),
-        userId ? fetchUserVideosFromSupabase(userId, 100) : Promise.resolve({ videos: [], error: null }),
-      ]);
-      const combinedError = userRes.error || feedRes.error || null;
-      if (combinedError) {
-        syncFailed = true;
-        setVideosError(CONNECTION_WEAK_TOAST_MESSAGE);
-        console.error('[SPARK Video Sync]', combinedError);
-      } else {
-        videoSyncRetryAttemptRef.current = 0;
-        setVideosError(null);
-      }
+      const fetchOnceWithTimeout = async () => {
+        let timeoutId: number | null = null;
+        try {
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            timeoutId = window.setTimeout(() => {
+              reject(new Error('Feed request timed out after 15s'));
+            }, 15_000);
+          });
+          const result = await Promise.race([
+            Promise.all([
+              fetchVideosFromSupabaseWithStatus(60),
+              userId
+                ? fetchUserVideosFromSupabase(userId, 100)
+                : Promise.resolve({ videos: [], error: null }),
+            ]),
+            timeoutPromise,
+          ]);
+          const [feedRes, userRes] = result;
+          if (feedRes.error && feedRes.videos.length === 0) {
+            throw new Error(feedRes.error);
+          }
+          if (userRes.error) {
+            console.warn('[SPARK Video Sync] Secondary user videos query skipped:', userRes.error);
+          }
+          return result;
+        } finally {
+          if (timeoutId !== null) window.clearTimeout(timeoutId);
+        }
+      };
+
+      const [feedRes, userRes] = await runWithExponentialBackoff(fetchOnceWithTimeout, {
+        maxRetries: 3,
+        baseDelayMs: 1500,
+        onRetry: (attempt) => {
+          console.warn(`[SPARK Video Sync] Retrying feed fetch (${attempt}/3)...`);
+        },
+      });
+
+      videoSyncRetryAttemptRef.current = 0;
+      setVideosError(null);
+
       const mergedRemote: VideoPost[] = [];
       const seenRemoteIds = new Set<string>();
       for (const rv of [...userRes.videos, ...feedRes.videos]) {
@@ -780,8 +829,13 @@ export default function App() {
       }
       if (mergedRemote.length > 0) {
         const videoIds = mergedRemote.map((rv) => rv.id).filter(Boolean);
-        const batchRes = await fetchVideoCommentsBatchFromSupabase(videoIds, userId);
-        const commentsByVideoId = batchRes.error ? null : batchRes.byVideoId;
+        let commentsByVideoId: Record<string, CommentItem[]> | null = null;
+        try {
+          const batchRes = await fetchVideoCommentsBatchFromSupabase(videoIds, userId);
+          commentsByVideoId = batchRes.error ? null : batchRes.byVideoId;
+        } catch {
+          commentsByVideoId = null;
+        }
         setState((prev) => {
           const remoteById = new Map(mergedRemote.map((rv) => [rv.id, rv]));
           const updatedExisting = prev.videos.map((ev) => {
@@ -814,14 +868,20 @@ export default function App() {
       }
     } catch (err) {
       syncFailed = true;
-      setVideosError(CONNECTION_WEAK_TOAST_MESSAGE);
-      console.error('[SPARK Video Sync]', err);
+      console.error('[SPARK Video Sync] Failed after 3 retries:', err);
+      if (hasCachedVideos()) {
+        // Keep cached feed visible and playable; show small toast only.
+        setVideosError(null);
+        showNetworkStatusToast('Weak network — showing cached videos');
+      } else {
+        setVideosError('Connection weak. Please tap Refresh to retry.');
+      }
     } finally {
       setVideosLoading(false);
-      if (syncFailed && typeof window !== 'undefined') {
-        const attempt = Math.min(4, videoSyncRetryAttemptRef.current);
+      if (syncFailed && typeof window !== 'undefined' && navigator.onLine) {
+        const attempt = Math.min(3, videoSyncRetryAttemptRef.current);
         videoSyncRetryAttemptRef.current += 1;
-        const delayMs = Math.min(30_000, 2000 * Math.pow(2, attempt));
+        const delayMs = Math.min(30_000, 15_000 * Math.pow(2, attempt));
         videoSyncRetryTimerRef.current = window.setTimeout(() => {
           videoSyncRetryTimerRef.current = null;
           void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
@@ -1205,6 +1265,7 @@ export default function App() {
     };
     const handleOnlineSync = () => {
       setNetworkInfo(getNetworkConnectionInfo());
+      setVideosError(null);
       void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
       if (currentUserIdRef.current && currentUserIdRef.current !== 'user-demo') {
         void refreshUserWallet(currentUserIdRef.current, false);
@@ -7041,6 +7102,7 @@ export default function App() {
             videosLoading={videosLoading}
             videosError={videosError}
             onRetryLoadVideos={() => void loadRemoteVideosFromSupabase(currentUser.id)}
+            onVideoReady={() => setVideosError(null)}
             activeStatusVideos={activeStatusVideos}
             activeStatusUserIds={activeStatusUserIds}
             onOpenStatus={(uid) => setStatusViewerUserId(uid)}

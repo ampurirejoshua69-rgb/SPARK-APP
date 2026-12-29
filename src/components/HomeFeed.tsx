@@ -48,7 +48,7 @@ import {
   trimVideoToMaxDuration,
 } from '../lib/mediaCompression';
 import { UserAvatar } from './UserAvatar';
-import { getCloudinary480pFallbackUrl, isCloudinaryUrl, isImageMediaUrl } from '../lib/cloudinary';
+import { ensureHttpsMediaUrl, isCloudinaryUrl, isImageMediaUrl } from '../lib/cloudinary';
 import { getCountryFlag } from '../lib/currency';
 import { reportConnectionWeak } from '../lib/friendlyErrors';
 import {
@@ -72,6 +72,7 @@ import {
   warmFeedVideosBatch,
 } from '../lib/videoPreloader';
 import {
+  getCloudinaryQualityVideoUrl,
   getLiteImageUrl,
   getNetworkConnectionInfo,
   getPreferredVideoQuality,
@@ -180,6 +181,7 @@ interface HomeFeedProps {
   videosLoading?: boolean;
   videosError?: string | null;
   onRetryLoadVideos?: () => void;
+  onVideoReady?: () => void;
   dataSaver?: boolean;
   liteBadgeLabel?: string | null;
   tapToPlayVideos?: boolean;
@@ -250,6 +252,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   videosLoading = false,
   videosError = null,
   onRetryLoadVideos,
+  onVideoReady,
   dataSaver = false,
   liteBadgeLabel = null,
   tapToPlayVideos = false,
@@ -263,8 +266,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   onEnablePush,
 }) => {
   const [feedTab, setFeedTab] = useState<FeedTab>('for-you');
-  // Play videos with sound by default (no mute toggle on the feed).
-  const [feedMuted, setFeedMuted] = useState(false);
+  // Autoplay muted for reliable playback on mobile and poor networks.
+  const [feedMuted, setFeedMuted] = useState(true);
   const [pausedIds, setPausedIds] = useState<Record<string, boolean>>({});
   const [networkInfo, setNetworkInfo] = useState<NetworkConnectionInfo>(() =>
     getNetworkConnectionInfo()
@@ -338,7 +341,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const fiveSecTriggeredRef = useRef<Set<string>>(new Set());
   const tenSecTriggeredRef = useRef<Set<string>>(new Set());
   const pausedIdsRef = useRef<Record<string, boolean>>({});
-  const feedMutedRef = useRef<boolean>(false);
+  const feedMutedRef = useRef<boolean>(true);
   const lastVideoTimeRef = useRef<Record<string, number>>({});
   const activeVideoIdRef = useRef<string | null>(activeVideoId);
   const modalBlockingRef = useRef<boolean>(false);
@@ -945,7 +948,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       resolvedActiveId ? list.findIndex((v) => v.id === resolvedActiveId) : 0
     );
     const lowBandwidth = dataSaver || isSlowNetworkConnection();
-    warmFeedVideosBatch(list, idx, lowBandwidth ? 3 : 8, lowBandwidth);
+    warmFeedVideosBatch(list, idx, lowBandwidth ? 2 : 3, lowBandwidth);
   }, [feedTab, visibleVideoIdsKey, resolvedActiveId, dataSaver]);
 
   // Auto-append infinite feed cycles well before reaching bottom
@@ -1085,7 +1088,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     }, 3000);
   };
 
-  const triggerVideoRetry = (cardId: string, videoObj: VideoPost) => {
+  const triggerVideoRetry = (
+    cardId: string,
+    videoObj: VideoPost,
+    options?: { fromWatchdog?: boolean }
+  ) => {
     if (unavailableIds[cardId]) return;
     const rawUrl = videoObj.mediaUrl;
     if (!rawUrl || isImageMediaUrl(rawUrl)) return;
@@ -1093,6 +1100,18 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     // Never tear down or reload a video that is already playing or has frames buffered.
     const existingEl = videoRefs.current[cardId];
     if (existingEl && (!existingEl.paused || existingEl.currentTime > 0 || existingEl.readyState >= 2)) {
+      return;
+    }
+
+    // If offline, keep the card visible on its poster and do not auto-skip through the feed.
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+      return;
+    }
+
+    // If triggered by watchdog while the browser is still actively downloading, let it finish
+    // instead of resetting the download from byte 0 (saves data & avoids false errors on 2G/3G).
+    if (options?.fromWatchdog && existingEl && existingEl.networkState === 2) {
       return;
     }
 
@@ -1109,8 +1128,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       window.clearTimeout(retryTimersRef.current[cardId]);
     }
 
-    const fallback480Url =
-      videoObj.fallbackMediaUrl || getCloudinary480pFallbackUrl(rawUrl);
+    const activeTier =
+      cardQualityMap[cardId] || getPreferredVideoQuality(dataSaver, getNetworkConnectionInfo());
+    const optimizedCurrent = getVideoSourceForQuality(videoObj, activeTier);
+    const optimized360Url = getCloudinaryQualityVideoUrl(rawUrl, '360p');
 
     retryTimersRef.current[cardId] = window.setTimeout(() => {
       const elCheck = videoRefs.current[cardId];
@@ -1119,15 +1140,26 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         return;
       }
 
-      const currentSrc = retrySrcMap[cardId] || rawUrl;
-      let nextSrc = rawUrl;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+        return;
+      }
 
-      // On first retry, immediately try the 480p Cloudinary fallback version if available
-      if (fallback480Url && currentSrc !== fallback480Url) {
-        nextSrc = fallback480Url;
-      } else if (rawUrl && !rawUrl.startsWith('blob:') && !rawUrl.startsWith('data:')) {
-        const sep = rawUrl.includes('?') ? '&' : '?';
-        nextSrc = `${rawUrl}${sep}_r=${attempt}`;
+      const currentSrc = retrySrcMap[cardId] || optimizedCurrent || ensureHttpsMediaUrl(rawUrl);
+      let nextSrc = currentSrc;
+
+      // Step down to optimized w_360 for Cloudinary URLs; never fall back to raw 1080p!
+      if (optimized360Url && currentSrc !== optimized360Url && !currentSrc.includes('w_360')) {
+        nextSrc = optimized360Url;
+      } else {
+        const baseForRetry = optimized360Url || optimizedCurrent || ensureHttpsMediaUrl(rawUrl);
+        if (baseForRetry && !baseForRetry.startsWith('blob:') && !baseForRetry.startsWith('data:')) {
+          const cleanBase = baseForRetry.replace(/([?&])_r=\d+(&?)/, (_, p1, p2) =>
+            p2 ? p1 : ''
+          );
+          const sep = cleanBase.includes('?') ? '&' : '?';
+          nextSrc = `${cleanBase}${sep}_r=${attempt}`;
+        }
       }
 
       if (nextSrc !== currentSrc) {
@@ -1144,6 +1176,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           el.muted = feedMutedRef.current;
           el.play().catch(() => {
             el.muted = true;
+            feedMutedRef.current = true;
             setFeedMuted(true);
             soundEngine.setMuted(true);
             el.play().catch(() => {});
@@ -1152,10 +1185,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           // Ignore transient retry error
         }
       }
-    }, 900);
+    }, 1200);
   };
 
-  // Watchdog: only recover if an active video never loaded initial frames at all
+  // Watchdog: only recover if an active video stalls before loading initial frames for >18s
   useEffect(() => {
     const currentId = resolvedActiveId;
     if (!currentId || feedTab === 'live' || isSplashVisible) return;
@@ -1170,9 +1203,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       const el = videoRefs.current[currentId];
       if (!el) return;
       if (el.readyState < 2 && el.currentTime === 0 && el.paused) {
-        triggerVideoRetry(currentId, targetVideo);
+        triggerVideoRetry(currentId, targetVideo, { fromWatchdog: true });
       }
-    }, 6000);
+    }, 18_000);
 
     return () => {
       window.clearTimeout(watchdog);
@@ -2587,9 +2620,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
               );
               const isActiveCard = index === currentIndex;
               const lowBandwidth = dataSaver || isSlowNetworkConnection();
-              const isInPreloadWindow = lowBandwidth
-                ? index === currentIndex
-                : index === currentIndex || index === currentIndex + 1;
+              const isNextCard = index === currentIndex + 1;
               const isActualVideo = Boolean(video.isVideoFile) && !isImageMediaUrl(video.mediaUrl);
               const isInMountWindow =
                 index >= currentIndex - 1 && index <= currentIndex + (lowBandwidth ? 1 : 2);
@@ -2652,12 +2683,15 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           <video
                             ref={getVideoRefSetter(video.id)}
                             src={activeSrc}
-                            poster={liteThumbSrc || video.coverUrl}
+                            poster={
+                              liteThumbSrc ||
+                              (video.coverUrl ? ensureHttpsMediaUrl(video.coverUrl) : undefined)
+                            }
                             autoPlay={isActiveCard && !isPaused && !modalBlocking}
                             loop
                             muted={feedMuted}
                             playsInline
-                            preload={isActiveCard ? 'auto' : 'none'}
+                            preload={isActiveCard ? 'auto' : isNextCard ? 'metadata' : 'none'}
                             onLoadedMetadata={(e) => {
                               const seekRestore = pendingSeekTimeRef.current[video.id];
                               if (typeof seekRestore === 'number' && seekRestore > 0) {
@@ -2720,6 +2754,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             onCanPlay={(e) => {
                               retryAttemptsRef.current[video.id] = 0;
                               clearCardRecoveryTimers(video.id);
+                              onVideoReady?.();
                               setRetryingIds((prev) =>
                                 prev[video.id] ? { ...prev, [video.id]: false } : prev
                               );
@@ -2749,6 +2784,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             onPlaying={() => {
                               retryAttemptsRef.current[video.id] = 0;
                               clearCardRecoveryTimers(video.id);
+                              onVideoReady?.();
                               setRetryingIds((prev) =>
                                 prev[video.id] ? { ...prev, [video.id]: false } : prev
                               );
@@ -2820,7 +2856,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                               }
                             }}
                             onError={() => {
-                              if (activeVideoIdRef.current === video.id) {
+                              const activeNow =
+                                activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
+                              if (activeNow === video.id) {
                                 triggerVideoRetry(video.id, video);
                               }
                             }}
@@ -2942,24 +2980,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       {/* Bottom Caption Readability Scrim */}
                       <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/55 to-transparent pointer-events-none" />
 
-                      {/* Retrying / Weak-Network Adaptive Buffering Overlay */}
+                      {/* Small non-blocking buffering spinner only (never a full-screen Connection weak overlay) */}
                       {isActualVideo && (isRetrying || bufferingIds[video.id]) && !isUnavailable && !isPaused && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none bg-black/35">
-                          {isRetrying && video.coverUrl && (
-                            <img
-                              src={video.coverUrl}
-                              alt={video.title}
-                              className="absolute inset-0 h-full w-full object-cover opacity-50"
-                              referrerPolicy="no-referrer"
-                            />
-                          )}
-                          <div className="relative z-10 px-4 py-2 rounded-full bg-black/80 border border-white/15 flex items-center gap-2 text-xs font-semibold text-white">
-                            <Loader2 className="h-4 w-4 animate-spin text-[#A78BFA]" />
-                            <span>
-                              {bufferingIds[video.id] && (dataSaver || networkInfo.isSlow)
-                                ? 'Weak network · optimizing...'
-                                : 'Loading video...'}
-                            </span>
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
+                          <div className="h-10 w-10 rounded-full bg-black/55 backdrop-blur-sm border border-white/15 flex items-center justify-center">
+                            <Loader2 className="h-5 w-5 animate-spin text-[#A78BFA]" />
                           </div>
                         </div>
                       )}

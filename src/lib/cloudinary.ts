@@ -40,19 +40,35 @@ export function isImageMediaUrl(url?: string | null): boolean {
   return /\.(jpg|jpeg|png|webp|gif|svg|bmp|avif)$/i.test(clean);
 }
 
+export function ensureHttpsMediaUrl(url: string): string {
+  if (/^http:\/\/(res\.cloudinary\.com|[a-z0-9-]+\.supabase\.co)\//i.test(url)) {
+    return url.replace(/^http:\/\//i, 'https://');
+  }
+  return url;
+}
+
 /**
- * Given a Cloudinary video URL, build a universal 480p MP4 H.264 fallback URL.
- * Also supports converting standard Cloudinary video URLs with existing transforms.
+ * Given a Cloudinary video URL, build an optimized w_480 delivery URL
+ * (`f_auto,q_auto:eco,w_480,c_limit`) so the feed never loads original 1080p files.
+ * Non-Cloudinary URLs (such as legacy Supabase Storage videos) return null so callers
+ * fall back to the original URL unchanged.
  */
 export function getCloudinary480pFallbackUrl(url?: string | null): string | null {
   if (!url || !isCloudinaryUrl(url)) return null;
   if (!/\/video\/upload\//i.test(url)) return null;
-  // Already has h_480 fallback transform
-  if (/\/video\/upload\/[^/]*h_480/i.test(url)) return url;
+  const safeUrl = ensureHttpsMediaUrl(url);
+  // Avoid stacking duplicate transforms if already optimized
+  if (/\/video\/upload\/[^/]*f_auto,q_auto:eco,w_(360|480),c_limit/i.test(safeUrl)) {
+    return safeUrl.replace(
+      /\/video\/upload\/[^/]*f_auto,q_auto:eco,w_360,c_limit/i,
+      '/video/upload/f_auto,q_auto:eco,w_480,c_limit'
+    );
+  }
+  if (/\/video\/upload\/[^/]*(w_480|w_360),c_limit/i.test(safeUrl)) return safeUrl;
 
-  const replaced = url.replace(
+  const replaced = safeUrl.replace(
     /\/video\/upload\//i,
-    '/video/upload/h_480,c_limit,q_auto:good,vc_h264,f_mp4/'
+    '/video/upload/f_auto,q_auto:eco,w_480,c_limit/'
   );
   // Ensure .mp4 extension at end for maximum mobile/WebView compatibility
   const [base, query] = replaced.split('?');
@@ -63,7 +79,9 @@ export function getCloudinary480pFallbackUrl(url?: string | null): string | null
 export function getCloudinaryVideoPosterUrl(url?: string | null): string | null {
   if (!url || !isCloudinaryUrl(url)) return null;
   if (!/\/video\/upload\//i.test(url)) return null;
-  const withTransform = url.replace(
+  const safeUrl = ensureHttpsMediaUrl(url);
+  if (/\/video\/upload\/[^/]*f_jpg/i.test(safeUrl)) return safeUrl;
+  const withTransform = safeUrl.replace(
     /\/video\/upload\//i,
     '/video/upload/so_0.3,h_640,c_limit,q_auto,f_jpg/'
   );

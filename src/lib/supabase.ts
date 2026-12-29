@@ -590,6 +590,7 @@ export async function uploadAndNormalizeVideoToServer(
 }
 
 import {
+  ensureHttpsMediaUrl,
   getCloudinary480pFallbackUrl,
   getCloudinaryVideoPosterUrl,
   isCloudinaryUrl,
@@ -1416,7 +1417,7 @@ function mapSupabaseVideoRows(
       return true;
     })
     .map((row) => {
-      const resolvedUrl = (row.secure_url || row.video_url || '').trim();
+      const resolvedUrl = ensureHttpsMediaUrl((row.secure_url || row.video_url || '').trim());
       let tags: string[] = ['#spark'];
       if (Array.isArray(row.hashtags)) {
         tags = row.hashtags;
@@ -1435,10 +1436,11 @@ function mapSupabaseVideoRows(
         (row.title && row.title.trim()) ||
         (row.caption && row.caption.trim().slice(0, 60)) ||
         'SPARK Video';
-      const resolvedThumb =
+      const rawThumb =
         (row.thumbnail_url && row.thumbnail_url.trim()) ||
         (row.cover_url && row.cover_url.trim()) ||
         (!isImg ? getCloudinaryVideoPosterUrl(resolvedUrl) || undefined : undefined);
+      const resolvedThumb = rawThumb ? ensureHttpsMediaUrl(rawThumb) : undefined;
 
       return {
         id: row.id,
@@ -1484,7 +1486,27 @@ export async function fetchVideosFromSupabaseWithStatus(
 ): Promise<{ videos: VideoPost[]; error: string | null }> {
   if (!supabase) return { videos: [], error: 'Supabase is not configured.' };
   try {
-    const soundsRes = await fetchSoundsFromSupabase(60);
+    // Run optional sounds lookup in parallel with a short timeout so a slow sounds table
+    // never stalls or breaks the main video feed.
+    const soundsPromise = new Promise<SoundTrack[]>((resolve) => {
+      let done = false;
+      const finish = (items: SoundTrack[]) => {
+        if (done) return;
+        done = true;
+        resolve(items);
+      };
+      const timer = setTimeout(() => finish([]), 4000);
+      fetchSoundsFromSupabase(60)
+        .then((items) => {
+          clearTimeout(timer);
+          finish(Array.isArray(items) ? items : []);
+        })
+        .catch(() => {
+          clearTimeout(timer);
+          finish([]);
+        });
+    });
+
     const runSelect = async (cols: string) => {
       let query = supabase!
         .from('videos')
@@ -1510,7 +1532,11 @@ export async function fetchVideosFromSupabaseWithStatus(
 
     let useCountry = !isMissingColumnCached('videos.country');
     let useCloudMeta = !isMissingColumnCached('videos.cloudinary_meta');
-    let res = await runSelect(buildSelectCols(useCountry, useCloudMeta));
+    const [soundsRes, initialRes] = await Promise.all([
+      soundsPromise,
+      runSelect(buildSelectCols(useCountry, useCloudMeta)),
+    ]);
+    let res = initialRes;
 
     if (
       useCloudMeta &&

@@ -1,5 +1,10 @@
 import { VideoPost } from '../types';
-import { getCloudinary480pFallbackUrl, isCloudinaryUrl, isImageMediaUrl } from './cloudinary';
+import {
+  ensureHttpsMediaUrl,
+  getCloudinary480pFallbackUrl,
+  isCloudinaryUrl,
+  isImageMediaUrl,
+} from './cloudinary';
 
 export type NetworkEffectiveType = 'slow-2g' | '2g' | '3g' | '4g' | 'unknown';
 export type VideoQualityTier = '240p' | '360p' | '480p' | 'original';
@@ -114,23 +119,18 @@ export function getPreferredVideoQuality(
   liteMode: boolean,
   netInfo: NetworkConnectionInfo = getNetworkConnectionInfo()
 ): VideoQualityTier {
-  if (liteMode) {
-    if (!netInfo.online || netInfo.effectiveType === 'slow-2g' || netInfo.effectiveType === '2g') {
-      return '240p';
-    }
+  if (
+    !netInfo.online ||
+    netInfo.effectiveType === 'slow-2g' ||
+    netInfo.effectiveType === '2g'
+  ) {
     return '360p';
   }
-  if (netInfo.isSlow) {
-    return netInfo.effectiveType === '3g' ? '360p' : '240p';
+  if (liteMode) {
+    return '360p';
   }
-  if (
-    netInfo.effectiveType === '4g' &&
-    netInfo.downlinkMbps !== undefined &&
-    netInfo.downlinkMbps < 1.5
-  ) {
-    return '480p';
-  }
-  return 'original';
+  // Never request original 1080p in feed; cap at optimized w_480 delivery.
+  return '480p';
 }
 
 export function getCloudinaryQualityVideoUrl(
@@ -138,24 +138,41 @@ export function getCloudinaryQualityVideoUrl(
   quality: VideoQualityTier
 ): string | null {
   if (!url) return null;
-  if (quality === 'original') return url;
-  if (quality === '480p') return getCloudinary480pFallbackUrl(url);
   if (!isCloudinaryUrl(url) || !/\/video\/upload\//i.test(url)) return null;
 
-  const transform =
-    quality === '240p'
-      ? '/video/upload/h_240,c_limit,q_auto:low,vc_h264,f_mp4/'
-      : '/video/upload/h_360,c_limit,q_auto:eco,vc_h264,f_mp4/';
+  const safeUrl = ensureHttpsMediaUrl(url);
 
-  const replaced = url.replace(/\/video\/upload\//i, transform);
-  const [base, query] = replaced.split('?');
-  const mp4Base = base.replace(/\.(webm|mov|mkv|avi|3gp|m4v)$/i, '.mp4');
-  return query ? `${mp4Base}?${query}` : mp4Base;
+  // Avoid double-inserting transforms if already transformed
+  if (/\/video\/upload\/[^/]*f_auto,q_auto:eco,w_(360|480),c_limit/i.test(safeUrl)) {
+    if (quality === '360p' || quality === '240p') {
+      return safeUrl.replace(
+        /\/video\/upload\/[^/]*f_auto,q_auto:eco,w_480,c_limit/i,
+        '/video/upload/f_auto,q_auto:eco,w_360,c_limit'
+      );
+    }
+    return safeUrl.replace(
+      /\/video\/upload\/[^/]*f_auto,q_auto:eco,w_360,c_limit/i,
+      '/video/upload/f_auto,q_auto:eco,w_480,c_limit'
+    );
+  }
+
+  if (quality === '360p' || quality === '240p') {
+    const replaced = safeUrl.replace(
+      /\/video\/upload\//i,
+      '/video/upload/f_auto,q_auto:eco,w_360,c_limit/'
+    );
+    const [base, query] = replaced.split('?');
+    const mp4Base = base.replace(/\.(webm|mov|mkv|avi|3gp|m4v)$/i, '.mp4');
+    return query ? `${mp4Base}?${query}` : mp4Base;
+  }
+
+  // Default optimized delivery (including if 'original' is passed) -> never load 1080p in feed.
+  return getCloudinary480pFallbackUrl(safeUrl);
 }
 
 export function getCloudinaryAudioOnlyUrl(url?: string | null): string | null {
   if (!url || !isCloudinaryUrl(url) || !/\/video\/upload\//i.test(url)) return null;
-  const replaced = url.replace(/\/video\/upload\//i, '/video/upload/f_mp3,q_auto:low/');
+  const replaced = ensureHttpsMediaUrl(url).replace(/\/video\/upload\//i, '/video/upload/f_mp3,q_auto:low/');
   const [base, query] = replaced.split('?');
   const mp3Base = base.replace(/\.(mp4|webm|mov|mkv|avi|3gp|m4v)$/i, '.mp3');
   return query ? `${mp3Base}?${query}` : mp3Base;
@@ -165,14 +182,12 @@ export function getVideoSourceForQuality(
   video: Pick<VideoPost, 'mediaUrl' | 'fallbackMediaUrl'>,
   quality: VideoQualityTier
 ): string {
-  if (!video.mediaUrl) return '';
-  if (quality === 'original') return video.mediaUrl;
+  if (!video.mediaUrl) return video.fallbackMediaUrl ? ensureHttpsMediaUrl(video.fallbackMediaUrl) : '';
   const transformed = getCloudinaryQualityVideoUrl(video.mediaUrl, quality);
   if (transformed) return transformed;
-  if ((quality === '240p' || quality === '360p' || quality === '480p') && video.fallbackMediaUrl) {
-    return video.fallbackMediaUrl;
-  }
-  return video.mediaUrl;
+  // Legacy non-Cloudinary videos (e.g., Supabase Storage) keep playing with fallback support
+  if (video.fallbackMediaUrl) return ensureHttpsMediaUrl(video.fallbackMediaUrl);
+  return ensureHttpsMediaUrl(video.mediaUrl);
 }
 
 export function getLiteImageUrl(url: string | undefined | null, liteMode: boolean): string {
