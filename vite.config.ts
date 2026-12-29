@@ -19,10 +19,22 @@ export default defineConfig(({mode}) => {
     process.env.SUPABASE_ANON_KEY ||
     '';
 
+  const pkgVersion = (() => {
+    try {
+      const pkgRaw = fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8');
+      const pkg = JSON.parse(pkgRaw) as { version?: string };
+      return String(pkg.version || '1.0.0');
+    } catch {
+      return '1.0.0';
+    }
+  })();
+  const appVersion = env.VITE_SPARK_APP_VERSION || process.env.VITE_SPARK_APP_VERSION || pkgVersion;
+
   return {
     define: {
       __SPARK_SUPABASE_URL__: JSON.stringify(supabaseUrl),
       __SPARK_SUPABASE_KEY__: JSON.stringify(supabaseKey),
+      __SPARK_APP_VERSION__: JSON.stringify(appVersion),
     },
     plugins: [
       react({ refreshExclude: [/./] }),

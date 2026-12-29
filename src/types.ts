@@ -267,6 +267,10 @@ export interface VideoPost {
   repostedByIds?: string[];
   duetFromCreatorHandle?: string;
   fileSizeBytes?: number;
+  cloudinaryPublicId?: string;
+  durationSec?: number;
+  videoWidth?: number;
+  videoHeight?: number;
 }
 
 export interface PostSubmitResult {
@@ -313,6 +317,10 @@ export interface PostVideoPayload {
   onProgress?: (pct: number, stageLabel?: string) => void;
   preUploadedVideoUrl?: string;
   preUploadedCoverUrl?: string;
+  preUploadedPublicId?: string;
+  durationSec?: number;
+  videoWidth?: number;
+  videoHeight?: number;
   liteMode?: boolean;
 }
 
@@ -331,6 +339,10 @@ export interface BackgroundUploadJob {
   errorMessage?: string;
   preUploadedVideoUrl?: string;
   preUploadedCoverUrl?: string;
+  preUploadedPublicId?: string;
+  durationSec?: number;
+  videoWidth?: number;
+  videoHeight?: number;
   savedVideo?: VideoPost;
   retryPayload: PostVideoPayload;
   uploadSessionId?: string;

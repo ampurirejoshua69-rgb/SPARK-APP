@@ -1,12 +1,31 @@
+import { classifyVideoServiceError } from './videoPolicy';
+
 export interface CloudinaryPublicConfig {
   configured: boolean;
   cloudName: string;
   uploadPreset: string;
 }
 
+export interface CloudinaryDirectUploadResult {
+  secureUrl: string;
+  publicId: string;
+  thumbnailUrl?: string;
+  duration?: number;
+  width?: number;
+  height?: number;
+  bytes?: number;
+  format?: string;
+}
+
+export interface LocalVideoMetadata {
+  durationSec?: number;
+  width?: number;
+  height?: number;
+}
+
 const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
-const ENV_CLOUD_NAME = metaEnv.VITE_CLOUDINARY_CLOUD_NAME || '';
-const ENV_UPLOAD_PRESET = metaEnv.VITE_CLOUDINARY_UPLOAD_PRESET || '';
+const ENV_CLOUD_NAME = (metaEnv.VITE_CLOUDINARY_CLOUD_NAME || '').trim();
+const ENV_UPLOAD_PRESET = (metaEnv.VITE_CLOUDINARY_UPLOAD_PRESET || '').trim();
 
 let cachedConfig: CloudinaryPublicConfig | null = null;
 
@@ -51,8 +70,14 @@ export function getCloudinaryVideoPosterUrl(url?: string | null): string | null 
   return withTransform.replace(/\.(mp4|webm|mov|mkv|avi|3gp|m4v)(\?.*)?$/i, '.jpg$2');
 }
 
+/**
+ * Public frontend Cloudinary configuration ONLY.
+ * Never reads or exposes CLOUDINARY_API_KEY or CLOUDINARY_API_SECRET.
+ */
 export async function getCloudinaryConfig(): Promise<CloudinaryPublicConfig> {
-  if (cachedConfig) return cachedConfig;
+  if (cachedConfig?.cloudName && cachedConfig?.uploadPreset) {
+    return cachedConfig;
+  }
   if (ENV_CLOUD_NAME && ENV_UPLOAD_PRESET) {
     cachedConfig = {
       configured: true,
@@ -65,19 +90,218 @@ export async function getCloudinaryConfig(): Promise<CloudinaryPublicConfig> {
     const res = await fetch('/api/media/config');
     if (res.ok) {
       const data = (await res.json()) as Partial<CloudinaryPublicConfig>;
+      const cloudName = String(ENV_CLOUD_NAME || data.cloudName || '').trim();
+      const uploadPreset = String(ENV_UPLOAD_PRESET || data.uploadPreset || '').trim();
       cachedConfig = {
-        configured: Boolean(data.configured && data.cloudName),
-        cloudName: String(data.cloudName || ''),
-        uploadPreset: String(data.uploadPreset || ''),
+        configured: Boolean(cloudName && uploadPreset),
+        cloudName,
+        uploadPreset,
       };
       return cachedConfig;
     }
   } catch {
-    // Fallback below
+    // Fall through to env values
   }
   return {
-    configured: Boolean(ENV_CLOUD_NAME),
+    configured: Boolean(ENV_CLOUD_NAME && ENV_UPLOAD_PRESET),
     cloudName: ENV_CLOUD_NAME,
     uploadPreset: ENV_UPLOAD_PRESET,
   };
+}
+
+/**
+ * Reads duration, width, and height from a local video File/Blob before uploading.
+ */
+export async function probeLocalVideoMetadata(
+  fileOrBlob: File | Blob,
+  timeoutMs = 7000
+): Promise<LocalVideoMetadata> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || !URL.createObjectURL) {
+    return {};
+  }
+  const objectUrl = URL.createObjectURL(fileOrBlob);
+  const video = document.createElement('video');
+  video.preload = 'metadata';
+  video.muted = true;
+  video.playsInline = true;
+  video.src = objectUrl;
+
+  try {
+    return await new Promise<LocalVideoMetadata>((resolve) => {
+      let settled = false;
+      const finish = (meta: LocalVideoMetadata) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        video.onloadedmetadata = null;
+        video.onerror = null;
+        resolve(meta);
+      };
+      const timer = window.setTimeout(() => finish({}), timeoutMs);
+      video.onloadedmetadata = () => {
+        finish({
+          durationSec:
+            Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined,
+          width: video.videoWidth > 0 ? video.videoWidth : undefined,
+          height: video.videoHeight > 0 ? video.videoHeight : undefined,
+        });
+      };
+      video.onerror = () => finish({});
+    });
+  } finally {
+    try {
+      video.removeAttribute('src');
+      video.load();
+    } catch {
+      // Ignore cleanup error
+    }
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
+ * Uploads an MP4 video directly from the browser to Cloudinary using an UNSIGNED upload preset.
+ * Never uses or exposes CLOUDINARY_API_KEY or CLOUDINARY_API_SECRET in frontend code.
+ */
+export async function uploadVideoDirectlyToCloudinary(
+  fileOrBlob: File | Blob,
+  options?: {
+    folder?: string;
+    onProgress?: (pct: number) => void;
+    signal?: AbortSignal;
+  }
+): Promise<{
+  ok: true;
+  data: CloudinaryDirectUploadResult;
+} | {
+  ok: false;
+  aborted?: boolean;
+  error: string;
+}> {
+  if (options?.signal?.aborted) {
+    return { ok: false, aborted: true, error: 'Upload paused.' };
+  }
+
+  const cfg = await getCloudinaryConfig();
+  if (!cfg.cloudName || !cfg.uploadPreset) {
+    const missing: string[] = [];
+    if (!cfg.cloudName) missing.push('VITE_CLOUDINARY_CLOUD_NAME');
+    if (!cfg.uploadPreset) missing.push('VITE_CLOUDINARY_UPLOAD_PRESET');
+    return {
+      ok: false,
+      error: `Cloudinary direct upload is not configured. Missing ${missing.join(' and ')}. Create an unsigned upload preset in Cloudinary and add it to your environment.`,
+    };
+  }
+
+  const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/video/upload`;
+  const formData = new FormData();
+  formData.append('file', fileOrBlob);
+  formData.append('upload_preset', cfg.uploadPreset);
+  if (options?.folder) {
+    formData.append('folder', options.folder);
+  } else {
+    formData.append('folder', 'spark/videos');
+  }
+
+  return await new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => {
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore
+      }
+    };
+    options?.signal?.addEventListener('abort', onAbort, { once: true });
+
+    xhr.open('POST', endpoint, true);
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        options?.onProgress?.(Math.max(1, Math.min(99, Math.round((ev.loaded / ev.total) * 100))));
+      }
+    };
+
+    xhr.onload = () => {
+      options?.signal?.removeEventListener('abort', onAbort);
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const secureUrl = typeof parsed.secure_url === 'string' ? parsed.secure_url.trim() : '';
+        const publicId = typeof parsed.public_id === 'string' ? parsed.public_id.trim() : '';
+        if (!secureUrl || !publicId) {
+          resolve({
+            ok: false,
+            error: 'Cloudinary did not return a permanent video URL and public ID.',
+          });
+          return;
+        }
+        options?.onProgress?.(100);
+        const thumbnailUrl = getCloudinaryVideoPosterUrl(secureUrl) || undefined;
+        resolve({
+          ok: true,
+          data: {
+            secureUrl,
+            publicId,
+            thumbnailUrl,
+            duration:
+              typeof parsed.duration === 'number' && Number.isFinite(parsed.duration)
+                ? parsed.duration
+                : undefined,
+            width:
+              typeof parsed.width === 'number' && Number.isFinite(parsed.width)
+                ? parsed.width
+                : undefined,
+            height:
+              typeof parsed.height === 'number' && Number.isFinite(parsed.height)
+                ? parsed.height
+                : undefined,
+            bytes:
+              typeof parsed.bytes === 'number' && Number.isFinite(parsed.bytes)
+                ? parsed.bytes
+                : undefined,
+            format: typeof parsed.format === 'string' ? parsed.format : undefined,
+          },
+        });
+        return;
+      }
+
+      const rawErrObj = {
+        status: xhr.status,
+        error: parsed.error || { message: xhr.statusText || `HTTP ${xhr.status}` },
+      };
+      resolve({
+        ok: false,
+        error: classifyVideoServiceError(rawErrObj),
+      });
+    };
+
+    xhr.onerror = () => {
+      options?.signal?.removeEventListener('abort', onAbort);
+      resolve({
+        ok: false,
+        error: classifyVideoServiceError(new Error('Network error uploading directly to Cloudinary.')),
+      });
+    };
+
+    xhr.ontimeout = () => {
+      options?.signal?.removeEventListener('abort', onAbort);
+      resolve({
+        ok: false,
+        error: classifyVideoServiceError(new Error('Cloudinary upload timed out.')),
+      });
+    };
+
+    xhr.onabort = () => {
+      options?.signal?.removeEventListener('abort', onAbort);
+      resolve({ ok: false, aborted: true, error: 'Upload paused.' });
+    };
+
+    xhr.send(formData);
+  });
 }

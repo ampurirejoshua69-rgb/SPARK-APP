@@ -2657,15 +2657,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             loop
                             muted={feedMuted}
                             playsInline
-                            preload={
-                              dataSaver || lowBandwidth
-                                ? isActiveCard
-                                  ? 'auto'
-                                  : 'none'
-                                : isActiveCard || isInPreloadWindow
-                                ? 'auto'
-                                : 'metadata'
-                            }
+                            preload={isActiveCard ? 'auto' : 'none'}
                             onLoadedMetadata={(e) => {
                               const seekRestore = pendingSeekTimeRef.current[video.id];
                               if (typeof seekRestore === 'number' && seekRestore > 0) {

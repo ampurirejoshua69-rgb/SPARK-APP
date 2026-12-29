@@ -100,11 +100,21 @@ export function readAndClearPendingSignupDraft(): PendingSignupDraft | null {
 
 interface AuthScreenProps {
   savedAccountHint?: { name: string; handle: string; phone: string } | null;
+  initialMode?: 'login' | 'signup';
+  updateNotice?: string | null;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+export const AuthScreen: React.FC<AuthScreenProps> = ({
+  savedAccountHint,
+  initialMode = 'signup',
+  updateNotice = null,
+}) => {
+  const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [signupStep, setSignupStep] = useState<1 | 2>(1);
+
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
 
   // Step 1 state
   const [name, setName] = useState('');
@@ -565,6 +575,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ savedAccountHint }) => {
             Sign Up
           </button>
         </div>
+
+        {updateNotice && mode === 'login' && (
+          <div
+            role="status"
+            className="mb-4 rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-3.5 py-2.5 text-xs text-[#DDD6FE]"
+          >
+            {updateNotice}
+          </div>
+        )}
 
         {mode === 'signup' ? (
           signupStep === 1 ? (

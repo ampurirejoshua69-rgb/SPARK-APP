@@ -24,6 +24,13 @@ import {
   uploadMusicToCloudinary,
   uploadVideoToCloudinary,
 } from './server/cloudinary';
+import { getVideoStorageProvider } from './server/videoStorage';
+import {
+  classifyVideoServiceError,
+  isPermanentVideoUrl,
+  validateVideoUploadPolicy,
+  VIDEO_UPLOAD_POLICY,
+} from './src/lib/videoPolicy';
 import {
   ADMIN_ALLOWED_EMAILS,
   BOOST_PACKAGES,
@@ -1019,15 +1026,54 @@ async function startServer() {
 
   // Video export & streaming raw-download routes are mounted via registerVideoExportRoutes(app)
 
-  // Expose public Cloudinary config (never exposes API secret or key)
+  const videoStorage = getVideoStorageProvider();
+
+  // Expose public media configuration & active upload policy (never exposes API secret or key)
   app.get('/api/media/config', (_req, res) => {
-    const cfg = getCloudinaryServerConfig();
+    const cfg = getCloudinaryEnvConfig();
     res.json({
+      provider: videoStorage.name,
       configured: cfg.configured,
       cloudName: cfg.cloudName,
       uploadPreset: cfg.uploadPreset,
+      uploadPolicy: {
+        maxFileSizeMb: VIDEO_UPLOAD_POLICY.maxFileSizeMb,
+        maxDurationSec: VIDEO_UPLOAD_POLICY.maxDurationSec,
+        maxShortEdgePx: VIDEO_UPLOAD_POLICY.maxShortEdgePx,
+        primaryFormat: VIDEO_UPLOAD_POLICY.primaryFormat,
+        supportedFormats: VIDEO_UPLOAD_POLICY.supportedExtensions,
+      },
     });
   });
+
+  // Admin-only read-only usage snapshot (storage, bandwidth, credits) with zero exposed secrets
+  app.get('/api/media/usage', requireAdmin, async (_req, res) => {
+    const usage = await videoStorage.getUsage();
+    res.json({
+      ...usage,
+      uploadPolicy: {
+        maxFileSizeMb: VIDEO_UPLOAD_POLICY.maxFileSizeMb,
+        maxDurationSec: VIDEO_UPLOAD_POLICY.maxDurationSec,
+        maxShortEdgePx: VIDEO_UPLOAD_POLICY.maxShortEdgePx,
+        primaryFormat: VIDEO_UPLOAD_POLICY.primaryFormat,
+        supportedFormats: VIDEO_UPLOAD_POLICY.supportedExtensions,
+      },
+    });
+  });
+
+  function recordUploadFailure(userId?: string, targetId?: string): void {
+    db.state.analyticsEvents = [
+      ...(db.state.analyticsEvents || []).slice(-4999),
+      {
+        id: `evt-upf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        eventType: 'upload_fail',
+        userId,
+        targetId,
+        createdAt: Date.now(),
+      },
+    ];
+    saveStore(db);
+  }
 
   interface ChunkCompletedResult {
     url: string;
@@ -1096,9 +1142,12 @@ async function startServer() {
 
     onStage?.('processing_video', 93);
 
-    // Probe input codec/dimensions so existing H.264 MP4s faststart in ~1s (especially 3-min videos)
+    // Probe input codec/dimensions/duration so existing H.264 MP4s faststart in ~1s
+    // and enforce duration/resolution policy before paying for cloud upload or transforms.
     let isAlreadyH264Mp4 = false;
+    let inputWidth = 0;
     let inputHeight = 0;
+    let inputDurationSec = 0;
     try {
       const { stdout } = await execFileAsync(
         'ffprobe',
@@ -1108,27 +1157,51 @@ async function startServer() {
           '-select_streams',
           'v:0',
           '-show_entries',
-          'stream=codec_name,height,width',
+          'stream=codec_name,width,height:format=duration',
           '-of',
-          'csv=p=0',
+          'default=noprint_wrappers=1',
           inputPath,
         ],
         { timeout: 10_000 }
       );
-      const [codec, hStr] = stdout.trim().split(',');
-      inputHeight = Number(hStr || 0);
-      if (safeInExt === 'mp4' && codec?.trim().toLowerCase() === 'h264') {
+      const codecMatch = stdout.match(/codec_name=([^\r\n]+)/i);
+      const widthMatch = stdout.match(/width=(\d+)/i);
+      const heightMatch = stdout.match(/height=(\d+)/i);
+      const durMatch = stdout.match(/duration=([\d.]+)/i);
+      const codec = codecMatch?.[1]?.trim().toLowerCase() || '';
+      inputWidth = Number(widthMatch?.[1] || 0);
+      inputHeight = Number(heightMatch?.[1] || 0);
+      inputDurationSec = Number(durMatch?.[1] || 0);
+      if (safeInExt === 'mp4' && codec === 'h264') {
         isAlreadyH264Mp4 = true;
       }
     } catch {
-      // Proceed with transcode attempt
+      // Proceed with transcode attempt if ffprobe is unavailable
     }
 
     const inputSize = fs.existsSync(inputPath) ? fs.statSync(inputPath).size : 0;
-    const cloudinaryReady = isCloudinaryConfigured();
+    if (inputDurationSec > VIDEO_UPLOAD_POLICY.maxDurationSec + 1) {
+      try {
+        if (fs.existsSync(inputPath)) fs.unlinkSync(inputPath);
+      } catch {
+        // Ignore cleanup
+      }
+      const policyErr = validateVideoUploadPolicy({
+        sizeBytes: inputSize,
+        durationSec: inputDurationSec,
+      });
+      throw new Error(policyErr.error || 'Video exceeds the maximum 10-minute duration limit.');
+    }
+
+    const cloudinaryReady = videoStorage.isConfigured();
+    const skipEagerTransforms =
+      isAlreadyH264Mp4 &&
+      inputHeight > 0 &&
+      Math.min(inputWidth || inputHeight, inputHeight) <= 720 &&
+      inputSize <= 20 * 1024 * 1024;
 
     try {
-      if (isAlreadyH264Mp4 && (cloudinaryReady || (inputHeight > 0 && inputHeight <= 720 && inputSize <= 100 * 1024 * 1024))) {
+      if (isAlreadyH264Mp4 && (cloudinaryReady || (inputHeight > 0 && inputHeight <= 720 && inputSize <= VIDEO_UPLOAD_POLICY.maxFileSizeBytes))) {
         // Remux with +faststart (instant even on 3-minute videos); Cloudinary eager handles 480p & 720p
         await execFileAsync(
           'ffmpeg',
@@ -1224,16 +1297,20 @@ async function startServer() {
     let coverUrl = hasCover ? `/uploads/${coverFilename}` : undefined;
 
     onStage?.('uploading_cloudinary', 97);
-    let cloudVideo = await uploadVideoToCloudinary(finalPath);
+    let cloudVideo = await videoStorage.uploadVideo(finalPath, {
+      skipEagerTransforms,
+    });
     if (!cloudVideo?.secureUrl && cloudinaryReady) {
       await new Promise((r) => setTimeout(r, 1500));
-      cloudVideo = await uploadVideoToCloudinary(finalPath);
+      cloudVideo = await videoStorage.uploadVideo(finalPath, {
+        skipEagerTransforms,
+      });
     }
     if (cloudVideo?.secureUrl) {
       url = cloudVideo.secureUrl;
-      fallbackMediaUrl = cloudVideo.preview480Url || buildCloudinary480pFallback(cloudVideo.secureUrl);
+      fallbackMediaUrl = cloudVideo.preview480Url || videoStorage.buildPreviewUrl(cloudVideo.secureUrl);
       if (hasCover) {
-        const cloudCover = await uploadImageToCloudinary(coverPath);
+        const cloudCover = await videoStorage.uploadImage(coverPath);
         if (cloudCover?.secureUrl) {
           coverUrl = cloudCover.secureUrl;
         } else if (cloudVideo.coverUrl) {
@@ -1242,6 +1319,11 @@ async function startServer() {
       } else if (cloudVideo.coverUrl) {
         coverUrl = cloudVideo.coverUrl;
       }
+    } else if (cloudinaryReady) {
+      const cloudErr = videoStorage.getLastError();
+      throw new Error(
+        cloudErr || 'Cloud video upload failed. Please check your connection and try again.'
+      );
     }
 
     onStage?.('complete', 100);
@@ -1290,10 +1372,16 @@ async function startServer() {
 
     const metaPath = path.resolve(sessionDir, 'meta.json');
     const existingMeta = readSessionMeta(metaPath);
+    if (existingMeta.userId && existingMeta.userId !== req.authUser!.sub) {
+      res.status(403).json({ error: 'You do not have permission to access this upload session.' });
+      return;
+    }
     const totalChunks = Math.max(1, Math.min(200, Number(body.totalChunks || existingMeta.totalChunks || 1)));
     const totalBytes = Math.max(1, Number(body.totalBytes || existingMeta.totalBytes || 0));
-    if (totalBytes > 100 * 1024 * 1024) {
-      res.status(413).json({ error: 'Video exceeds Max 100 MB limit. Please choose a smaller video.' });
+    if (totalBytes > VIDEO_UPLOAD_POLICY.maxFileSizeBytes) {
+      res.status(413).json({
+        error: `Video exceeds Max ${VIDEO_UPLOAD_POLICY.maxFileSizeMb} MB limit. Please choose a smaller video.`,
+      });
       return;
     }
     const fileName = String(body.fileName || existingMeta.fileName || 'upload.mp4').slice(0, 120);
@@ -1306,7 +1394,7 @@ async function startServer() {
     writeSessionMeta(metaPath, {
       ...existingMeta,
       uploadId,
-      userId: req.authUser!.sub,
+      userId: existingMeta.userId || req.authUser!.sub,
       fileName,
       mimeType,
       totalBytes,
@@ -1350,6 +1438,12 @@ async function startServer() {
         res.status(404).json({ error: 'Upload session not found.' });
         return;
       }
+      const metaPath = path.resolve(sessionDir, 'meta.json');
+      const meta = readSessionMeta(metaPath);
+      if (meta.userId && meta.userId !== req.authUser!.sub) {
+        res.status(403).json({ error: 'You do not have permission to upload to this session.' });
+        return;
+      }
       const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
       if (!buf.length) {
         res.status(400).json({ error: 'Empty chunk payload.' });
@@ -1361,13 +1455,30 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid chunk path.' });
         return;
       }
+      // Enforce cumulative byte limit even if caller misreported totalBytes at /init
+      let accumulatedBytes = buf.length;
+      for (const entry of fs.readdirSync(sessionDir)) {
+        if (entry.endsWith('.part') && entry !== `chunk_${chunkIndex}.part`) {
+          try {
+            accumulatedBytes += fs.statSync(path.resolve(sessionDir, entry)).size;
+          } catch {
+            // Ignore unreadable temp file
+          }
+        }
+      }
+      if (accumulatedBytes > VIDEO_UPLOAD_POLICY.maxFileSizeBytes) {
+        res.status(413).json({
+          error: `Video exceeds Max ${VIDEO_UPLOAD_POLICY.maxFileSizeMb} MB limit. Please choose a smaller video.`,
+        });
+        return;
+      }
       fs.writeFileSync(tmpPart, buf);
       fs.renameSync(tmpPart, partPath);
       res.json({ ok: true, chunkIndex, receivedBytes: buf.length });
     }
   );
 
-  // Start async finalization immediately (HTTP 202) so long 3-min videos NEVER hit HTTP proxy timeouts at 92%
+  // Start async finalization immediately (HTTP 202) so long videos NEVER hit HTTP proxy timeouts at 92%
   app.post('/api/videos/upload/complete/:uploadId', requireUser, (req: AuthedRequest, res) => {
     const uploadId = String(req.params.uploadId || '').replace(/[^a-zA-Z0-9_-]/g, '');
     const sessionDir = path.resolve(CHUNKS_DIR, uploadId);
@@ -1377,6 +1488,10 @@ async function startServer() {
     }
     const metaPath = path.resolve(sessionDir, 'meta.json');
     const meta = readSessionMeta(metaPath);
+    if (meta.userId && meta.userId !== req.authUser!.sub) {
+      res.status(403).json({ error: 'You do not have permission to finalize this upload session.' });
+      return;
+    }
 
     if (meta.completedResult?.url) {
       res.json({ status: 'complete', progress: 100, ...meta.completedResult });
@@ -1464,10 +1579,12 @@ async function startServer() {
           }
         } catch (err) {
           const cur = readSessionMeta(metaPath);
+          const friendlyError = classifyVideoServiceError(err);
+          recordUploadFailure(cur.userId || req.authUser!.sub, uploadId);
           writeSessionMeta(metaPath, {
             ...cur,
             status: 'error',
-            error: err instanceof Error ? err.message : 'Failed to finalize chunked upload.',
+            error: friendlyError,
           });
         } finally {
           finalizationJobs.delete(uploadId);
@@ -1494,6 +1611,10 @@ async function startServer() {
     }
     const metaPath = path.resolve(sessionDir, 'meta.json');
     const meta = readSessionMeta(metaPath);
+    if (meta.userId && meta.userId !== req.authUser!.sub) {
+      res.status(403).json({ error: 'You do not have permission to view this upload session.' });
+      return;
+    }
     if (meta.completedResult?.url) {
       res.json({
         status: 'complete',
@@ -1522,7 +1643,7 @@ async function startServer() {
     requireUser,
     express.raw({
       type: ['video/*', 'image/*', 'application/octet-stream'],
-      limit: '150mb',
+      limit: '105mb',
     }),
     async (req: AuthedRequest, res) => {
       try {
@@ -1531,8 +1652,11 @@ async function startServer() {
           res.status(400).json({ error: 'Empty upload payload.' });
           return;
         }
-        if (rawBuffer.length > 100 * 1024 * 1024) {
-          res.status(413).json({ error: 'Video exceeds Max 100 MB limit. Please choose a smaller video.' });
+        if (rawBuffer.length > VIDEO_UPLOAD_POLICY.maxFileSizeBytes) {
+          recordUploadFailure(req.authUser!.sub, 'direct-too-large');
+          res.status(413).json({
+            error: `Video exceeds Max ${VIDEO_UPLOAD_POLICY.maxFileSizeMb} MB limit. Please choose a smaller video.`,
+          });
           return;
         }
 
@@ -1553,8 +1677,9 @@ async function startServer() {
         const result = await finalizeUploadedVideoFile(inputPath, uploadId, safeInExt);
         res.json(result);
       } catch (err) {
+        recordUploadFailure(req.authUser!.sub, 'direct-upload-error');
         res.status(500).json({
-          error: err instanceof Error ? err.message : 'Video upload failed.',
+          error: classifyVideoServiceError(err),
         });
       }
     }
@@ -2569,8 +2694,22 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid video or image media URL.' });
       return;
     }
+    const lowerUrl = body.mediaUrl.trim().toLowerCase();
+    const isTempVideoUrl =
+      lowerUrl.startsWith('blob:') ||
+      lowerUrl.startsWith('data:video/') ||
+      (Boolean(body.isVideoFile) && !isPermanentVideoUrl(body.mediaUrl));
+    if (isTempVideoUrl) {
+      recordUploadFailure(userId, body.id || 'invalid-permanent-url');
+      res.status(400).json({
+        error: 'Videos must be uploaded to permanent cloud storage before saving. Temporary local URLs are not allowed.',
+      });
+      return;
+    }
     const cleanCover =
-      body.coverUrl && isSafeMediaUrl(body.coverUrl) ? body.coverUrl : undefined;
+      body.coverUrl && isSafeMediaUrl(body.coverUrl) && !body.coverUrl.trim().toLowerCase().startsWith('blob:')
+        ? body.coverUrl
+        : undefined;
 
     const isImgMedia = isImageUrlPath(body.mediaUrl);
     const derivedFallback =
@@ -5252,7 +5391,9 @@ async function startServer() {
 
   let activeMigrationPromise: Promise<{ removedIds: string[]; migratedIds: string[]; migratedSounds: number }> | null = null;
 
-  async function cleanupBrokenVideosAndMigrate(): Promise<{
+  async function cleanupBrokenVideosAndMigrate(options?: {
+    allowDeleteBroken?: boolean;
+  }): Promise<{
     removedIds: string[];
     migratedIds: string[];
     migratedSounds: number;
@@ -5261,20 +5402,24 @@ async function startServer() {
       return activeMigrationPromise;
     }
 
+    const allowDeleteBroken = Boolean(options?.allowDeleteBroken);
+
     activeMigrationPromise = (async () => {
       const removedIds: string[] = [];
       const migratedIds: string[] = [];
       let migratedSounds = 0;
       let changed = false;
-      const cldReady = isCloudinaryConfigured();
+      const cldReady = videoStorage.isConfigured();
 
       const kept: VideoPost[] = [];
       for (const vid of db.state.videos) {
-        const alive = await isVideoUrlReachable(vid.mediaUrl);
-        if (!alive) {
-          removedIds.push(vid.id);
-          changed = true;
-          continue;
+        if (allowDeleteBroken) {
+          const alive = await isVideoUrlReachable(vid.mediaUrl);
+          if (!alive) {
+            removedIds.push(vid.id);
+            changed = true;
+            continue;
+          }
         }
         const fixedIsVideo = isImageUrlPath(vid.mediaUrl) ? false : vid.isVideoFile;
         if (fixedIsVideo !== vid.isVideoFile) {
@@ -5465,27 +5610,28 @@ async function startServer() {
     }
   }
 
-  app.post('/api/videos/cleanup-broken', requireUser, async (_req, res) => {
-    const result = await cleanupBrokenVideosAndMigrate();
+  app.post('/api/videos/cleanup-broken', requireAdmin, async (_req, res) => {
+    const result = await cleanupBrokenVideosAndMigrate({ allowDeleteBroken: false });
     res.json({
       ok: true,
+      note: 'Automatic deletion of user videos is disabled to protect content; only safe media migration ran.',
       ...result,
-      cloudinaryError: getLastCloudinaryError() || undefined,
+      cloudinaryError: videoStorage.getLastError() || undefined,
     });
   });
 
-  app.post('/api/media/migrate-cloudinary', requireUser, async (_req, res) => {
-    if (!isCloudinaryConfigured()) {
+  app.post('/api/media/migrate-cloudinary', requireAdmin, async (_req, res) => {
+    if (!videoStorage.isConfigured()) {
       res.status(400).json({
         error: 'Cloudinary environment variables (CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET) are not configured yet.',
       });
       return;
     }
-    const result = await cleanupBrokenVideosAndMigrate();
+    const result = await cleanupBrokenVideosAndMigrate({ allowDeleteBroken: false });
     res.json({
       ok: true,
       ...result,
-      cloudinaryError: getLastCloudinaryError() || undefined,
+      cloudinaryError: videoStorage.getLastError() || undefined,
     });
   });
 

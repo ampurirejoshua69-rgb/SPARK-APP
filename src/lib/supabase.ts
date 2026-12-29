@@ -7,6 +7,14 @@ import {
   syntheticEmailToPhone,
 } from './phoneAuth';
 import {
+  classifyVideoServiceError,
+  isPermanentVideoUrl,
+  MAX_VIDEO_DURATION_SEC,
+  MAX_VIDEO_UPLOAD_BYTES,
+  MAX_VIDEO_UPLOAD_MB,
+  validateVideoUploadPolicy,
+} from './videoPolicy';
+import {
   getAuthRedirectUrl,
   isNativeCapacitor,
 } from './nativePlatform';
@@ -79,8 +87,13 @@ export interface SupabaseVideoRow {
   id: string;
   user_id: string;
   title?: string | null;
-  video_url: string;
+  video_url?: string | null;
+  secure_url?: string | null;
+  public_id?: string | null;
   thumbnail_url?: string | null;
+  duration?: number | null;
+  width?: number | null;
+  height?: number | null;
   caption?: string | null;
   hashtags?: string[] | string | null;
   music?: string | null;
@@ -177,8 +190,7 @@ export function isValidRemoteVideoUrl(url: string): boolean {
 }
 
 export const SUPABASE_VIDEOS_BUCKET = 'videos';
-export const MAX_VIDEO_UPLOAD_MB = 100;
-export const MAX_VIDEO_UPLOAD_BYTES = MAX_VIDEO_UPLOAD_MB * 1024 * 1024;
+export { MAX_VIDEO_UPLOAD_MB, MAX_VIDEO_UPLOAD_BYTES, MAX_VIDEO_DURATION_SEC };
 
 export function formatFileSizeMb(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
@@ -193,52 +205,28 @@ export function getVideoTooLargeMessage(sizeBytes?: number): string {
   return `Video exceeds Max ${MAX_VIDEO_UPLOAD_MB} MB limit. Please choose a smaller video.`;
 }
 
-export function validateVideoFileForUpload(file?: File | null): {
+export function validateVideoFileForUpload(
+  file?: File | null,
+  metadata?: { durationSec?: number; width?: number; height?: number }
+): {
   ok: boolean;
   sizeMb: number;
   tooLarge?: boolean;
+  tooLong?: boolean;
   error?: string;
   mimeType?: string;
 } {
   if (!file) {
     return { ok: true, sizeMb: 0 };
   }
-  const sizeMb = file.size / (1024 * 1024);
-  const nameLower = (file.name || '').toLowerCase();
-  const typeLower = (file.type || '').toLowerCase().split(';')[0].trim();
-
-  const extMatch = nameLower.match(/\.(mp4|webm|mov)$/);
-  const allowedMimes = new Set(['video/mp4', 'video/webm', 'video/quicktime']);
-  const isAllowedType =
-    allowedMimes.has(typeLower) || (Boolean(extMatch) && (!typeLower || typeLower.startsWith('video/') || typeLower === 'application/octet-stream'));
-
-  if (!isAllowedType) {
-    return {
-      ok: false,
-      sizeMb,
-      error: `Unsupported video format (${typeLower || extMatch?.[1] || 'unknown'}). Please choose an MP4, WebM, or MOV video.`,
-    };
-  }
-
-  if (file.size > MAX_VIDEO_UPLOAD_BYTES) {
-    return {
-      ok: false,
-      sizeMb,
-      tooLarge: true,
-      error: getVideoTooLargeMessage(file.size),
-    };
-  }
-
-  const resolvedMime =
-    allowedMimes.has(typeLower)
-      ? typeLower
-      : extMatch?.[1] === 'webm'
-      ? 'video/webm'
-      : extMatch?.[1] === 'mov'
-      ? 'video/quicktime'
-      : 'video/mp4';
-
-  return { ok: true, sizeMb, mimeType: resolvedMime };
+  return validateVideoUploadPolicy({
+    name: file.name,
+    type: file.type,
+    sizeBytes: file.size,
+    durationSec: metadata?.durationSec,
+    width: metadata?.width,
+    height: metadata?.height,
+  });
 }
 
 function resolveUploadContentTypeAndExt(
@@ -289,25 +277,7 @@ function resolveUploadContentTypeAndExt(
 }
 
 function mapStorageUploadErrorMessage(rawErr: unknown): string {
-  const obj = rawErr as { message?: string; error?: string; statusCode?: string | number; status?: number } | null;
-  const msg =
-    obj && typeof obj === 'object'
-      ? [
-          obj.statusCode || obj.status ? `[${obj.statusCode || obj.status}]` : '',
-          obj.message || obj.error || 'Storage upload denied.',
-        ]
-          .filter(Boolean)
-          .join(' ')
-      : typeof rawErr === 'string'
-      ? rawErr
-      : 'Storage upload failed.';
-
-  if (
-    /payload too large|maximum allowed size|exceeded the maximum|entity too large|\b413\b/i.test(msg)
-  ) {
-    return getVideoTooLargeMessage();
-  }
-  return msg;
+  return classifyVideoServiceError(rawErr);
 }
 
 export async function uploadMediaToSupabaseStorageWithError(
@@ -619,7 +589,14 @@ export async function uploadAndNormalizeVideoToServer(
   }
 }
 
-import { getCloudinary480pFallbackUrl, isCloudinaryUrl, isImageMediaUrl } from './cloudinary';
+import {
+  getCloudinary480pFallbackUrl,
+  getCloudinaryVideoPosterUrl,
+  isCloudinaryUrl,
+  isImageMediaUrl,
+  probeLocalVideoMetadata,
+  uploadVideoDirectlyToCloudinary,
+} from './cloudinary';
 
 function isTransientFetchError(
   err: { message?: string | null; details?: string | null; code?: string | null } | unknown
@@ -726,6 +703,10 @@ export async function saveVideoToSupabase(
   options?: {
     preUploadedVideoUrl?: string;
     preUploadedCoverUrl?: string;
+    preUploadedPublicId?: string;
+    durationSec?: number;
+    videoWidth?: number;
+    videoHeight?: number;
     onProgress?: (pct: number, stageLabel?: string) => void;
     signal?: AbortSignal;
   }
@@ -735,26 +716,23 @@ export async function saveVideoToSupabase(
   stage?: 'validation' | 'storage' | 'insert';
   videoUrl: string;
   coverUrl?: string;
+  publicId?: string;
+  durationSec?: number;
+  videoWidth?: number;
+  videoHeight?: number;
   savedVideo?: VideoPost;
   error?: string;
   aborted?: boolean;
 }> {
   let finalVideoUrl = options?.preUploadedVideoUrl?.trim() || video.mediaUrl.trim();
   let finalCoverUrl = options?.preUploadedCoverUrl?.trim() || video.coverUrl?.trim();
-
-  const isLocalOriginUrl = (url: string) =>
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url.trim());
+  let finalPublicId = options?.preUploadedPublicId?.trim() || video.cloudinaryPublicId?.trim();
+  let finalDurationSec = options?.durationSec ?? video.durationSec;
+  let finalWidth = options?.videoWidth ?? video.videoWidth;
+  let finalHeight = options?.videoHeight ?? video.videoHeight;
 
   const isPermanentRemoteUrl = (url: string) =>
-    Boolean(
-      url &&
-        (isCloudinaryUrl(url) ||
-          (isValidRemoteVideoUrl(url) &&
-            !url.startsWith('blob:') &&
-            !url.startsWith('data:') &&
-            !url.includes('/uploads/') &&
-            !isLocalOriginUrl(url)))
-    );
+    Boolean(url && (isCloudinaryUrl(url) || isPermanentVideoUrl(url)));
 
   let storageSucceeded = isPermanentRemoteUrl(finalVideoUrl);
   let activeStage: 'validation' | 'storage' | 'insert' = storageSucceeded ? 'insert' : 'storage';
@@ -767,6 +745,10 @@ export async function saveVideoToSupabase(
       stage: storageSucceeded ? 'insert' : 'storage',
       videoUrl: finalVideoUrl,
       coverUrl: finalCoverUrl,
+      publicId: finalPublicId,
+      durationSec: finalDurationSec,
+      videoWidth: finalWidth,
+      videoHeight: finalHeight,
       error: 'Supabase is not configured. Video was not saved.',
     };
   }
@@ -802,6 +784,10 @@ export async function saveVideoToSupabase(
         stage: storageSucceeded ? 'insert' : 'validation',
         videoUrl: finalVideoUrl,
         coverUrl: finalCoverUrl,
+        publicId: finalPublicId,
+        durationSec: finalDurationSec,
+        videoWidth: finalWidth,
+        videoHeight: finalHeight,
         error: formattedAuthErr,
       };
     }
@@ -812,22 +798,143 @@ export async function saveVideoToSupabase(
 
     if (!hasPermanentUrl) {
       activeStage = 'storage';
-      if (video.isVideoFile && sourceFile) {
-        const validation = validateVideoFileForUpload(sourceFile);
-        if (!validation.ok) {
-          console.error('[SPARK Video Validation Error]', validation.error, sourceFile);
+      if (video.isVideoFile) {
+        let uploadBlob: File | Blob | undefined = sourceFile;
+        if (
+          !uploadBlob &&
+          (finalVideoUrl.startsWith('blob:') || finalVideoUrl.startsWith('data:'))
+        ) {
+          try {
+            const readRes = await fetch(finalVideoUrl);
+            if (!readRes.ok) {
+              return {
+                savedRemote: false,
+                storageSucceeded: false,
+                stage: 'storage',
+                videoUrl: finalVideoUrl,
+                coverUrl: finalCoverUrl,
+                error: `Could not read selected video file (${readRes.status}).`,
+              };
+            }
+            const rawBlob = await readRes.blob();
+            uploadBlob = new File([rawBlob], `spark-${Date.now()}.mp4`, {
+              type: rawBlob.type || 'video/mp4',
+            });
+          } catch (readErr) {
+            return {
+              savedRemote: false,
+              storageSucceeded: false,
+              stage: 'storage',
+              videoUrl: finalVideoUrl,
+              coverUrl: finalCoverUrl,
+              error:
+                readErr instanceof Error
+                  ? readErr.message
+                  : 'Could not read selected video file.',
+            };
+          }
+        }
+
+        if (!uploadBlob) {
           return {
             savedRemote: false,
             storageSucceeded: false,
             stage: 'validation',
             videoUrl: finalVideoUrl,
             coverUrl: finalCoverUrl,
-            error: validation.error,
+            error: 'No MP4 video file available to upload to Cloudinary.',
           };
         }
-      }
 
-      if (sourceFile) {
+        // Validate MP4 format, max 100 MB, and probe duration/resolution before uploading.
+        const preValidation = validateVideoFileForUpload(
+          uploadBlob instanceof File
+            ? uploadBlob
+            : new File([uploadBlob], 'upload.mp4', { type: uploadBlob.type || 'video/mp4' })
+        );
+        if (!preValidation.ok) {
+          return {
+            savedRemote: false,
+            storageSucceeded: false,
+            stage: 'validation',
+            videoUrl: finalVideoUrl,
+            coverUrl: finalCoverUrl,
+            error: preValidation.error,
+          };
+        }
+
+        const probedMeta = await probeLocalVideoMetadata(uploadBlob);
+        if (probedMeta.durationSec !== undefined) finalDurationSec = probedMeta.durationSec;
+        if (probedMeta.width !== undefined) finalWidth = probedMeta.width;
+        if (probedMeta.height !== undefined) finalHeight = probedMeta.height;
+
+        const fullValidation = validateVideoFileForUpload(
+          uploadBlob instanceof File
+            ? uploadBlob
+            : new File([uploadBlob], 'upload.mp4', { type: uploadBlob.type || 'video/mp4' }),
+          {
+            durationSec: finalDurationSec,
+            width: finalWidth,
+            height: finalHeight,
+          }
+        );
+        if (!fullValidation.ok) {
+          return {
+            savedRemote: false,
+            storageSucceeded: false,
+            stage: 'validation',
+            videoUrl: finalVideoUrl,
+            coverUrl: finalCoverUrl,
+            error: fullValidation.error,
+          };
+        }
+
+        // Upload NEW video directly from browser -> Cloudinary (unsigned preset, NO Supabase Storage!)
+        const cloudRes = await uploadVideoDirectlyToCloudinary(uploadBlob, {
+          folder: 'spark/videos',
+          signal: options?.signal,
+          onProgress: (pct) =>
+            options?.onProgress?.(
+              Math.max(8, Math.min(86, Math.round(8 + pct * 0.78))),
+              `Uploading to Cloudinary ${pct}%`
+            ),
+        });
+
+        if (!cloudRes.ok) {
+          if (cloudRes.aborted) {
+            return {
+              savedRemote: false,
+              storageSucceeded: false,
+              stage: 'storage',
+              videoUrl: finalVideoUrl,
+              coverUrl: finalCoverUrl,
+              error: cloudRes.error || 'Upload paused.',
+              aborted: true,
+            };
+          }
+          storageUploadError = cloudRes.error;
+          return {
+            savedRemote: false,
+            storageSucceeded: false,
+            stage: 'storage',
+            videoUrl: finalVideoUrl,
+            coverUrl: finalCoverUrl,
+            error: storageUploadError,
+          };
+        }
+
+        finalVideoUrl = cloudRes.data.secureUrl;
+        finalPublicId = cloudRes.data.publicId;
+        finalCoverUrl =
+          cloudRes.data.thumbnailUrl ||
+          getCloudinaryVideoPosterUrl(cloudRes.data.secureUrl) ||
+          finalCoverUrl;
+        if (cloudRes.data.duration !== undefined) finalDurationSec = cloudRes.data.duration;
+        if (cloudRes.data.width !== undefined) finalWidth = cloudRes.data.width;
+        if (cloudRes.data.height !== undefined) finalHeight = cloudRes.data.height;
+        storageSucceeded = true;
+      } else if (sourceFile) {
+        // Non-video image post fallback stays intact
         const uploaded = await uploadMediaToSupabaseStorageWithError(
           sourceFile,
           authedUserId,
@@ -835,40 +942,7 @@ export async function saveVideoToSupabase(
           (pct) =>
             options?.onProgress?.(
               Math.max(8, Math.min(82, Math.round(8 + pct * 0.74))),
-              `Uploading ${video.isVideoFile ? 'video' : 'photo'}...`
-            ),
-          options?.signal
-        );
-        if (uploaded.aborted) {
-          return {
-            savedRemote: false,
-            storageSucceeded: false,
-            stage: 'storage',
-            videoUrl: finalVideoUrl,
-            coverUrl: finalCoverUrl,
-            error: uploaded.error || 'Upload paused.',
-            aborted: true,
-          };
-        }
-        if (uploaded.url) {
-          finalVideoUrl = uploaded.url;
-          storageSucceeded = true;
-        } else if (uploaded.error) {
-          storageUploadError = uploaded.error;
-        }
-      } else if (
-        finalVideoUrl.startsWith('blob:') ||
-        finalVideoUrl.startsWith('data:') ||
-        finalVideoUrl.startsWith('/uploads/')
-      ) {
-        const uploaded = await uploadMediaToSupabaseStorageWithError(
-          finalVideoUrl,
-          authedUserId,
-          'videos',
-          (pct) =>
-            options?.onProgress?.(
-              Math.max(8, Math.min(82, Math.round(8 + pct * 0.74))),
-              `Uploading ${video.isVideoFile ? 'video' : 'photo'}...`
+              'Uploading photo...'
             ),
           options?.signal
         );
@@ -891,44 +965,18 @@ export async function saveVideoToSupabase(
         }
       }
     } else {
-      options?.onProgress?.(82, 'Media ready in storage...');
-    }
-
-    // Only attempt cover upload when we do not already have a permanent remote cover URL.
-    // Cover upload failure is non-fatal so it never blocks saving the video post row.
-    if (
-      finalCoverUrl &&
-      !isPermanentRemoteUrl(finalCoverUrl) &&
-      (finalCoverUrl.startsWith('blob:') || finalCoverUrl.startsWith('data:'))
-    ) {
-      options?.onProgress?.(85, 'Uploading thumbnail...');
-      try {
-        const uploadedCover = await uploadMediaToSupabaseStorageWithError(
-          finalCoverUrl,
-          authedUserId,
-          'covers'
-        );
-        if (uploadedCover.url) {
-          finalCoverUrl = uploadedCover.url;
-        } else if (uploadedCover.error) {
-          console.warn('[SPARK Cover Upload Warning - continuing without cover]', uploadedCover.error);
-          finalCoverUrl = undefined;
-        }
-      } catch (coverErr) {
-        console.warn('[SPARK Cover Upload Exception - continuing without cover]', coverErr);
-        finalCoverUrl = undefined;
+      options?.onProgress?.(86, 'Media ready in Cloudinary...');
+      if (!finalCoverUrl && isCloudinaryUrl(finalVideoUrl)) {
+        finalCoverUrl = getCloudinaryVideoPosterUrl(finalVideoUrl) || undefined;
       }
     }
 
-    const persistableUrl =
-      finalVideoUrl.startsWith('blob:') ||
-      finalVideoUrl.startsWith('data:') ||
-      finalVideoUrl.startsWith('/uploads/') ||
-      isLocalOriginUrl(finalVideoUrl)
-        ? ''
-        : finalVideoUrl.startsWith('/') && typeof window !== 'undefined' && !isNativeCapacitor()
-        ? `${window.location.origin}${finalVideoUrl}`
-        : finalVideoUrl;
+    // For video posts, derive Cloudinary thumbnail URL rather than uploading covers to Supabase Storage.
+    if (video.isVideoFile && (!finalCoverUrl || !isPermanentRemoteUrl(finalCoverUrl))) {
+      finalCoverUrl = getCloudinaryVideoPosterUrl(finalVideoUrl) || undefined;
+    }
+
+    const persistableUrl = isPermanentRemoteUrl(finalVideoUrl) ? finalVideoUrl : '';
 
     if (!persistableUrl || !isValidRemoteVideoUrl(persistableUrl)) {
       if (storageUploadError) {
@@ -974,6 +1022,20 @@ export async function saveVideoToSupabase(
     if (!resolvedCountry) resolvedCountry = 'Uganda';
 
     const includeCountryCol = !isMissingColumnCached('videos.country');
+    const includeCloudMetaCols = !isMissingColumnCached('videos.cloudinary_meta');
+
+    const cloudMetaFields: Record<string, unknown> = includeCloudMetaCols
+      ? {
+          secure_url: persistableUrl,
+          ...(finalPublicId ? { public_id: finalPublicId } : {}),
+          ...(persistableThumb ? { thumbnail_url: persistableThumb } : {}),
+          ...(typeof finalDurationSec === 'number' && Number.isFinite(finalDurationSec)
+            ? { duration: Math.round(finalDurationSec * 100) / 100 }
+            : {}),
+          ...(typeof finalWidth === 'number' && finalWidth > 0 ? { width: Math.round(finalWidth) } : {}),
+          ...(typeof finalHeight === 'number' && finalHeight > 0 ? { height: Math.round(finalHeight) } : {}),
+        }
+      : {};
 
     const canonicalPayload: Record<string, unknown> = {
       id: video.id,
@@ -981,7 +1043,9 @@ export async function saveVideoToSupabase(
       title: cleanTitle,
       video_url: persistableUrl,
       thumbnail_url: persistableThumb,
+      caption: (video.caption || cleanTitle).trim() || 'New SPARK video',
       created_at: createdIso,
+      ...cloudMetaFields,
       ...(includeCountryCol ? { country: resolvedCountry } : {}),
     };
 
@@ -996,6 +1060,7 @@ export async function saveVideoToSupabase(
       likes: 0,
       views: 0,
       created_at: createdIso,
+      ...cloudMetaFields,
       ...(includeCountryCol ? { country: resolvedCountry } : {}),
     };
 
@@ -1012,17 +1077,44 @@ export async function saveVideoToSupabase(
       return attemptRes;
     };
 
-    // Match the live public.videos schema (id, user_id, video_url, caption, hashtags, music, cover_url, likes, views, created_at, country).
+    // Match public.videos schema while saving Cloudinary metadata columns when migrated.
     // Use INSERT (not UPSERT) so Postgres does not require UPDATE privileges for new video uploads.
     let activePayload = legacyBasePayload;
     let { error } = await runInsertWithNetworkRetry(legacyBasePayload);
+
+    if (
+      error &&
+      (isMissingColumnError(error, 'secure_url') ||
+        isMissingColumnError(error, 'public_id') ||
+        isMissingColumnError(error, 'thumbnail_url') ||
+        isMissingColumnError(error, 'duration') ||
+        isMissingColumnError(error, 'width') ||
+        isMissingColumnError(error, 'height'))
+    ) {
+      markColumnMissing('videos.cloudinary_meta');
+      console.warn(
+        '[SPARK] Run supabase/migrations/202612280001_cloudinary_video_metadata.sql in Supabase SQL Editor to store secure_url, public_id, thumbnail_url, duration, width, and height.'
+      );
+      const {
+        secure_url: _su,
+        public_id: _pid,
+        thumbnail_url: _tu,
+        duration: _dur,
+        width: _w,
+        height: _h,
+        ...withoutCloudMeta
+      } = activePayload;
+      activePayload = withoutCloudMeta;
+      const retryNoCloudMeta = await runInsertWithNetworkRetry(withoutCloudMeta);
+      error = retryNoCloudMeta.error;
+    }
 
     if (error && isMissingColumnError(error, 'country')) {
       markColumnMissing('videos.country');
       console.warn(
         '[SPARK] public.videos.country column does not exist yet. Run ALTER TABLE public.videos ADD COLUMN IF NOT EXISTS country TEXT DEFAULT \'Uganda\'; in Supabase SQL Editor. Retrying post insert without country.'
       );
-      const { country: _dropped, ...withoutCountry } = legacyBasePayload;
+      const { country: _dropped, ...withoutCountry } = activePayload;
       activePayload = withoutCountry;
       const retryNoCountry = await runInsertWithNetworkRetry(withoutCountry);
       error = retryNoCountry.error;
@@ -1103,7 +1195,7 @@ export async function saveVideoToSupabase(
     }
 
     if (error) {
-      // Do NOT delete the uploaded video from storage when DB post insert fails.
+      // Do NOT delete the uploaded video from Cloudinary or claim success when DB insert fails.
       const formattedErr = formatSupabasePostError(error, {
         stage: 'insert',
         videoId: video.id,
@@ -1116,7 +1208,11 @@ export async function saveVideoToSupabase(
         stage: 'insert',
         videoUrl: persistableUrl,
         coverUrl: persistableThumb || undefined,
-        error: formattedErr,
+        publicId: finalPublicId,
+        durationSec: finalDurationSec,
+        videoWidth: finalWidth,
+        videoHeight: finalHeight,
+        error: `Video uploaded to Cloudinary, but saving metadata to Supabase failed: ${formattedErr}`,
       };
     }
 
@@ -1131,6 +1227,10 @@ export async function saveVideoToSupabase(
       hashtags: finalHashtags,
       mediaUrl: persistableUrl,
       coverUrl: persistableThumb || undefined,
+      cloudinaryPublicId: finalPublicId,
+      durationSec: finalDurationSec,
+      videoWidth: finalWidth,
+      videoHeight: finalHeight,
       isVideoFile: !isImageMediaUrl(persistableUrl),
       createdAt: createdIso,
     };
@@ -1140,6 +1240,10 @@ export async function saveVideoToSupabase(
       storageSucceeded: true,
       videoUrl: persistableUrl,
       coverUrl: persistableThumb || undefined,
+      publicId: finalPublicId,
+      durationSec: finalDurationSec,
+      videoWidth: finalWidth,
+      videoHeight: finalHeight,
       savedVideo,
     };
   } catch (err) {
@@ -1294,15 +1398,16 @@ function mapSupabaseVideoRows(
   const seenIds = new Set<string>();
   return data
     .filter((row) => {
+      const resolvedUrl = (row?.secure_url || row?.video_url || '').trim();
       if (
         !row?.id ||
-        !row?.video_url ||
+        !resolvedUrl ||
         row.id.startsWith('vid-test-') ||
         row.user_id === 'user-demo' ||
-        /res\.cloudinary\.com\/test\.mp4/i.test(row.video_url) ||
-        row.video_url.startsWith('blob:') ||
-        row.video_url.startsWith('data:') ||
-        /^https?:\/\/(example\.com|localhost|127\.0\.0\.1)/i.test(row.video_url) ||
+        /res\.cloudinary\.com\/test\.mp4/i.test(resolvedUrl) ||
+        resolvedUrl.startsWith('blob:') ||
+        resolvedUrl.startsWith('data:') ||
+        /^https?:\/\/(example\.com|localhost|127\.0\.0\.1)/i.test(resolvedUrl) ||
         seenIds.has(row.id)
       ) {
         return false;
@@ -1311,6 +1416,7 @@ function mapSupabaseVideoRows(
       return true;
     })
     .map((row) => {
+      const resolvedUrl = (row.secure_url || row.video_url || '').trim();
       let tags: string[] = ['#spark'];
       if (Array.isArray(row.hashtags)) {
         tags = row.hashtags;
@@ -1318,7 +1424,7 @@ function mapSupabaseVideoRows(
         tags = row.hashtags.split(/\s+/).filter(Boolean);
       }
 
-      const isImg = isImageMediaUrl(row.video_url);
+      const isImg = isImageMediaUrl(resolvedUrl);
       const musicLabel = (row.music || 'No music').trim();
       const matchedSound =
         (row.sound_id ? soundById.get(row.sound_id) : undefined) ||
@@ -1332,7 +1438,7 @@ function mapSupabaseVideoRows(
       const resolvedThumb =
         (row.thumbnail_url && row.thumbnail_url.trim()) ||
         (row.cover_url && row.cover_url.trim()) ||
-        undefined;
+        (!isImg ? getCloudinaryVideoPosterUrl(resolvedUrl) || undefined : undefined);
 
       return {
         id: row.id,
@@ -1344,9 +1450,13 @@ function mapSupabaseVideoRows(
         caption: (row.caption && row.caption.trim()) || resolvedTitle,
         hashtags: tags,
         category: 'Dance' as VideoCategory,
-        mediaUrl: row.video_url,
-        fallbackMediaUrl: getCloudinary480pFallbackUrl(row.video_url) || undefined,
+        mediaUrl: resolvedUrl,
+        fallbackMediaUrl: getCloudinary480pFallbackUrl(resolvedUrl) || undefined,
         coverUrl: resolvedThumb,
+        cloudinaryPublicId: row.public_id || undefined,
+        durationSec: typeof row.duration === 'number' ? row.duration : undefined,
+        videoWidth: typeof row.width === 'number' ? row.width : undefined,
+        videoHeight: typeof row.height === 'number' ? row.height : undefined,
         isVideoFile: !isImg,
         likesCount: row.likes ?? 0,
         viewsCount: row.views ?? 0,
@@ -1387,16 +1497,40 @@ export async function fetchVideosFromSupabaseWithStatus(
       return await query;
     };
 
-    // Query actual public.videos columns (including country when present) and fall back cleanly if country column isn't added yet.
-    const selectCols = isMissingColumnCached('videos.country')
-      ? 'id, user_id, video_url, caption, hashtags, music, cover_url, likes, views, created_at'
-      : 'id, user_id, video_url, caption, hashtags, music, cover_url, likes, views, country, created_at';
-    let res = await runSelect(selectCols);
-    if (res.error && isMissingColumnError(res.error, 'country')) {
+    // Query actual public.videos columns (including Cloudinary metadata and country when present)
+    // and fall back cleanly if optional columns haven't been added yet.
+    const buildSelectCols = (includeCountry: boolean, includeCloudMeta: boolean) =>
+      [
+        'id, user_id, video_url, caption, hashtags, music, cover_url, likes, views, created_at',
+        ...(includeCountry ? ['country'] : []),
+        ...(includeCloudMeta
+          ? ['secure_url, public_id, thumbnail_url, duration, width, height']
+          : []),
+      ].join(', ');
+
+    let useCountry = !isMissingColumnCached('videos.country');
+    let useCloudMeta = !isMissingColumnCached('videos.cloudinary_meta');
+    let res = await runSelect(buildSelectCols(useCountry, useCloudMeta));
+
+    if (
+      useCloudMeta &&
+      res.error &&
+      (isMissingColumnError(res.error, 'secure_url') ||
+        isMissingColumnError(res.error, 'public_id') ||
+        isMissingColumnError(res.error, 'thumbnail_url') ||
+        isMissingColumnError(res.error, 'duration') ||
+        isMissingColumnError(res.error, 'width') ||
+        isMissingColumnError(res.error, 'height'))
+    ) {
+      markColumnMissing('videos.cloudinary_meta');
+      useCloudMeta = false;
+      res = await runSelect(buildSelectCols(useCountry, false));
+    }
+
+    if (useCountry && res.error && isMissingColumnError(res.error, 'country')) {
       markColumnMissing('videos.country');
-      res = await runSelect(
-        'id, user_id, video_url, caption, hashtags, music, cover_url, likes, views, created_at'
-      );
+      useCountry = false;
+      res = await runSelect(buildSelectCols(false, useCloudMeta));
     }
     if (
       res.error &&

@@ -140,6 +140,17 @@ import {
   validateVideoFileForUpload,
 } from './lib/supabase';
 import {
+  clearCachedSessionUser,
+  evaluateLaunchAuthState,
+  getInitialAuthModeSync,
+  hasStoredSupabaseSessionToken,
+  isPendingUpdateLogin,
+  markAppAuthCompleted,
+  readCachedSessionUser,
+  recordInstalledVersionIfUnset,
+  writeCachedSessionUser,
+} from './lib/appLaunch';
+import {
   CONNECTION_WEAK_TOAST_MESSAGE,
   handleSparkError,
   reportConnectionWeak,
@@ -348,16 +359,31 @@ export default function App() {
   const [forceAuthForDeepLink, setForceAuthForDeepLink] = useState(false);
   const [showSplash, setShowSplash] = useState(() => !extractDeepLinkedVideoId());
   const [authHydrating, setAuthHydrating] = useState(true);
+  const [authInitialMode, setAuthInitialMode] = useState<'signup' | 'login'>(() =>
+    getInitialAuthModeSync()
+  );
+  const [updateLoginNotice, setUpdateLoginNotice] = useState<string | null>(() =>
+    isPendingUpdateLogin() ? 'SPARK was updated. Please log in to continue.' : null
+  );
   const [state, setState] = useState<AppState>(() => {
     const local = loadAppState();
     const cachedFeed = local.videos.length === 0 ? loadCachedFeedSnapshot() : [];
+    const pendingUpdate = isPendingUpdateLogin();
+    const hasPersistedSession =
+      !pendingUpdate && (hasStoredSupabaseSessionToken() || Boolean(getAuthToken()));
+    const cachedUser = hasPersistedSession ? readCachedSessionUser() : null;
+    const restoredUsers =
+      cachedUser && !local.users.some((u) => u.id === cachedUser.id)
+        ? [cachedUser, ...local.users]
+        : local.users;
+    const restoredUserId = hasPersistedSession
+      ? cachedUser?.id || (local.currentUserId !== 'user-demo' ? local.currentUserId : null)
+      : null;
     return {
       ...local,
+      users: restoredUsers,
       videos: cachedFeed.length > 0 ? cachedFeed : local.videos,
-      currentUserId:
-        getAuthToken() && local.currentUserId !== 'user-demo'
-          ? local.currentUserId
-          : null,
+      currentUserId: restoredUserId,
       adminEmail: getAdminToken() ? local.adminEmail : null,
     };
   });
@@ -457,6 +483,9 @@ export default function App() {
   const activeThreadIdRef = useRef<string | null>(null);
   const activeTabRef = useRef<NavTab>('home');
   const currentUserIdRef = useRef<string | null>(null);
+  const installedVersionRef = useRef<string>('');
+  const pendingUpdateLoginRef = useRef<boolean>(isPendingUpdateLogin());
+  const updateSignOutDoneRef = useRef<boolean>(!isPendingUpdateLogin());
   const usersRef = useRef<User[]>([]);
   const backgroundUploadsRef = useRef<BackgroundUploadJob[]>([]);
   const dataSaverRef = useRef<boolean>(false);
@@ -483,11 +512,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (authHydrating && !state.currentUserId) return;
     saveAppState(state);
     if (state.videos.length > 0) {
       saveCachedFeedSnapshot(state.videos);
     }
-  }, [state]);
+  }, [state, authHydrating]);
 
   useEffect(() => {
     try {
@@ -543,8 +573,13 @@ export default function App() {
       const { state: serverState, userToken } = res;
       if (userToken && serverState.currentUserId && getAuthToken() !== userToken) {
         setAuthToken(userToken);
-      } else if (!serverState.currentUserId && getAuthToken()) {
-        // Token expired or invalid on server; clear stale client session
+      } else if (
+        !serverState.currentUserId &&
+        getAuthToken() &&
+        !hasStoredSupabaseSessionToken() &&
+        !currentUserIdRef.current
+      ) {
+        // Only clear stale client token when there is no active Supabase session
         setAuthToken(null);
       }
       const seenUserIds = new Set<string>();
@@ -614,8 +649,14 @@ export default function App() {
         }
         const mergedVideos = Array.from(mergedById.values());
         saveCachedFeedSnapshot(mergedVideos);
+        const preservedUserId =
+          serverState.currentUserId ||
+          (!pendingUpdateLoginRef.current && prev.currentUserId && prev.currentUserId !== 'user-demo'
+            ? prev.currentUserId
+            : null);
         return {
           ...serverState,
+          currentUserId: preservedUserId,
           users: Array.from(mergedUsersMap.values()),
           videos: mergedVideos,
           dataSaver:
@@ -630,9 +671,7 @@ export default function App() {
         void loadSupabaseProfilesAndFollows(serverState.currentUserId);
       }
     } catch {
-      // Offline / sandbox fallback retains cached feed
-    } finally {
-      setAuthHydrating(false);
+      // Offline / standalone APK fallback retains cached feed and active session
     }
   };
 
@@ -1071,28 +1110,79 @@ export default function App() {
       void loadSupabaseStatuses(currentUserIdRef.current);
       void loadSupabaseProfilesAndFollows(currentUserIdRef.current);
     }
-    void hydrateFromServer().then(async () => {
-      if (cancelled || !isSupabaseConfigured) return;
-      const session = await getSupabaseAuthSession();
+    void (async () => {
+      const launch = await evaluateLaunchAuthState();
       if (cancelled) return;
-      if (session) {
-        await applySupabaseSession(session, undefined, false);
-      } else {
-        // Require a real Supabase Auth session to enter the app
+      installedVersionRef.current = launch.currentVersion;
+      setAuthInitialMode(launch.defaultAuthMode);
+
+      if (launch.requiresLoginAfterUpdate) {
+        pendingUpdateLoginRef.current = true;
+        updateSignOutDoneRef.current = false;
+        setUpdateLoginNotice('SPARK was updated. Please log in to continue.');
+        clearCachedSessionUser();
         setAuthToken(null);
         setState((prev) => ({
           ...prev,
           currentUserId: null,
         }));
+        await signOutSupabaseAuth();
+        updateSignOutDoneRef.current = true;
+        if (!cancelled) setAuthHydrating(false);
+        return;
       }
-    });
+
+      pendingUpdateLoginRef.current = false;
+      updateSignOutDoneRef.current = true;
+      setUpdateLoginNotice(null);
+
+      if (!isSupabaseConfigured) {
+        recordInstalledVersionIfUnset(launch.currentVersion);
+        if (!cancelled) setAuthHydrating(false);
+        return;
+      }
+
+      const session = await getSupabaseAuthSession();
+      if (cancelled) return;
+      if (session) {
+        markAppAuthCompleted(launch.currentVersion);
+        await applySupabaseSession(session, undefined, false);
+      } else {
+        recordInstalledVersionIfUnset(launch.currentVersion);
+        const keepOfflineSession =
+          hasStoredSupabaseSessionToken() &&
+          typeof navigator !== 'undefined' &&
+          navigator.onLine === false;
+        if (!keepOfflineSession) {
+          clearCachedSessionUser();
+          setAuthToken(null);
+          setState((prev) => ({
+            ...prev,
+            currentUserId: null,
+          }));
+        }
+      }
+      if (!cancelled) setAuthHydrating(false);
+    })();
+    // Hydrate optional server state in parallel without blocking session restoration
+    void hydrateFromServer();
     const unsubscribeSupabaseAuth = onSupabaseAuthChange((event, session) => {
       if (cancelled) return;
       if (event === 'SIGNED_IN' && session) {
+        if (pendingUpdateLoginRef.current && !updateSignOutDoneRef.current) {
+          // Ignore stale pre-update token emitted before post-update sign-out finishes
+          return;
+        }
+        pendingUpdateLoginRef.current = false;
+        setUpdateLoginNotice(null);
+        markAppAuthCompleted(installedVersionRef.current);
         void applySupabaseSession(session, undefined, true);
       } else if (event === 'TOKEN_REFRESHED' && session) {
+        if (pendingUpdateLoginRef.current) return;
+        markAppAuthCompleted(installedVersionRef.current);
         void applySupabaseSession(session, undefined, false);
       } else if (event === 'SIGNED_OUT') {
+        clearCachedSessionUser();
         setAuthToken(null);
         setState((prev) => ({
           ...prev,
@@ -2228,6 +2318,8 @@ export default function App() {
           savedAvatar ||
           (isGooglePhotoUrl(res.user.avatar) ? '' : res.user.avatar),
       };
+      writeCachedSessionUser(sanitizedResUser);
+      markAppAuthCompleted(installedVersionRef.current);
       writeSavedAccountHint({
         ...sanitizedResUser,
         phone:
@@ -2302,13 +2394,9 @@ export default function App() {
         setForceAuthForDeepLink(false);
       }
       return null;
-    } catch (err) {
-      const status = (err as { status?: number })?.status;
-      if (status === 401 || status === 403) {
-        void signOutSupabaseAuth();
-        return err instanceof Error ? err.message : 'Unable to verify Supabase session.';
-      }
-      // Static deployment fallback when Express /api/auth/supabase-session is absent
+    } catch {
+      // Standalone APK / offline / backend session mismatch fallback:
+      // keep the verified Supabase Auth session intact instead of signing the user out.
       const mapped = mapSupabaseAuthUserToSparkUser(session.user, resolvedMeta?.country);
       if (resolvedMeta?.name?.trim()) mapped.name = resolvedMeta.name.trim();
       if (resolvedMeta?.phone?.trim()) mapped.phone = resolvedMeta.phone.trim();
@@ -2320,6 +2408,8 @@ export default function App() {
       } else if (isGooglePhotoUrl(mapped.avatar)) {
         mapped.avatar = '';
       }
+      writeCachedSessionUser(mapped);
+      markAppAuthCompleted(installedVersionRef.current);
       writeSavedAccountHint({
         ...mapped,
         phone: mapped.phone || stripSyntheticPhoneEmail(mapped.email) || '',
@@ -2393,6 +2483,9 @@ export default function App() {
   const handleLogout = () => {
     void signOutSupabaseAuth();
     void api.logout().catch(() => {});
+    clearCachedSessionUser();
+    setAuthInitialMode('login');
+    setUpdateLoginNotice(null);
     setAuthToken(null);
     setAdminToken(null);
     setShowAdminDashboard(false);
@@ -4729,6 +4822,10 @@ export default function App() {
       videoId?: string;
       preUploadedVideoUrl?: string;
       preUploadedCoverUrl?: string;
+      preUploadedPublicId?: string;
+      durationSec?: number;
+      videoWidth?: number;
+      videoHeight?: number;
       uploadSessionId?: string;
       resumeFile?: File;
       compressedReady?: boolean;
@@ -4743,6 +4840,10 @@ export default function App() {
       `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     let knownUploadedVideoUrl = resumeCheckpoint?.preUploadedVideoUrl || payload.preUploadedVideoUrl;
     let knownUploadedCoverUrl = resumeCheckpoint?.preUploadedCoverUrl || payload.preUploadedCoverUrl;
+    let knownUploadedPublicId = resumeCheckpoint?.preUploadedPublicId || payload.preUploadedPublicId;
+    let knownDurationSec = resumeCheckpoint?.durationSec ?? payload.durationSec;
+    let knownWidth = resumeCheckpoint?.videoWidth ?? payload.videoWidth;
+    let knownHeight = resumeCheckpoint?.videoHeight ?? payload.videoHeight;
     let latestProgress = resumeCheckpoint?.progress ?? (knownUploadedVideoUrl ? 88 : 4);
     let latestStageLabel = knownUploadedVideoUrl ? 'Saving post...' : `Uploading ${latestProgress}%`;
     const abortController = new AbortController();
@@ -4887,21 +4988,30 @@ export default function App() {
         ? extra?.preUploadedCoverUrl || knownUploadedCoverUrl
         : undefined;
       const failStage = extra?.stage || (durableVideoUrl ? 'insert' : 'storage');
-      const clearFailMsg =
-        msg && msg.length <= 120
-          ? msg
-          : CONNECTION_WEAK_TOAST_MESSAGE;
+      const finalPublicId = extra?.preUploadedPublicId || knownUploadedPublicId;
+      const finalDurationSec = extra?.durationSec ?? knownDurationSec;
+      const finalWidth = extra?.videoWidth ?? knownWidth;
+      const finalHeight = extra?.videoHeight ?? knownHeight;
+      const clearFailMsg = (msg || 'Upload failed.').slice(0, 260);
       updateJob({
         status: 'error',
         stage: failStage,
         errorMessage: isForeground ? msg : clearFailMsg,
         preUploadedVideoUrl: durableVideoUrl,
         preUploadedCoverUrl: durableCoverUrl,
+        preUploadedPublicId: finalPublicId,
+        durationSec: finalDurationSec,
+        videoWidth: finalWidth,
+        videoHeight: finalHeight,
         retryPayload: {
           ...payload,
           videoId: stableVideoId,
           preUploadedVideoUrl: durableVideoUrl,
           preUploadedCoverUrl: durableCoverUrl,
+          preUploadedPublicId: finalPublicId,
+          durationSec: finalDurationSec,
+          videoWidth: finalWidth,
+          videoHeight: finalHeight,
           sourceFile: durableVideoUrl ? undefined : extra?.resumeFile || payload.sourceFile,
         },
         ...extra,
@@ -4945,20 +5055,22 @@ export default function App() {
           .catch(() => undefined);
       }
 
-      // Compress video before upload: max 720p normal, max 360p in Lite Mode
+      // Keep validated MP4 uploads untouched so MediaRecorder never re-encodes them into WebM
+      // before direct browser -> Cloudinary upload. Only trim when explicit trim bounds are set.
       const useLiteCompression = payload.liteMode ?? dataSaverRef.current;
+      const hasExplicitTrim = Boolean(
+        (payload.trimStartSec && payload.trimStartSec > 0.1) ||
+          (payload.trimEndSec && payload.trimEndSec > 0)
+      );
       const isOver100Mb = Boolean(postSourceFile && postSourceFile.size > MAX_VIDEO_UPLOAD_BYTES);
-      if (
+      const shouldRunClientProcess =
         payload.isVideoFile &&
         postSourceFile &&
         !knownUploadedVideoUrl &&
-        !isCompressedReady
-      ) {
-        const isTrimming = Boolean(
-          (payload.trimStartSec && payload.trimStartSec > 0.1) ||
-            (payload.trimEndSec && payload.trimEndSec > 0) ||
-            isOver100Mb
-        );
+        !isCompressedReady &&
+        hasExplicitTrim;
+      if (shouldRunClientProcess) {
+        const isTrimming = hasExplicitTrim;
         updateJob({
           progress: Math.max(latestProgress, 6),
           stageLabel: isTrimming
@@ -5095,6 +5207,10 @@ export default function App() {
         const remoteRes = await saveVideoToSupabase(baseVideo, postSourceFile, {
           preUploadedVideoUrl: knownUploadedVideoUrl,
           preUploadedCoverUrl: knownUploadedCoverUrl,
+          preUploadedPublicId: knownUploadedPublicId,
+          durationSec: knownDurationSec,
+          videoWidth: knownWidth,
+          videoHeight: knownHeight,
           signal: abortController.signal,
           onProgress: (pct, label) => {
             const clamped = Math.max(8, Math.min(96, Math.round(pct)));
@@ -5111,6 +5227,12 @@ export default function App() {
         if (isDurableUrl(remoteRes.coverUrl)) {
           knownUploadedCoverUrl = remoteRes.coverUrl;
         }
+        if (remoteRes.publicId) {
+          knownUploadedPublicId = remoteRes.publicId;
+        }
+        if (remoteRes.durationSec !== undefined) knownDurationSec = remoteRes.durationSec;
+        if (remoteRes.videoWidth !== undefined) knownWidth = remoteRes.videoWidth;
+        if (remoteRes.videoHeight !== undefined) knownHeight = remoteRes.videoHeight;
 
         if (remoteRes.aborted || pausedUploadIdsRef.current.has(jobId)) {
           return { ok: false, stage: 'storage', error: 'Paused' };
@@ -5126,6 +5248,10 @@ export default function App() {
             stage: failStage,
             preUploadedVideoUrl: knownUploadedVideoUrl,
             preUploadedCoverUrl: knownUploadedCoverUrl,
+            preUploadedPublicId: knownUploadedPublicId,
+            durationSec: knownDurationSec,
+            videoWidth: knownWidth,
+            videoHeight: knownHeight,
             thumbnailUrl: knownUploadedCoverUrl || postCoverUrl,
             resumeFile: postSourceFile,
           });
@@ -5138,6 +5264,10 @@ export default function App() {
           country: remoteRes.savedVideo.country || uploaderCountry,
           mediaUrl: remoteRes.videoUrl,
           coverUrl: remoteRes.coverUrl || postCoverUrl,
+          cloudinaryPublicId: remoteRes.publicId || knownUploadedPublicId,
+          durationSec: remoteRes.durationSec ?? knownDurationSec,
+          videoWidth: remoteRes.videoWidth ?? knownWidth,
+          videoHeight: remoteRes.videoHeight ?? knownHeight,
           fileSizeBytes: postSourceFile?.size ?? baseVideo.fileSizeBytes,
         };
       } else {
@@ -5396,34 +5526,56 @@ export default function App() {
       return { ok: false, error: 'Please log in first.' };
     }
 
-    let isBigVideo = false;
+    // Strictly validate MP4 only and max 100 MB before creating an upload job.
     if (payload.isVideoFile && payload.sourceFile && !payload.preUploadedVideoUrl) {
       const validation = validateVideoFileForUpload(payload.sourceFile);
       if (!validation.ok) {
-        if (validation.tooLarge) {
-          isBigVideo = true;
-        } else {
-          const valMsg = validation.error || 'Invalid video file.';
-          console.error('[SPARK Video Validation Error]', valMsg, payload.sourceFile);
-          return { ok: false, stage: 'validation', error: valMsg };
-        }
+        const valMsg = validation.error || 'Invalid video file.';
+        console.error('[SPARK Video Validation Error]', valMsg, payload.sourceFile);
+        return { ok: false, stage: 'validation', error: valMsg };
       }
     }
 
     const videoId =
       payload.videoId || `vid-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const isDuplicateFileUploading = Boolean(
+      payload.sourceFile &&
+        backgroundUploads.some(
+          (j) =>
+            (j.status === 'uploading' || j.status === 'waiting_network') &&
+            activeUploadIdsRef.current.has(j.id) &&
+            j.retryPayload.sourceFile &&
+            j.retryPayload.sourceFile.name === payload.sourceFile!.name &&
+            j.retryPayload.sourceFile.size === payload.sourceFile!.size &&
+            j.retryPayload.sourceFile.lastModified === payload.sourceFile!.lastModified
+        )
+    );
+    if (
+      isDuplicateFileUploading ||
+      (payload.videoId &&
+        backgroundUploads.some(
+          (j) =>
+            j.videoId === payload.videoId &&
+            (j.status === 'uploading' || j.status === 'waiting_network') &&
+            activeUploadIdsRef.current.has(j.id)
+        ))
+    ) {
+      return { ok: false, stage: 'validation', error: 'This video is already uploading.' };
+    }
     const jobId = `upload-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const useLiteMode = payload.liteMode ?? dataSaverRef.current;
-    const needsTrimOrCompress = Boolean(
-      payload.needsClientProcess || isBigVideo || (payload.isVideoFile && payload.sourceFile)
+    const isBigVideo = false;
+    const hasExplicitTrim = Boolean(
+      (payload.trimStartSec && payload.trimStartSec > 0.1) ||
+        (payload.trimEndSec && payload.trimEndSec > 0)
     );
     const normalizedPayload: PostVideoPayload = {
       ...payload,
       videoId,
       liteMode: useLiteMode,
-      needsClientProcess: needsTrimOrCompress,
-      compressDataSaver: Boolean(payload.compressDataSaver || isBigVideo || useLiteMode),
-      forceCompress: Boolean(payload.forceCompress || isBigVideo),
+      needsClientProcess: hasExplicitTrim,
+      compressDataSaver: Boolean(payload.compressDataSaver),
+      forceCompress: Boolean(payload.forceCompress),
     };
 
     const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
@@ -5569,6 +5721,10 @@ export default function App() {
       videoId: job.videoId || job.retryPayload.videoId,
       preUploadedVideoUrl: job.preUploadedVideoUrl || job.retryPayload.preUploadedVideoUrl,
       preUploadedCoverUrl: job.preUploadedCoverUrl || job.retryPayload.preUploadedCoverUrl,
+      preUploadedPublicId: job.preUploadedPublicId || job.retryPayload.preUploadedPublicId,
+      durationSec: job.durationSec ?? job.retryPayload.durationSec,
+      videoWidth: job.videoWidth ?? job.retryPayload.videoWidth,
+      videoHeight: job.videoHeight ?? job.retryPayload.videoHeight,
       sourceFile: job.preUploadedVideoUrl ? undefined : storedFile,
     };
 
@@ -5592,6 +5748,10 @@ export default function App() {
       videoId: job.videoId,
       preUploadedVideoUrl: job.preUploadedVideoUrl,
       preUploadedCoverUrl: job.preUploadedCoverUrl,
+      preUploadedPublicId: job.preUploadedPublicId,
+      durationSec: job.durationSec,
+      videoWidth: job.videoWidth,
+      videoHeight: job.videoHeight,
       uploadSessionId: job.uploadSessionId,
       resumeFile: job.preUploadedVideoUrl ? undefined : storedFile,
       compressedReady: job.compressedReady || Boolean(job.preUploadedVideoUrl),
@@ -6504,7 +6664,13 @@ export default function App() {
         />
       );
     }
-    return <AuthScreen savedAccountHint={readSavedAccountHint()} />;
+    return (
+      <AuthScreen
+        savedAccountHint={readSavedAccountHint()}
+        initialMode={authInitialMode}
+        updateNotice={updateLoginNotice}
+      />
+    );
   }
 
   const buildFallbackUser = (userId: string): User => {

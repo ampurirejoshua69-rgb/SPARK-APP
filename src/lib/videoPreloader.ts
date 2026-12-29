@@ -95,7 +95,7 @@ export function isSlowNetworkConnection(): boolean {
 export function warmFeedVideosBatch(
   videos: VideoPost[],
   startIndex = 0,
-  count = 10,
+  count = 4,
   dataSaver = false
 ): void {
   if (typeof window === 'undefined' || videos.length === 0) return;
@@ -139,7 +139,7 @@ export function warmFeedVideosBatch(
 
   if (videoUrls.length === 0) return;
 
-  const concurrency = 3;
+  const concurrency = 2;
   let cursor = 0;
 
   const runNext = () => {

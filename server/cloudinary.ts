@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { v2 as cloudinary, UploadApiOptions, UploadApiResponse } from 'cloudinary';
+import { classifyVideoServiceError } from '../src/lib/videoPolicy';
 
 export interface CloudinaryEnvConfig {
   configured: boolean;
@@ -165,18 +166,23 @@ export function getLastCloudinaryError(): string | null {
 }
 
 /**
- * Upload video to Cloudinary folder `spark/videos` with eager 480p (preview) & 720p (full) MP4 transformations.
+ * Upload video to Cloudinary folder `spark/videos`.
+ * To conserve free-plan transformation credits, only requests a single 480p fallback
+ * eager transform when needed, and skips eager transforms entirely for already compact H.264 MP4s.
  */
 export async function uploadVideoToCloudinary(
-  filePathOrUrl: string
+  filePathOrUrl: string,
+  options?: { skipEagerTransforms?: boolean }
 ): Promise<CloudinaryVideoUploadResult | null> {
   if (!isCloudinaryConfigured()) return null;
   try {
     lastCloudinaryError = null;
-    const result = await uploadWithSdk(filePathOrUrl, {
+    const uploadOptions: UploadApiOptions = {
       folder: 'spark/videos',
       resource_type: 'video',
-      eager: [
+    };
+    if (!options?.skipEagerTransforms) {
+      uploadOptions.eager = [
         {
           width: 854,
           height: 480,
@@ -185,29 +191,25 @@ export async function uploadVideoToCloudinary(
           quality: 'auto:good',
           format: 'mp4',
         },
-        {
-          width: 1280,
-          height: 720,
-          crop: 'limit',
-          video_codec: 'h264',
-          quality: 'auto:good',
-          format: 'mp4',
-        },
-      ],
-      eager_async: true,
-    });
+      ];
+      uploadOptions.eager_async = true;
+    }
+
+    const result = await uploadWithSdk(filePathOrUrl, uploadOptions);
 
     if (!result?.secure_url) return null;
 
     const eagerList = Array.isArray(result.eager) ? result.eager : [];
-    const preview480Url =
-      eagerList[0]?.secure_url || buildCloudinary480pUrl(result.secure_url);
-    const full720Url =
-      eagerList[1]?.secure_url || buildCloudinary720pUrl(result.secure_url);
+    const preview480Url = options?.skipEagerTransforms
+      ? result.secure_url
+      : eagerList[0]?.secure_url || buildCloudinary480pUrl(result.secure_url);
+    const full720Url = options?.skipEagerTransforms
+      ? result.secure_url
+      : buildCloudinary720pUrl(result.secure_url);
 
-    // Prefer immediate playable MP4 secure_url (or full720Url when already ready synchronously)
+    // Prefer immediate playable MP4 secure_url (or 720p transform only if original is .webm)
     const primaryUrl = result.secure_url.toLowerCase().endsWith('.webm')
-      ? full720Url || result.secure_url
+      ? buildCloudinary720pUrl(result.secure_url) || result.secure_url
       : result.secure_url;
 
     return {
@@ -218,11 +220,9 @@ export async function uploadVideoToCloudinary(
       publicId: result.public_id,
     };
   } catch (err) {
-    const msg =
-      (err as { error?: { message?: string }; message?: string; http_code?: number })?.error?.message ||
-      (err instanceof Error ? err.message : String(err));
-    lastCloudinaryError = msg;
-    console.error('[Cloudinary] Video upload error:', msg);
+    const friendly = classifyVideoServiceError(err);
+    lastCloudinaryError = friendly;
+    console.error('[Cloudinary] Video upload error:', friendly);
     return null;
   }
 }
@@ -248,11 +248,9 @@ export async function uploadMusicToCloudinary(
       publicId: result.public_id,
     };
   } catch (err) {
-    const msg =
-      (err as { error?: { message?: string }; message?: string })?.error?.message ||
-      (err instanceof Error ? err.message : String(err));
-    lastCloudinaryError = msg;
-    console.error('[Cloudinary] Music upload error:', msg);
+    const friendly = classifyVideoServiceError(err);
+    lastCloudinaryError = friendly;
+    console.error('[Cloudinary] Music upload error:', friendly);
     return null;
   }
 }
@@ -276,11 +274,75 @@ export async function uploadImageToCloudinary(
       publicId: result.public_id,
     };
   } catch (err) {
-    const msg =
-      (err as { error?: { message?: string }; message?: string })?.error?.message ||
-      (err instanceof Error ? err.message : String(err));
-    lastCloudinaryError = msg;
-    console.error('[Cloudinary] Image upload error:', msg);
+    const friendly = classifyVideoServiceError(err);
+    lastCloudinaryError = friendly;
+    console.error('[Cloudinary] Image upload error:', friendly);
     return null;
+  }
+}
+
+/**
+ * Fetch storage, bandwidth, and transformation usage from Cloudinary Admin API.
+ * Requires server-side signed credentials (never exposed to clients).
+ */
+export async function getCloudinaryUsage(): Promise<{
+  provider: string;
+  available: boolean;
+  plan?: string;
+  creditsUsed?: number;
+  creditsLimit?: number;
+  creditsPercentUsed?: number;
+  storageUsedBytes?: number;
+  storageLimitBytes?: number;
+  bandwidthUsedBytes?: number;
+  bandwidthLimitBytes?: number;
+  transformationsUsed?: number;
+  transformationsLimit?: number;
+  note?: string;
+}> {
+  const cfg = getCloudinaryEnvConfig();
+  if (!cfg.configured) {
+    return {
+      provider: 'cloudinary',
+      available: false,
+      note: 'Cloudinary is not configured in server environment variables.',
+    };
+  }
+  if (!cfg.hasSignedKeys) {
+    return {
+      provider: 'cloudinary',
+      available: false,
+      note: 'Usage metrics require server-side CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET.',
+    };
+  }
+  try {
+    configureCloudinarySdk();
+    const raw = (await cloudinary.api.usage()) as {
+      plan?: string;
+      credits?: { usage?: number; limit?: number; used_percent?: number };
+      storage?: { usage?: number; limit?: number };
+      bandwidth?: { usage?: number; limit?: number };
+      transformations?: { usage?: number; limit?: number };
+    };
+    return {
+      provider: 'cloudinary',
+      available: true,
+      plan: raw?.plan,
+      creditsUsed: raw?.credits?.usage,
+      creditsLimit: raw?.credits?.limit,
+      creditsPercentUsed: raw?.credits?.used_percent,
+      storageUsedBytes: raw?.storage?.usage,
+      storageLimitBytes: raw?.storage?.limit,
+      bandwidthUsedBytes: raw?.bandwidth?.usage,
+      bandwidthLimitBytes: raw?.bandwidth?.limit,
+      transformationsUsed: raw?.transformations?.usage,
+      transformationsLimit: raw?.transformations?.limit,
+    };
+  } catch (err) {
+    return {
+      provider: 'cloudinary',
+      available: false,
+      note: classifyVideoServiceError(err),
+    };
   }
 }
