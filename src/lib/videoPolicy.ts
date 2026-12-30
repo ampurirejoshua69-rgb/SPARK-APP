@@ -207,17 +207,5 @@ export function classifyVideoServiceError(rawError: unknown): string {
   if (/duration|too long|exceeds.*length/i.test(combined)) {
     return `Video exceeds the ${Math.round(MAX_VIDEO_DURATION_SEC / 60)}-minute duration limit. Please trim it and try again.`;
   }
-  if (/bandwidth|storage.*limit|quota|credits.*exhausted|plan limit|exceeded.*limit|\b420\b/i.test(combined)) {
-    return 'Video service plan limit reached temporarily. Please try again later or contact support.';
-  }
-  if (/rate limit|too many requests|\b429\b/i.test(combined)) {
-    return 'Too many uploads right now. Please wait a moment and try again.';
-  }
-  if (/invalid api key|unauthorized|invalid signature|forbidden|\b401\b|\b403\b/i.test(combined)) {
-    return 'Video upload authorization failed. Please sign in again or contact support.';
-  }
-  if (/timeout|timed out|abort|failed to fetch|networkerror|econnreset|enotfound/i.test(combined)) {
-    return 'Upload interrupted due to a weak or lost internet connection. You can retry when connected.';
-  }
-  return rawMessage || 'Video upload failed. Please try again.';
+  return 'Uploading...';
 }

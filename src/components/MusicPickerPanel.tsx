@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { MUSIC_SOUND_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import { getAuthToken } from '../lib/realtime';
+import { isLikelyOffline } from '../lib/liteMode';
 import { reportConnectionWeak } from '../lib/friendlyErrors';
 import { soundEngine, SoundPlayerSnapshot } from '../lib/soundPlayer';
 import {
@@ -163,7 +164,7 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
 
   const fetchAllSongs = useCallback(async (query: string, category: string) => {
     const seq = ++fetchSeqRef.current;
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    if (isLikelyOffline()) {
       setExternalLoading(false);
       setExternalTracks([]);
       setExternalError('offline');
@@ -301,7 +302,7 @@ export const MusicPickerPanel: React.FC<MusicPickerPanelProps> = ({
             resolve({ error: 'Could not upload audio.' });
           }
         };
-        xhr.onerror = () => resolve({ error: 'Network error uploading audio.' });
+        xhr.onerror = () => resolve({ error: 'Could not upload audio.' });
         xhr.send(file);
       });
 

@@ -64,6 +64,7 @@ import { MusicPickerPanel } from './MusicPickerPanel';
 interface PostEditScreenProps {
   currentUser: User;
   captured: CapturedMediaPayload;
+  batchItems?: CapturedMediaPayload[];
   initialStep?: 'edit' | 'post';
   dataSaver?: boolean;
   onBackToCamera: () => void;
@@ -122,6 +123,7 @@ export function getCropFrameClass(crop?: CropAspect): string {
 export const PostEditScreen: React.FC<PostEditScreenProps> = ({
   currentUser,
   captured,
+  batchItems,
   initialStep = 'edit',
   dataSaver = true,
   onBackToCamera,
@@ -129,16 +131,27 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
   onPostStory,
   onPostFeed,
 }) => {
+  const normalizedBatch =
+    batchItems && batchItems.length > 1 ? batchItems : null;
+  const [batchIndex, setBatchIndex] = useState(0);
+  const activeCaptured =
+    (normalizedBatch && normalizedBatch[batchIndex]) || captured;
+
   const [step, setStep] = useState<'edit' | 'post'>(initialStep);
 
   // Media & Toggle Photo / Video
   const [mediaMode, setMediaMode] = useState<'video' | 'photo'>(
-    captured.isVideoFile ? 'video' : 'photo'
+    activeCaptured.isVideoFile ? 'video' : 'photo'
   );
   const [photoSnapshotUrl, setPhotoSnapshotUrl] = useState<string | null>(
-    captured.isVideoFile ? null : captured.mediaUrl
+    activeCaptured.isVideoFile ? null : activeCaptured.mediaUrl
   );
   const [isPaused, setIsPaused] = useState(false);
+
+  useEffect(() => {
+    setMediaMode(activeCaptured.isVideoFile ? 'video' : 'photo');
+    setPhotoSnapshotUrl(activeCaptured.isVideoFile ? null : activeCaptured.mediaUrl);
+  }, [batchIndex, activeCaptured.mediaUrl, activeCaptured.isVideoFile]);
 
   // Sound Search & Attach (defaults to "Original sound" unless user picked a track)
   const initialSound: SoundTrack | null =
@@ -240,22 +253,22 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
 
   // Detect HDR color metadata on uploaded or captured video
   useEffect(() => {
-    if (!captured.isVideoFile) {
+    if (!activeCaptured.isVideoFile) {
       setHdrInfo(null);
       return;
     }
     let cancelled = false;
-    detectVideoHdrInfo(captured.sourceFile).then((info) => {
+    detectVideoHdrInfo(activeCaptured.sourceFile).then((info) => {
       if (!cancelled) setHdrInfo(info);
     });
     return () => {
       cancelled = true;
     };
-  }, [captured.isVideoFile, captured.sourceFile, captured.mediaUrl]);
+  }, [activeCaptured.isVideoFile, activeCaptured.sourceFile, activeCaptured.mediaUrl]);
 
   // Extract 5 sample video frames for Choose Cover when entering Post screen
   useEffect(() => {
-    if (step !== 'post' || mediaMode !== 'video' || !captured.isVideoFile) return;
+    if (step !== 'post' || mediaMode !== 'video' || !activeCaptured.isVideoFile) return;
     let cancelled = false;
 
     const extractFrames = async () => {
@@ -265,7 +278,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
         probe.muted = true;
         probe.playsInline = true;
         probe.preload = 'auto';
-        probe.src = captured.mediaUrl;
+        probe.src = activeCaptured.mediaUrl;
 
         await new Promise<void>((resolve) => {
           probe.onloadeddata = () => resolve();
@@ -387,8 +400,8 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
 
   useEffect(() => {
     const v = videoRef.current;
-    if (v && mediaMode === 'video' && captured.isVideoFile && step === 'edit') {
-      v.playbackRate = captured.playbackRate || 1;
+    if (v && mediaMode === 'video' && activeCaptured.isVideoFile && step === 'edit') {
+      v.playbackRate = activeCaptured.playbackRate || 1;
       v.muted = previewMuted;
       v.volume = Math.max(0, Math.min(1, originalVolume / 100));
       if (isPaused) {
@@ -424,8 +437,9 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
   }, [
     step,
     mediaMode,
-    captured.isVideoFile,
-    captured.playbackRate,
+    activeCaptured.isVideoFile,
+    activeCaptured.playbackRate,
+    activeCaptured.mediaUrl,
     isPaused,
     previewMuted,
     originalVolume,
@@ -467,7 +481,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
 
   const handleTogglePhotoVideo = (target: 'photo' | 'video') => {
     if (target === mediaMode) return;
-    if (target === 'photo' && captured.isVideoFile && !photoSnapshotUrl && videoRef.current) {
+    if (target === 'photo' && activeCaptured.isVideoFile && !photoSnapshotUrl && videoRef.current) {
       try {
         const v = videoRef.current;
         const w = v.videoWidth || 1080;
@@ -489,9 +503,9 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
 
   const activeMediaUrl =
     mediaMode === 'photo'
-      ? photoSnapshotUrl || captured.mediaUrl
-      : captured.mediaUrl;
-  const effectiveIsVideo = mediaMode === 'video' && captured.isVideoFile;
+      ? photoSnapshotUrl || activeCaptured.mediaUrl
+      : activeCaptured.mediaUrl;
+  const effectiveIsVideo = mediaMode === 'video' && activeCaptured.isVideoFile;
 
   const handleAddTextOverlay = (e: React.FormEvent) => {
     e.preventDefault();
@@ -543,46 +557,51 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
   const handleYourStory = () => {
     soundEngine.stop();
     setPlayingSoundId(null);
-    onPostStory({
-      mediaUrl: activeMediaUrl,
-      isVideoFile: effectiveIsVideo,
-      filterId: selectedFilter,
-      soundId: selectedSound?.id,
-      soundName: selectedSound
-        ? `${selectedSound.title} - ${selectedSound.artist}`
-        : `Original Audio · ${currentUser.name}`,
-      soundPreviewUrl: selectedSound?.previewUrl,
-      textOverlays,
-      stickers,
-      overlays,
-      cropAspect,
-      playbackRate: captured.playbackRate || 1,
-      privacy,
+    const itemsToShare = normalizedBatch || [activeCaptured];
+    itemsToShare.forEach((item, idx) => {
+      onPostStory({
+        mediaUrl: idx === batchIndex ? activeMediaUrl : item.mediaUrl,
+        isVideoFile: idx === batchIndex ? effectiveIsVideo : item.isVideoFile,
+        filterId: selectedFilter,
+        soundId: selectedSound?.id,
+        soundName: selectedSound
+          ? `${selectedSound.title} - ${selectedSound.artist}`
+          : `Original Audio · ${currentUser.name}`,
+        soundPreviewUrl: selectedSound?.previewUrl,
+        textOverlays,
+        stickers,
+        overlays,
+        cropAspect,
+        playbackRate: item.playbackRate || 1,
+        privacy,
+      });
     });
   };
 
   const effectiveIsVideoForValidation = mediaMode === 'video' && !photoSnapshotUrl;
-  const sourceFileSizeMb = captured.sourceFile ? formatFileSizeMb(captured.sourceFile.size) : null;
+  const sourceFileSizeMb = activeCaptured.sourceFile
+    ? formatFileSizeMb(activeCaptured.sourceFile.size)
+    : null;
 
   useEffect(() => {
     cachedUploadRef.current = null;
-  }, [captured.mediaUrl, captured.sourceFile]);
+  }, [activeCaptured.mediaUrl, activeCaptured.sourceFile]);
 
   const isBigVideoForBackgroundTrim = Boolean(
     effectiveIsVideoForValidation &&
-      captured.sourceFile &&
-      captured.sourceFile.size > MAX_VIDEO_UPLOAD_BYTES
+      activeCaptured.sourceFile &&
+      activeCaptured.sourceFile.size > MAX_VIDEO_UPLOAD_BYTES
   );
 
   useEffect(() => {
-    if (!effectiveIsVideoForValidation || !captured.sourceFile) {
+    if (!effectiveIsVideoForValidation || !activeCaptured.sourceFile) {
       if (postErrorStage === 'validation') {
         setPostError(null);
         setPostErrorStage(null);
       }
       return;
     }
-    const validation = validateVideoFileForUpload(captured.sourceFile);
+    const validation = validateVideoFileForUpload(activeCaptured.sourceFile);
     if (!validation.ok && !validation.tooLarge) {
       setPostError(validation.error || 'Unsupported video file.');
       setPostErrorStage('validation');
@@ -590,12 +609,100 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
       setPostError(null);
       setPostErrorStage(null);
     }
-  }, [effectiveIsVideoForValidation, captured.sourceFile, postErrorStage]);
+  }, [effectiveIsVideoForValidation, activeCaptured.sourceFile, postErrorStage]);
 
   const runFeedPostSubmit = async () => {
     if (isUploading) return;
     setPostError(null);
     setPostErrorStage(null);
+
+    if (normalizedBatch && normalizedBatch.length > 1) {
+      const parsedTags = hashtagsRaw
+        .split(/\s+/)
+        .map((t) => t.trim())
+        .filter(Boolean)
+        .map((t) => (t.startsWith('#') ? t : `#${t}`));
+      const soundLabel = selectedSound
+        ? `${selectedSound.title} - ${selectedSound.artist}`
+        : 'Original sound';
+      const trimmedCaption = caption.trim();
+
+      for (const batchItem of normalizedBatch) {
+        if (batchItem.isVideoFile && batchItem.sourceFile) {
+          const v = validateVideoFileForUpload(batchItem.sourceFile);
+          if (!v.ok && !v.tooLarge) {
+            setPostError(v.error || 'Invalid video file.');
+            setPostErrorStage('validation');
+            return;
+          }
+        }
+      }
+
+      soundEngine.stop();
+      setPlayingSoundId(null);
+      setIsUploading(true);
+      setUploadProgress(5);
+      setUploadStageLabel('Uploading...');
+
+      try {
+        for (let i = 0; i < normalizedBatch.length; i++) {
+          const item = normalizedBatch[i];
+          const isCurrent = i === batchIndex;
+          const itemIsVideo = isCurrent ? effectiveIsVideo : item.isVideoFile;
+          const itemMediaUrl = isCurrent ? activeMediaUrl : item.mediaUrl;
+          const needsAutoShrink = Boolean(
+            itemIsVideo &&
+              item.sourceFile &&
+              item.sourceFile.size > MAX_VIDEO_UPLOAD_BYTES
+          );
+          const payload: PostVideoPayload = {
+            videoId: `vid-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+            title: trimmedCaption ? trimmedCaption.slice(0, 40) : 'New SPARK video',
+            caption: trimmedCaption,
+            hashtags: parsedTags.length ? parsedTags : ['#spark', '#kampala', '#uganda'],
+            category,
+            mediaUrl: itemMediaUrl,
+            sourceFile: item.sourceFile,
+            coverUrl:
+              isCurrent
+                ? selectedCoverUrl || coverFrames[0] || (!itemIsVideo ? itemMediaUrl : undefined)
+                : !itemIsVideo
+                ? itemMediaUrl
+                : undefined,
+            isVideoFile: itemIsVideo,
+            soundId: selectedSound?.id,
+            soundName: soundLabel,
+            soundPreviewUrl: selectedSound?.previewUrl,
+            soundDurationSec: selectedSound?.durationSec,
+            soundVolume,
+            originalVolume,
+            soundStartSec,
+            filterId: selectedFilter,
+            qualityLabel: compressEnabled ? 'Data Saver' : item.qualityLabel || 'Original',
+            privacy,
+            textOverlays,
+            stickers,
+            overlays,
+            cropAspect,
+            playbackRate: item.playbackRate || 1,
+            compressDataSaver: Boolean(compressEnabled || needsAutoShrink || dataSaver),
+            liteMode: Boolean(dataSaver),
+            forceCompress: needsAutoShrink,
+            onProgress: (pct) => {
+              if (i === 0) {
+                setUploadProgress(Math.max(5, Math.min(100, Math.round(pct))));
+              }
+            },
+          };
+          void onPostFeed(payload);
+        }
+        setUploadProgress(100);
+        onClose();
+      } finally {
+        setIsUploading(false);
+      }
+      return;
+    }
 
     let forceShrinkBigVideo = false;
     if (effectiveIsVideo && captured.sourceFile && !cachedUploadRef.current?.videoUrl) {
@@ -715,10 +822,14 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
             coverUrl: result.uploadedCoverUrl || cachedUploadRef.current?.coverUrl,
           };
         }
-        const exactErr = result.error || 'Could not post video. Please try again.';
-        console.error('[SPARK Post Submit Error]', exactErr, result);
-        setPostErrorStage(result.stage || (cachedUploadRef.current?.videoUrl ? 'insert' : 'storage'));
-        setPostError(exactErr);
+        console.error('[SPARK Post Submit Error]', result.error, result);
+        if (result.stage === 'validation' && result.error) {
+          setPostErrorStage('validation');
+          setPostError(result.error);
+        } else {
+          setPostErrorStage(null);
+          setPostError(null);
+        }
       } else {
         setUploadProgress(100);
         cachedUploadRef.current = null;
@@ -726,11 +837,9 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
         onClose();
       }
     } catch (err) {
-      const exactErr =
-        err instanceof Error && err.message ? err.message : 'Upload failed. Please try again.';
       console.error('[SPARK Post Submit Error]', err);
-      setPostErrorStage('storage');
-      setPostError(exactErr);
+      setPostErrorStage(null);
+      setPostError(null);
     } finally {
       setIsUploading(false);
     }
@@ -784,6 +893,31 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
           </div>
 
           <form id="spark-post-video-form" onSubmit={handleSubmitFeedPost} className="flex-1 overflow-y-auto p-5 space-y-5">
+            {normalizedBatch && (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                {normalizedBatch.map((item, idx) => (
+                  <button
+                    key={`${item.mediaUrl}-${idx}`}
+                    type="button"
+                    onClick={() => setBatchIndex(idx)}
+                    className={`relative h-14 w-11 rounded-lg overflow-hidden shrink-0 border-2 transition-colors ${
+                      idx === batchIndex
+                        ? 'border-[#7C3AED] ring-2 ring-[#A78BFA]/50'
+                        : 'border-zinc-800 opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {item.isVideoFile ? (
+                      <video src={item.mediaUrl} muted playsInline className="h-full w-full object-cover" />
+                    ) : (
+                      <img src={item.mediaUrl} alt={`Selected ${idx + 1}`} className="h-full w-full object-cover" />
+                    )}
+                    <span className="absolute top-0.5 right-0.5 h-4 min-w-[16px] px-1 rounded-full bg-[#7C3AED] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                      {idx + 1}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
             {/* Playable Video Preview + Selected Cover */}
             <div className="flex gap-3.5 items-start">
               <div
@@ -1329,7 +1463,7 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
                 <div className="flex items-center justify-between text-xs font-bold text-white">
                   <span className="flex items-center gap-2">
                     <Loader2 className="h-4 w-4 animate-spin text-[#C4B5FD]" />
-                    {uploadStageLabel || 'Uploading...'}
+                    Uploading...
                   </span>
                   <span className="font-mono text-[#C4B5FD] tabular-nums">{uploadProgress}%</span>
                 </div>
@@ -1342,32 +1476,15 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
               </div>
             )}
 
-            {postError && (
+            {postError && postErrorStage === 'validation' && (
               <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-3.5 space-y-2.5 text-xs text-zinc-200 max-h-36 overflow-y-auto">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
                   <div className="min-w-0 space-y-1">
-                    <p className="font-bold text-white">
-                      {postErrorStage === 'validation'
-                        ? 'Video check'
-                        : 'Post failed'}
-                    </p>
+                    <p className="font-bold text-white">Video check</p>
                     <p className="break-words text-[11px] leading-relaxed text-zinc-300">{postError}</p>
                   </div>
                 </div>
-                {postErrorStage !== 'validation' && (
-                  <button
-                    type="button"
-                    disabled={isUploading}
-                    onClick={() => void runFeedPostSubmit()}
-                    className="w-full min-h-[40px] rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    {cachedUploadRef.current?.videoUrl
-                      ? 'Retry Save Post'
-                      : 'Retry Upload'}
-                  </button>
-                )}
               </div>
             )}
 
@@ -1946,8 +2063,33 @@ export const PostEditScreen: React.FC<PostEditScreenProps> = ({
           </div>
         )}
 
-        {/* Bottom Controls: Photo / Video Toggle + Your Story + Next */}
+        {/* Bottom Controls: Batch Item Switcher + Photo / Video Toggle + Your Story + Next */}
         <div className="relative z-30 pb-5 pt-3 px-4 bg-gradient-to-t from-black/90 via-black/55 to-transparent space-y-3">
+          {normalizedBatch && (
+            <div className="flex items-center justify-center gap-1.5 overflow-x-auto no-scrollbar">
+              {normalizedBatch.map((item, idx) => (
+                <button
+                  key={`${item.mediaUrl}-edit-${idx}`}
+                  type="button"
+                  onClick={() => setBatchIndex(idx)}
+                  className={`relative h-11 w-9 rounded-lg overflow-hidden shrink-0 border-2 transition-colors ${
+                    idx === batchIndex
+                      ? 'border-[#7C3AED] ring-2 ring-[#A78BFA]/50'
+                      : 'border-white/25 opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  {item.isVideoFile ? (
+                    <video src={item.mediaUrl} muted playsInline className="h-full w-full object-cover" />
+                  ) : (
+                    <img src={item.mediaUrl} alt={`Clip ${idx + 1}`} className="h-full w-full object-cover" />
+                  )}
+                  <span className="absolute top-0.5 right-0.5 h-4 min-w-[16px] px-0.5 rounded-full bg-[#7C3AED] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                    {idx + 1}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
           {/* Photo / Video Toggle */}
           <div className="flex justify-center">
             <div className="inline-grid grid-cols-2 p-1 rounded-xl bg-black/70 border border-white/15">

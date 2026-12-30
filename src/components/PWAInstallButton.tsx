@@ -48,14 +48,4 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   return null;
 };
 
-export const OfflineIndicator: React.FC = () => {
-  const isOnline = useOnlineStatus();
-  if (isOnline) return null;
-
-  return (
-    <div className="fixed top-3 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-full bg-amber-500 text-black text-xs font-bold flex items-center gap-1.5 shadow-xl">
-      <WifiOff className="h-3.5 w-3.5" />
-      <span>Offline mode — cached data active</span>
-    </div>
-  );
-};
+export const OfflineIndicator: React.FC = () => null;

@@ -878,10 +878,14 @@ export const CreateView: React.FC<CreateViewProps> = ({
             coverUrl: result.uploadedCoverUrl || cachedUploadRef.current?.coverUrl,
           };
         }
-        const exactErr = result.error || 'Upload failed. Please try again.';
-        console.error('[SPARK CreateView Submit Error]', exactErr, result);
-        setVideoErrorStage(result.stage || (cachedUploadRef.current?.videoUrl ? 'insert' : 'storage'));
-        setVideoError(exactErr);
+        console.error('[SPARK CreateView Submit Error]', result.error, result);
+        if (result.stage === 'validation' && result.error) {
+          setVideoErrorStage('validation');
+          setVideoError(result.error);
+        } else {
+          setVideoErrorStage(null);
+          setVideoError(null);
+        }
         return;
       }
 
@@ -891,11 +895,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
       setUploadedFile(undefined);
       setCaption('');
     } catch (err) {
-      const exactErr =
-        err instanceof Error && err.message ? err.message : 'Upload failed. Please try again.';
       console.error('[SPARK CreateView Submit Error]', err);
-      setVideoErrorStage('storage');
-      setVideoError(exactErr);
+      setVideoErrorStage(null);
+      setVideoError(null);
     } finally {
       setIsUploading(false);
     }
@@ -1527,7 +1529,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
                   <div className="flex items-center justify-between text-xs font-bold text-white">
                     <span className="flex items-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin text-[#C4B5FD]" />
-                      {uploadStageLabel || 'Uploading...'}
+                      Uploading...
                     </span>
                     <span className="font-mono text-[#C4B5FD] tabular-nums">{uploadProgress}%</span>
                   </div>
@@ -1540,32 +1542,15 @@ export const CreateView: React.FC<CreateViewProps> = ({
                 </div>
               )}
 
-              {videoError && (
+              {videoError && videoErrorStage === 'validation' && (
                 <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 p-3.5 space-y-2.5 text-xs text-zinc-200 max-h-36 overflow-y-auto">
                   <div className="flex items-start gap-2">
                     <AlertCircle className="h-4 w-4 text-amber-300 shrink-0 mt-0.5" />
                     <div className="min-w-0 space-y-1">
-                      <p className="font-bold text-white">
-                        {videoErrorStage === 'validation'
-                          ? 'Video check'
-                          : 'Post failed'}
-                      </p>
+                      <p className="font-bold text-white">Video check</p>
                       <p className="break-words text-[11px] leading-relaxed text-zinc-300">{videoError}</p>
                     </div>
                   </div>
-                  {videoErrorStage !== 'validation' && (
-                    <button
-                      type="button"
-                      disabled={isUploading}
-                      onClick={() => void submitPost()}
-                      className="w-full min-h-[40px] rounded-lg bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      {cachedUploadRef.current?.videoUrl
-                        ? 'Retry Save Post'
-                        : 'Retry Upload'}
-                    </button>
-                  )}
                 </div>
               )}
 

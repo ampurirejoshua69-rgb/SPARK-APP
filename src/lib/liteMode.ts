@@ -5,6 +5,16 @@ import {
   isCloudinaryUrl,
   isImageMediaUrl,
 } from './cloudinary';
+import { isNativeCapacitor } from './nativePlatform';
+
+export const RETRY_BACKOFF_SCHEDULE_MS = [2000, 5000, 10000, 20000] as const;
+
+export function isLikelyOffline(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  // Android WebView can falsely report navigator.onLine === false even when network is active
+  if (isNativeCapacitor()) return false;
+  return navigator.onLine === false;
+}
 
 export type NetworkEffectiveType = 'slow-2g' | '2g' | '3g' | '4g' | 'unknown';
 export type VideoQualityTier = '240p' | '360p' | '480p' | 'original';
@@ -15,7 +25,7 @@ export interface NetworkConnectionInfo {
   saveData: boolean;
   isSlow: boolean;
   downlinkMbps?: number;
-  badgeLabel: 'Lite • 2G' | 'Lite • 3G';
+  badgeLabel: '';
 }
 
 interface NavigatorConnectionLike {
@@ -42,7 +52,7 @@ function getConnectionObject(): NavigatorConnectionLike | undefined {
 }
 
 export function getNetworkConnectionInfo(): NetworkConnectionInfo {
-  const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+  const online = !isLikelyOffline();
   const conn = getConnectionObject();
   const rawEff = String(conn?.effectiveType || '').toLowerCase();
   const effectiveType: NetworkEffectiveType =
@@ -64,7 +74,7 @@ export function getNetworkConnectionInfo(): NetworkConnectionInfo {
     saveData,
     isSlow,
     downlinkMbps,
-    badgeLabel: effectiveType === '3g' ? 'Lite • 3G' : 'Lite • 2G',
+    badgeLabel: '',
   };
 }
 
@@ -308,11 +318,13 @@ export async function runWithExponentialBackoff<T>(
   opts?: {
     maxRetries?: number;
     baseDelayMs?: number;
+    delaysMs?: readonly number[];
     onRetry?: (attempt: number, delayMs: number, error: unknown) => void;
   }
 ): Promise<T> {
   const maxRetries = opts?.maxRetries ?? 3;
   const baseDelayMs = opts?.baseDelayMs ?? 1200;
+  const schedule = opts?.delaysMs;
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
@@ -320,7 +332,10 @@ export async function runWithExponentialBackoff<T>(
     } catch (err) {
       lastError = err;
       if (attempt < maxRetries) {
-        const delayMs = Math.min(20_000, baseDelayMs * Math.pow(2, attempt));
+        const delayMs =
+          schedule && schedule.length > 0
+            ? schedule[Math.min(attempt, schedule.length - 1)]
+            : Math.min(20_000, baseDelayMs * Math.pow(2, attempt));
         opts?.onRetry?.(attempt + 1, delayMs, err);
         await new Promise<void>((resolve) => window.setTimeout(resolve, delayMs));
       }

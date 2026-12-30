@@ -77,6 +77,7 @@ import {
   getNetworkConnectionInfo,
   getPreferredVideoQuality,
   getVideoSourceForQuality,
+  isLikelyOffline,
   NetworkConnectionInfo,
   subscribeNetworkChange,
   VideoQualityTier,
@@ -1103,8 +1104,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       return;
     }
 
-    // If offline, keep the card visible on its poster and do not auto-skip through the feed.
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    // If offline in browser, keep the card visible on its poster and do not auto-skip through the feed.
+    if (isLikelyOffline()) {
       setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
       return;
     }
@@ -1140,7 +1141,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         return;
       }
 
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (isLikelyOffline()) {
         setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
         return;
       }
@@ -1882,12 +1883,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
             </button>
           )}
 
-          {dataSaver && (
-            <span className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-400/45 text-amber-200 text-[10px] font-extrabold whitespace-nowrap shrink-0 backdrop-blur-md">
-              {liteBadgeLabel || networkInfo.badgeLabel}
-            </span>
-          )}
-
           <button
             type="button"
             onClick={onOpenNotifications}
@@ -2507,52 +2502,35 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           onScroll={handleFeedScroll}
           className="h-full w-full overflow-y-scroll snap-y snap-mandatory no-scrollbar"
         >
-          {videosError && visibleVideos.length > 0 && (
-            <div className="fixed top-[86px] right-3 z-30 rounded-full bg-amber-500/20 border border-amber-400/45 px-3 py-1 flex items-center gap-2 text-[11px] font-bold text-amber-200 backdrop-blur-md">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              <span>{videosError}</span>
-              {onRetryLoadVideos && (
-                <button
-                  type="button"
-                  onClick={onRetryLoadVideos}
-                  className="underline text-white ml-0.5"
-                >
-                  Retry
-                </button>
-              )}
-            </div>
-          )}
-
-          {videosLoading && !videosError && visibleVideos.length > 0 && (
-            <div className="fixed top-[84px] right-4 z-30 pointer-events-none rounded-full bg-zinc-950/85 border border-zinc-800 px-3 py-1 flex items-center gap-1.5 text-[11px] font-semibold text-zinc-200 backdrop-blur-md">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[#A78BFA]" />
-              <span>Syncing videos...</span>
-            </div>
-          )}
-
           {visibleVideos.length === 0 ? (
-            videosLoading ? (
-              <div className="h-full flex flex-col items-center justify-center gap-3 px-6 text-center">
-                <Loader2 className="h-8 w-8 animate-spin text-[#A78BFA]" />
-                <p className="text-sm font-semibold text-zinc-200">
-                  {videosError || 'Loading videos...'}
-                </p>
+            videosLoading || Boolean(videosError) ? (
+              <div className="h-full w-full flex items-center justify-center bg-black p-0 lg:p-3">
+                <div className="relative h-full w-full lg:max-w-[430px] lg:h-[calc(100%-24px)] lg:rounded-3xl overflow-hidden bg-zinc-950 border-0 lg:border lg:border-zinc-900">
+                  <div className="absolute inset-0 bg-gradient-to-b from-zinc-900/80 via-zinc-950 to-black animate-pulse" />
+                  <div className="absolute right-3 bottom-24 flex flex-col items-center gap-5">
+                    <div className="h-11 w-11 rounded-full bg-zinc-800/80 animate-pulse" />
+                    <div className="h-9 w-9 rounded-full bg-zinc-800/70 animate-pulse" />
+                    <div className="h-9 w-9 rounded-full bg-zinc-800/70 animate-pulse" />
+                    <div className="h-9 w-9 rounded-full bg-zinc-800/70 animate-pulse" />
+                  </div>
+                  <div className="absolute left-4 right-20 bottom-8 space-y-2.5">
+                    <div className="h-4 w-32 rounded-lg bg-zinc-800/80 animate-pulse" />
+                    <div className="h-3 w-52 rounded-lg bg-zinc-800/60 animate-pulse" />
+                    <div className="h-3 w-40 rounded-lg bg-zinc-800/50 animate-pulse" />
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="h-full flex flex-col items-center justify-center px-6 text-center">
                 <p className="text-base font-semibold text-white">
-                  {videosError
-                    ? videosError
-                    : feedTab === 'following'
+                  {feedTab === 'following'
                     ? followedAccounts.length > 0
                       ? 'No videos from followed accounts yet'
                       : 'You are not following anyone yet'
                     : 'No videos available yet'}
                 </p>
                 <p className="text-xs text-zinc-400 mt-1.5 mb-4">
-                  {videosError
-                    ? 'Cached videos will appear here once loaded. Retrying automatically.'
-                    : feedTab === 'following'
+                  {feedTab === 'following'
                     ? followedAccounts.length > 0
                       ? `You follow ${followedAccounts.length} account${followedAccounts.length === 1 ? '' : 's'}. Manage them or explore For You.`
                       : 'Switch to For You or follow creators to see their latest videos here.'
@@ -2575,14 +2553,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       className="min-h-[44px] px-5 rounded-xl bg-[#7C3AED] text-white text-sm font-semibold"
                     >
                       Explore For You
-                    </button>
-                  ) : onRetryLoadVideos ? (
-                    <button
-                      type="button"
-                      onClick={onRetryLoadVideos}
-                      className="min-h-[44px] px-5 rounded-xl bg-[#7C3AED] text-white text-sm font-semibold"
-                    >
-                      Refresh Feed
                     </button>
                   ) : null}
                 </div>

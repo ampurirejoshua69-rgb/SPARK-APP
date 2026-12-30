@@ -3,6 +3,7 @@ import {
   savePushSubscriptionToSupabase,
 } from './supabase';
 import { VAPID_PUBLIC_KEY } from './push';
+import { isNativeCapacitor } from './nativePlatform';
 
 const PENDING_SIGNUP_PROMPT_KEY = 'spark_pending_push_prompt_v1';
 const DISMISSED_PROMPT_PREFIX = 'spark_push_prompt_dismissed_v1:';
@@ -40,14 +41,14 @@ export function isRunningInIframe(): boolean {
 }
 
 export function getPushEnvironmentStatus(): PushEnvironmentStatus {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || isNativeCapacitor()) {
     return {
       supported: false,
       isIframe: false,
       isSecureContext: false,
       hasVapidKey: false,
       permission: 'unsupported',
-      reason: 'Push notifications are only available in a web browser.',
+      reason: 'Web push notifications are only needed in a web browser.',
     };
   }
 
@@ -275,7 +276,7 @@ export async function enablePushNotificationsForUser(
     return {
       ok: false,
       permission,
-      error: saveRes.error || 'Could not save push subscription to Supabase.',
+      error: saveRes.error || 'Could not enable notifications right now.',
     };
   }
 
@@ -322,7 +323,7 @@ export async function disablePushNotificationsForUser(
 }
 
 export async function hasActivePushSubscription(): Promise<boolean> {
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return false;
+  if (isNativeCapacitor() || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return false;
   try {
     const reg = await navigator.serviceWorker.getRegistration(SERVICE_WORKER_URL);
     const sub = await reg?.pushManager?.getSubscription();

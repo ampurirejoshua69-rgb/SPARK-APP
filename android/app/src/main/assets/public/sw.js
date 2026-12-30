@@ -22,7 +22,7 @@ function safeTargetPath(raw) {
   return DEFAULT_NOTIFICATION_URL;
 }
 
-const SHELL_CACHE = 'spark-shell-v3';
+const SHELL_CACHE = 'spark-shell-v4';
 const SHELL_ASSETS = [
   '/',
   '/manifest.json',

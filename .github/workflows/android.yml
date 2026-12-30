@@ -19,6 +19,9 @@ jobs:
         run: npm run lint
       - name: Build production web bundle
         env:
+          CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
+          VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
+          APP_URL: ${{ secrets.APP_URL }}
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
@@ -43,6 +46,10 @@ jobs:
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
           echo "AndroidManifest.xml verified."
       - name: Sync Capacitor Android project
+        env:
+          CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
+          VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
+          APP_URL: ${{ secrets.APP_URL }}
         run: npx cap sync android
       - name: Build debug APK
         run: cd android && chmod +x gradlew && ./gradlew assembleDebug

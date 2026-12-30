@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { isNativeCapacitor } from './nativePlatform';
 
 export const VAPID_PUBLIC_KEY =
   'BJ7LqE7n0lYAMpxgNmzWWPFFkXZJaxejOfx9r00TGh0zOl01BrKGTPBGhc1hNbWGHeXE28v5DIF8VFjSBIT7vvQ';
@@ -25,6 +26,7 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 
 export function getPushPermission(): PushPermissionState {
   if (
+    isNativeCapacitor() ||
     typeof window === 'undefined' ||
     typeof navigator === 'undefined' ||
     !('Notification' in window)
@@ -39,6 +41,7 @@ export async function enablePushNotifications(
   userId: string
 ): Promise<EnablePushResult> {
   if (
+    isNativeCapacitor() ||
     typeof window === 'undefined' ||
     typeof navigator === 'undefined' ||
     !('serviceWorker' in navigator) ||

@@ -1877,11 +1877,6 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                   </span>
                 </div>
               ))}
-              {dataSaver && (
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-400/45 text-amber-200 text-[10px] font-extrabold whitespace-nowrap">
-                  {liteBadgeLabel || getNetworkConnectionInfo().badgeLabel}
-                </span>
-              )}
               <button
                 type="button"
                 onClick={() => setAudioOnlyMode((prev) => !prev)}

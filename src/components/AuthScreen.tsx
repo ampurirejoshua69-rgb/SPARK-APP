@@ -381,7 +381,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     if (!isSupabaseConfigured || !supabase) {
-      const msg = 'Sign up unavailable: Supabase configuration is missing.';
+      const msg = 'Unable to sign up right now. Please try again.';
       setError(msg);
       showErrorToast(msg);
       return;
@@ -408,8 +408,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
       if (res.needsEmailConfirmation && !res.session) {
         clearPendingSignupDraft();
-        const msg =
-          "Account created, but email confirmation is enabled on Supabase. Disable 'Confirm email' in Supabase Auth settings for instant phone login.";
+        const msg = 'Account created. Please log in to continue.';
         setError(msg);
         showErrorToast(msg);
       }
@@ -448,7 +447,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     if (!isSupabaseConfigured || !supabase) {
-      const msg = 'Log in unavailable: Supabase configuration is missing.';
+      const msg = 'Unable to log in right now. Please try again.';
       setError(msg);
       showErrorToast(msg);
       return;

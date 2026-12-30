@@ -55,6 +55,7 @@ interface CameraRecordScreenProps {
   onOpenGoLive: () => void;
   duetSourceVideo?: { video: VideoPost; creatorHandle: string } | null;
   dataSaver?: boolean;
+  initialTray?: 'none' | 'effects';
 }
 
 type LengthMode = '6m' | '3m' | '60s' | '15s' | 'photo';
@@ -217,6 +218,7 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
   onOpenGoLive,
   duetSourceVideo,
   dataSaver = true,
+  initialTray = 'none',
 }) => {
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [flashOn, setFlashOn] = useState(false);
@@ -236,7 +238,7 @@ export const CameraRecordScreen: React.FC<CameraRecordScreenProps> = ({
   const [selectedOverlayId, setSelectedOverlayId] = useState<string | null>(null);
 
   // Panels
-  const [activeTray, setActiveTray] = useState<'none' | 'speed' | 'filters' | 'effects' | 'sounds' | 'overlay'>('none');
+  const [activeTray, setActiveTray] = useState<'none' | 'speed' | 'filters' | 'effects' | 'sounds' | 'overlay'>(initialTray);
   const [soundSearch, setSoundSearch] = useState('');
   const [playingSoundId, setPlayingSoundId] = useState<string | null>(null);
 

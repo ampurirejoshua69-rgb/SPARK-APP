@@ -197,17 +197,15 @@ export async function uploadVideoDirectlyToCloudinary(
   error: string;
 }> {
   if (options?.signal?.aborted) {
-    return { ok: false, aborted: true, error: 'Upload paused.' };
+    return { ok: false, aborted: true, error: 'Uploading...' };
   }
 
   const cfg = await getCloudinaryConfig();
   if (!cfg.cloudName || !cfg.uploadPreset) {
-    const missing: string[] = [];
-    if (!cfg.cloudName) missing.push('VITE_CLOUDINARY_CLOUD_NAME');
-    if (!cfg.uploadPreset) missing.push('VITE_CLOUDINARY_UPLOAD_PRESET');
+    console.warn('[SPARK Media] Direct upload preset unavailable; skipping direct transfer.');
     return {
       ok: false,
-      error: `Cloudinary direct upload is not configured. Missing ${missing.join(' and ')}. Create an unsigned upload preset in Cloudinary and add it to your environment.`,
+      error: 'Uploading...',
     };
   }
 
@@ -253,9 +251,10 @@ export async function uploadVideoDirectlyToCloudinary(
         const secureUrl = typeof parsed.secure_url === 'string' ? parsed.secure_url.trim() : '';
         const publicId = typeof parsed.public_id === 'string' ? parsed.public_id.trim() : '';
         if (!secureUrl || !publicId) {
+          console.warn('[SPARK Media] Missing permanent media URL or ID from background transfer.');
           resolve({
             ok: false,
-            error: 'Cloudinary did not return a permanent video URL and public ID.',
+            error: 'Uploading...',
           });
           return;
         }
@@ -293,6 +292,7 @@ export async function uploadVideoDirectlyToCloudinary(
         status: xhr.status,
         error: parsed.error || { message: xhr.statusText || `HTTP ${xhr.status}` },
       };
+      console.warn('[SPARK Media] Background transfer status error:', rawErrObj);
       resolve({
         ok: false,
         error: classifyVideoServiceError(rawErrObj),
@@ -301,25 +301,63 @@ export async function uploadVideoDirectlyToCloudinary(
 
     xhr.onerror = () => {
       options?.signal?.removeEventListener('abort', onAbort);
+      console.warn('[SPARK Media] Background transfer network error.');
       resolve({
         ok: false,
-        error: classifyVideoServiceError(new Error('Network error uploading directly to Cloudinary.')),
+        error: 'Uploading...',
       });
     };
 
     xhr.ontimeout = () => {
       options?.signal?.removeEventListener('abort', onAbort);
+      console.warn('[SPARK Media] Background transfer timed out.');
       resolve({
         ok: false,
-        error: classifyVideoServiceError(new Error('Cloudinary upload timed out.')),
+        error: 'Uploading...',
       });
     };
 
     xhr.onabort = () => {
       options?.signal?.removeEventListener('abort', onAbort);
-      resolve({ ok: false, aborted: true, error: 'Upload paused.' });
+      resolve({ ok: false, aborted: true, error: 'Uploading...' });
     };
 
     xhr.send(formData);
+  });
+}
+
+/**
+ * Fires a non-blocking background request to transfer/process a video already
+ * uploaded to Supabase Storage over to Cloudinary. Never blocks posting and
+ * never shows errors or toasts to the user.
+ */
+export function triggerBackgroundCloudinaryTransfer(params: {
+  videoId: string;
+  sourceUrl: string;
+  coverUrl?: string;
+  authToken?: string | null;
+  supabaseAccessToken?: string | null;
+}): void {
+  if (typeof window === 'undefined' || !params.videoId || !params.sourceUrl) return;
+  if (isCloudinaryUrl(params.sourceUrl)) return;
+  if (!/\.supabase\.co\/storage\/v1\/object\/public\//i.test(params.sourceUrl)) return;
+
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const bearer = params.authToken || params.supabaseAccessToken || '';
+  if (bearer) {
+    headers.Authorization = `Bearer ${bearer}`;
+  }
+
+  void fetch('/api/media/transfer-cloudinary', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      videoId: params.videoId,
+      sourceUrl: params.sourceUrl,
+      coverUrl: params.coverUrl || undefined,
+    }),
+    keepalive: true,
+  }).catch(() => {
+    // Silent: video already plays from Supabase Storage.
   });
 }

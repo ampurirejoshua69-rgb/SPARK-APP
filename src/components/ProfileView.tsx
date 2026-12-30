@@ -1234,57 +1234,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             )}
 
-            {videosError && (
-              <div className="rounded-xl border border-amber-500/35 bg-amber-950/35 px-3 py-2 flex items-center justify-between gap-2 text-xs text-amber-100">
-                <span className="truncate">{videosError}</span>
-                {onRetryLoadVideos && (
-                  <button
-                    type="button"
-                    onClick={onRetryLoadVideos}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-[11px] font-bold shrink-0"
-                  >
-                    Retry
-                  </button>
-                )}
-              </div>
-            )}
-
             {myVideos.length === 0 ? (
-              videosLoading ? (
-                <div className="rounded-2xl border border-zinc-900 bg-zinc-950 p-10 text-center flex flex-col items-center justify-center gap-2.5">
-                  <Loader2 className="h-6 w-6 animate-spin text-[#A78BFA]" />
-                  <p className="text-sm font-semibold text-white">Loading your videos...</p>
+              videosLoading || Boolean(videosError) ? (
+                <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
+                  {[0, 1, 2, 3, 4, 5].map((n) => (
+                    <div
+                      key={n}
+                      className="aspect-[9/16] rounded-xl bg-zinc-900 border border-zinc-800/60 animate-pulse"
+                    />
+                  ))}
                 </div>
               ) : (
                 <div className="rounded-2xl border border-zinc-900 bg-zinc-950 p-10 text-center space-y-3">
-                  <p className="text-sm font-semibold text-white">
-                    {videosError ? videosError : 'No videos posted yet'}
-                  </p>
+                  <p className="text-sm font-semibold text-white">No videos posted yet</p>
                   <p className="text-xs text-zinc-400">
-                    {videosError
-                      ? 'Could not refresh your posts right now. Check your network and retry.'
-                      : 'Tap + Create in the bottom navigation or paste a video link to save it to your account!'}
+                    Tap + Create in the bottom navigation or paste a video link to save it to your account!
                   </p>
-                  {videosError && onRetryLoadVideos ? (
+                  {onOpenAddVideoUrl && (
                     <button
                       type="button"
-                      onClick={onRetryLoadVideos}
-                      className="mx-auto min-h-[42px] px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                      onClick={onOpenAddVideoUrl}
+                      className="mx-auto min-h-[42px] px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                     >
-                      <RefreshCw className="h-4 w-4" />
-                      Retry
+                      <Link2 className="h-4 w-4" />
+                      Add Video Link
                     </button>
-                  ) : (
-                    onOpenAddVideoUrl && (
-                      <button
-                        type="button"
-                        onClick={onOpenAddVideoUrl}
-                        className="mx-auto min-h-[42px] px-4 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <Link2 className="h-4 w-4" />
-                        Add Video Link
-                      </button>
-                    )
                   )}
                 </div>
               )
@@ -2473,17 +2447,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <p className="text-sm font-semibold text-white">Data Saver (Lite Mode)</p>
-                      {liteBadgeLabel && (
-                        <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-bold text-amber-300">
-                          {liteBadgeLabel}
-                        </span>
-                      )}
+                      <p className="text-sm font-semibold text-white">Data Saver</p>
                     </div>
                     <p className="text-xs text-zinc-400">
                       {isDataSaverAuto
-                        ? 'Auto on 2G/3G & Save-Data · 240p/360p auto-play & 360p uploads'
-                        : 'Saved manual choice · 240p/360p auto-play & 360p uploads'}
+                        ? 'Lower data usage automatically when needed'
+                        : 'Saved preference for lower video data usage'}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">

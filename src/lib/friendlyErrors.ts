@@ -1,4 +1,4 @@
-export const CONNECTION_WEAK_TOAST_MESSAGE = 'Weak network, retrying...';
+export const CONNECTION_WEAK_TOAST_MESSAGE = '';
 export const CONNECTION_WEAK_EVENT = 'spark:connection-weak-toast';
 
 const TECHNICAL_ERROR_PATTERNS: RegExp[] = [
@@ -54,33 +54,25 @@ export function isTechnicalErrorMessage(raw: unknown): boolean {
   return TECHNICAL_ERROR_PATTERNS.some((re) => re.test(trimmed));
 }
 
-export function showNetworkStatusToast(message: string): void {
-  if (typeof window === 'undefined') return;
-  window.dispatchEvent(new CustomEvent<string>(CONNECTION_WEAK_EVENT, { detail: message }));
+export function showNetworkStatusToast(_message: string): void {
+  // Intentionally silent: never show network/connection status banners or toasts to users.
 }
 
 export function reportConnectionWeak(
   context: string,
   rawError?: unknown,
-  options?: { silent?: boolean; message?: string }
+  _options?: { silent?: boolean; message?: string }
 ): void {
   if (rawError !== undefined) {
     console.error(`[SPARK] ${context}:`, rawError);
   } else {
     console.error(`[SPARK] ${context}`);
   }
-  if (options?.silent || typeof window === 'undefined') return;
-  window.dispatchEvent(
-    new CustomEvent<string>(CONNECTION_WEAK_EVENT, {
-      detail: options?.message || CONNECTION_WEAK_TOAST_MESSAGE,
-    })
-  );
 }
 
 /**
- * Logs technical/network/database errors strictly to console, emits the friendly
- * bottom toast ("Connection weak. Retrying..."), and returns `null` so no
- * red box or technical message is shown on screen.
+ * Logs technical/network/database/configuration errors strictly to console
+ * and returns `null` so no technical or connection toast/banner is shown.
  * Only returns short user-facing input validation hints when non-technical.
  */
 export function handleSparkError(
@@ -111,7 +103,6 @@ export function handleSparkError(
   }
 
   if (trimmed && !isTechnicalErrorMessage(trimmed) && options?.validationHints === undefined) {
-    // Allow explicit plain-language form validation messages that aren't fetch/sync errors
     const isSyncOrFetch = /could not (load|save|update|delete|send|upload|complete|enable|disable|remove|accept|invite|join)/i.test(
       trimmed
     );
@@ -120,8 +111,5 @@ export function handleSparkError(
     }
   }
 
-  if (!options?.silent && typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(CONNECTION_WEAK_EVENT));
-  }
   return options?.fallbackHint ?? null;
 }

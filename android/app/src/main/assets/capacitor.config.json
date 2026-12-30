@@ -5,10 +5,18 @@
 	"backgroundColor": "#000000",
 	"server": {
 		"androidScheme": "https",
-		"cleartext": false
+		"cleartext": false,
+		"allowNavigation": [
+			"*.vercel.app",
+			"*.supabase.co",
+			"*.cloudinary.com",
+			"res.cloudinary.com",
+			"*.audius.co"
+		]
 	},
 	"android": {
-		"allowMixedContent": false,
+		"allowMixedContent": true,
+		"resolveServiceWorkerRequests": false,
 		"captureInput": true,
 		"webContentsDebuggingEnabled": false
 	},

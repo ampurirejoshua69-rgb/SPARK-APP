@@ -5356,19 +5356,39 @@ async function startServer() {
 
   async function updateSupabaseVideoUrls(
     id: string,
-    updates: { video_url?: string; cover_url?: string | null }
+    updates: {
+      video_url?: string;
+      cover_url?: string | null;
+      secure_url?: string;
+      public_id?: string;
+      thumbnail_url?: string | null;
+    }
   ): Promise<void> {
     if (!supaUrl || !supaKey) return;
+    const base = supaUrl.replace(/\/+$/, '');
+    const headers = {
+      apikey: supaKey,
+      Authorization: `Bearer ${supaKey}`,
+      'Content-Type': 'application/json',
+    };
     try {
-      await fetch(`${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?id=eq.${encodeURIComponent(id)}`, {
+      const res = await fetch(`${base}/rest/v1/videos?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH',
-        headers: {
-          apikey: supaKey,
-          Authorization: `Bearer ${supaKey}`,
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify(updates),
       });
+      if (!res.ok && (updates.secure_url || updates.public_id || updates.thumbnail_url !== undefined)) {
+        const legacyOnly: { video_url?: string; cover_url?: string | null } = {};
+        if (updates.video_url) legacyOnly.video_url = updates.video_url;
+        if (updates.cover_url !== undefined) legacyOnly.cover_url = updates.cover_url;
+        if (Object.keys(legacyOnly).length > 0) {
+          await fetch(`${base}/rest/v1/videos?id=eq.${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(legacyOnly),
+          });
+        }
+      }
     } catch {
       // Non-fatal
     }
@@ -5618,6 +5638,117 @@ async function startServer() {
       ...result,
       cloudinaryError: videoStorage.getLastError() || undefined,
     });
+  });
+
+  const inFlightCloudinaryTransfers = new Set<string>();
+
+  app.post('/api/media/transfer-cloudinary', async (req: AuthedRequest, res) => {
+    const token = getBearerToken(req);
+    const localUser = verifyToken(token);
+    let authedUserId = localUser && localUser.kind === 'user' ? localUser.sub : '';
+
+    if (!authedUserId && token && supaUrl && supaKey) {
+      try {
+        const supaUserRes = await fetch(`${supaUrl.replace(/\/+$/, '')}/auth/v1/user`, {
+          headers: { apikey: supaKey, Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (supaUserRes.ok) {
+          const userData = (await supaUserRes.json()) as { id?: string };
+          if (userData?.id) authedUserId = userData.id;
+        }
+      } catch {
+        // Handled by 401 below
+      }
+    }
+
+    if (!authedUserId) {
+      res.status(401).json({ ok: false });
+      return;
+    }
+
+    const videoId = typeof req.body?.videoId === 'string' ? req.body.videoId.trim() : '';
+    const sourceUrl = typeof req.body?.sourceUrl === 'string' ? req.body.sourceUrl.trim() : '';
+    const coverUrl = typeof req.body?.coverUrl === 'string' ? req.body.coverUrl.trim() : '';
+
+    if (
+      !videoId ||
+      !sourceUrl ||
+      !/^https:\/\/[a-z0-9-]+\.supabase\.co\/storage\/v1\/object\/public\//i.test(sourceUrl)
+    ) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+
+    if (!videoStorage.isConfigured()) {
+      // Silent no-op: video remains playable directly from Supabase Storage.
+      res.status(202).json({ ok: true, queued: false });
+      return;
+    }
+
+    if (inFlightCloudinaryTransfers.has(videoId)) {
+      res.status(202).json({ ok: true, queued: true });
+      return;
+    }
+
+    inFlightCloudinaryTransfers.add(videoId);
+    res.status(202).json({ ok: true, queued: true });
+
+    // Non-blocking background transfer from Supabase Storage -> Cloudinary
+    void (async () => {
+      try {
+        if (supaUrl && supaKey) {
+          const ownerCheck = await fetch(
+            `${supaUrl.replace(/\/+$/, '')}/rest/v1/videos?id=eq.${encodeURIComponent(videoId)}&select=id,user_id`,
+            {
+              headers: { apikey: supaKey, Authorization: `Bearer ${supaKey}` },
+              signal: AbortSignal.timeout(5000),
+            }
+          );
+          if (ownerCheck.ok) {
+            const rows = (await ownerCheck.json()) as Array<{ id?: string; user_id?: string }>;
+            if (Array.isArray(rows) && rows.length > 0 && rows[0]?.user_id && rows[0].user_id !== authedUserId) {
+              return;
+            }
+          }
+        }
+
+        const transferred = await videoStorage.uploadVideo(sourceUrl, { skipEagerTransforms: false });
+        if (!transferred?.secureUrl) return;
+
+        const updates: {
+          video_url: string;
+          secure_url: string;
+          public_id?: string;
+          cover_url?: string | null;
+          thumbnail_url?: string | null;
+        } = {
+          video_url: transferred.secureUrl,
+          secure_url: transferred.secureUrl,
+          ...(transferred.publicId ? { public_id: transferred.publicId } : {}),
+        };
+
+        const resolvedCover = transferred.coverUrl || (coverUrl && isSupabaseStorageMediaUrl(coverUrl) ? coverUrl : undefined);
+        if (resolvedCover) {
+          updates.cover_url = resolvedCover;
+          updates.thumbnail_url = resolvedCover;
+        }
+
+        await updateSupabaseVideoUrls(videoId, updates);
+
+        const localVid = db.state.videos.find((v) => v.id === videoId);
+        if (localVid) {
+          localVid.mediaUrl = transferred.secureUrl;
+          if (transferred.preview480Url) localVid.fallbackMediaUrl = transferred.preview480Url;
+          if (resolvedCover) localVid.coverUrl = resolvedCover;
+          saveStore(db);
+        }
+      } catch (err) {
+        console.warn('[SPARK Background Transfer] Failed silently:', err);
+      } finally {
+        inFlightCloudinaryTransfers.delete(videoId);
+      }
+    })();
   });
 
   app.post('/api/media/migrate-cloudinary', requireAdmin, async (_req, res) => {

@@ -28,6 +28,7 @@ import {
   SPARK_LOGO,
 } from './data/seedData';
 import { downloadBrandedSparkVideo, DownloadProgressInfo } from './lib/videoDownloader';
+import { triggerBackgroundCloudinaryTransfer } from './lib/cloudinary';
 import { extractDeepLinkedVideoId } from './lib/shareUtils';
 import {
   compressVideoTo480p,
@@ -54,9 +55,11 @@ import {
 import {
   getNetworkConnectionInfo,
   getSavedDataSaverChoice,
+  isLikelyOffline,
   loadCachedFeedSnapshot,
   NetworkConnectionInfo,
   resolveEffectiveLiteMode,
+  RETRY_BACKOFF_SCHEDULE_MS,
   runWithExponentialBackoff,
   saveCachedFeedSnapshot,
   saveDataSaverChoice,
@@ -154,7 +157,6 @@ import {
 import {
   handleSparkError,
   reportConnectionWeak,
-  showNetworkStatusToast,
 } from './lib/friendlyErrors';
 import { GiftPaymentResult } from './lib/giftPaymentService';
 import {
@@ -214,6 +216,7 @@ import { HomeFeed } from './components/HomeFeed';
 import { DiscoverView } from './components/DiscoverView';
 import { CreateView } from './components/CreateView';
 import { CameraRecordScreen, CapturedMediaPayload } from './components/CameraRecordScreen';
+import { MediaPickerModal } from './components/MediaPickerModal';
 import { PostEditScreen } from './components/PostEditScreen';
 import { ChatView } from './components/ChatView';
 import { ProfileView } from './components/ProfileView';
@@ -422,9 +425,9 @@ export default function App() {
   const [createInitialSoundId, setCreateInitialSoundId] = useState<string | undefined>(undefined);
   const [remixDraft, setRemixDraft] = useState<{ source: VideoPost; type: 'duet' | 'stitch' } | null>(null);
   const [studioOverlay, setStudioOverlay] = useState<'none' | 'camera' | 'edit'>('none');
+  const [cameraInitialTray, setCameraInitialTray] = useState<'none' | 'effects'>('none');
   const [postInitialStep, setPostInitialStep] = useState<'edit' | 'post'>('edit');
   const [showPlusChooser, setShowPlusChooser] = useState(false);
-  const [plusUploadError, setPlusUploadError] = useState<string | null>(null);
   const [showAddUrlForm, setShowAddUrlForm] = useState(false);
   const [pasteTitle, setPasteTitle] = useState('');
   const [pasteVideoUrl, setPasteVideoUrl] = useState('');
@@ -474,13 +477,11 @@ export default function App() {
     }>
   >([]);
   const [capturedMedia, setCapturedMedia] = useState<CapturedMediaPayload | null>(null);
+  const [capturedBatch, setCapturedBatch] = useState<CapturedMediaPayload[] | undefined>(undefined);
   const [duetTargetVideo, setDuetTargetVideo] = useState<{
     video: VideoPost;
     creatorHandle: string;
   } | null>(null);
-  const galleryPickerRef = useRef<HTMLInputElement | null>(null);
-  const galleryVideoPickerRef = useRef<HTMLInputElement | null>(null);
-  const galleryPhotoPickerRef = useRef<HTMLInputElement | null>(null);
   const activeDownloadVideoIdsRef = useRef<Set<string>>(new Set());
   const activeUploadIdsRef = useRef<Set<string>>(new Set());
   const pausedUploadIdsRef = useRef<Set<string>>(new Set());
@@ -763,20 +764,9 @@ export default function App() {
     const hasCachedVideos = () =>
       videosCountRef.current > 0 || loadCachedFeedSnapshot().length > 0;
 
-    // Rule: Show full-screen Connection weak overlay ONLY if navigator.onLine is false
-    // AND there is no cached feed, OR Supabase feed fetch fails after 3 retries with backoff.
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      if (hasCachedVideos()) {
-        setVideosError(null);
-        showNetworkStatusToast('Offline — showing cached videos');
-      } else {
-        setVideosError('Connection weak. Please tap Refresh to retry.');
-      }
-      setVideosLoading(false);
-      return;
-    }
-
-    setVideosLoading(true);
+    // Keep cached videos playable immediately, or show the normal loading skeleton while retrying silently.
+    setVideosError(null);
+    setVideosLoading(!hasCachedVideos());
     let syncFailed = false;
     try {
       const fetchOnceWithTimeout = async () => {
@@ -784,8 +774,8 @@ export default function App() {
         try {
           const timeoutPromise = new Promise<never>((_, reject) => {
             timeoutId = window.setTimeout(() => {
-              reject(new Error('Feed request timed out after 15s'));
-            }, 15_000);
+              reject(new Error('Feed request timed out after 25s'));
+            }, 25_000);
           });
           const result = await Promise.race([
             Promise.all([
@@ -810,10 +800,12 @@ export default function App() {
       };
 
       const [feedRes, userRes] = await runWithExponentialBackoff(fetchOnceWithTimeout, {
-        maxRetries: 3,
-        baseDelayMs: 1500,
+        maxRetries: RETRY_BACKOFF_SCHEDULE_MS.length,
+        delaysMs: RETRY_BACKOFF_SCHEDULE_MS,
         onRetry: (attempt) => {
-          console.warn(`[SPARK Video Sync] Retrying feed fetch (${attempt}/3)...`);
+          console.warn(
+            `[SPARK Video Sync] Retrying feed fetch (${attempt}/${RETRY_BACKOFF_SCHEDULE_MS.length})...`
+          );
         },
       });
 
@@ -868,20 +860,19 @@ export default function App() {
       }
     } catch (err) {
       syncFailed = true;
-      console.error('[SPARK Video Sync] Failed after 3 retries:', err);
-      if (hasCachedVideos()) {
-        // Keep cached feed visible and playable; show small toast only.
-        setVideosError(null);
-        showNetworkStatusToast('Weak network — showing cached videos');
-      } else {
-        setVideosError('Connection weak. Please tap Refresh to retry.');
-      }
+      console.error('[SPARK Video Sync] Retrying silently in background:', err);
+      // Keep cached feed visible or normal loading skeleton; never show a connection error banner.
+      setVideosError(null);
     } finally {
-      setVideosLoading(false);
-      if (syncFailed && typeof window !== 'undefined' && navigator.onLine) {
-        const attempt = Math.min(3, videoSyncRetryAttemptRef.current);
-        videoSyncRetryAttemptRef.current += 1;
-        const delayMs = Math.min(30_000, 15_000 * Math.pow(2, attempt));
+      setVideosLoading(syncFailed && !hasCachedVideos());
+      if (syncFailed && typeof window !== 'undefined') {
+        const attempt = videoSyncRetryAttemptRef.current;
+        videoSyncRetryAttemptRef.current = Math.min(
+          RETRY_BACKOFF_SCHEDULE_MS.length - 1,
+          attempt + 1
+        );
+        const delayMs =
+          RETRY_BACKOFF_SCHEDULE_MS[Math.min(attempt, RETRY_BACKOFF_SCHEDULE_MS.length - 1)];
         videoSyncRetryTimerRef.current = window.setTimeout(() => {
           videoSyncRetryTimerRef.current = null;
           void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
@@ -1253,7 +1244,7 @@ export default function App() {
     void loadRemoteVideosFromSupabase(null);
     const resumeWaitingUploadsRef = () => {
       const uid = currentUserIdRef.current;
-      if (!uid || uid === 'user-demo' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      if (!uid || uid === 'user-demo' || isLikelyOffline()) {
         return;
       }
       const waitingJobs = backgroundUploadsRef.current.filter(
@@ -1266,11 +1257,21 @@ export default function App() {
     const handleOnlineSync = () => {
       setNetworkInfo(getNetworkConnectionInfo());
       setVideosError(null);
+      videoSyncRetryAttemptRef.current = 0;
       void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
       if (currentUserIdRef.current && currentUserIdRef.current !== 'user-demo') {
         void refreshUserWallet(currentUserIdRef.current, false);
       }
       resumeWaitingUploadsRef();
+    };
+    const handleVisibilityRefresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        setNetworkInfo(getNetworkConnectionInfo());
+        if (videosCountRef.current === 0 || videoSyncRetryTimerRef.current !== null) {
+          void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
+        }
+        resumeWaitingUploadsRef();
+      }
     };
     const unsubscribeNet = subscribeNetworkChange(() => {
       const nextNet = getNetworkConnectionInfo();
@@ -1280,11 +1281,13 @@ export default function App() {
       }
     });
     window.addEventListener('online', handleOnlineSync);
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
     return () => {
       cancelled = true;
       unsubscribeSupabaseAuth();
       unsubscribeNet();
       window.removeEventListener('online', handleOnlineSync);
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
       if (videoSyncRetryTimerRef.current !== null) {
         window.clearTimeout(videoSyncRetryTimerRef.current);
         videoSyncRetryTimerRef.current = null;
@@ -2183,7 +2186,7 @@ export default function App() {
 
   const dataSaver = resolveEffectiveLiteMode(manualDataSaverChoice, networkInfo);
   dataSaverRef.current = dataSaver;
-  const liteBadgeLabel = dataSaver ? networkInfo.badgeLabel : null;
+  const liteBadgeLabel = null;
   const tapToPlayVideos = false;
 
   const currentUser =
@@ -3179,7 +3182,7 @@ export default function App() {
           }, 6000);
         } else {
           const errMsg =
-            result.error || 'Weak network interrupted download. Please try again.';
+            result.error || 'Could not complete download. Please try again.';
           reportConnectionWeak('Download video export', errMsg);
           setBackgroundDownloads((prev) =>
             prev.map((d) =>
@@ -3200,7 +3203,7 @@ export default function App() {
         const errMsg =
           err instanceof Error && err.message.trim()
             ? err.message.trim()
-            : 'Weak network interrupted download. Please try again.';
+            : 'Could not complete download. Please try again.';
         setBackgroundDownloads((prev) =>
           prev.map((d) =>
             d.id === taskId
@@ -4685,75 +4688,6 @@ export default function App() {
       .catch(() => {});
   };
 
-  const handlePlusGalleryChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setPlusUploadError(null);
-
-    const detectedVideo =
-      file.type.startsWith('video/') ||
-      /\.(mp4|mov|webm|m4v|3gp|mkv|avi|ogg)$/i.test(file.name);
-
-    if (detectedVideo) {
-      const validation = validateVideoFileForUpload(file);
-      if (!validation.ok && !validation.tooLarge) {
-        setPlusUploadError(validation.error || 'Invalid video file.');
-        return;
-      }
-    }
-
-    const url = URL.createObjectURL(file);
-
-    const openPreviewAndPost = (durSec?: number) => {
-      const needsAutoCut = Boolean(durSec && durSec > MAX_FEED_VIDEO_DURATION_SEC);
-      setShowPlusChooser(false);
-      setDuetTargetVideo(null);
-      setCapturedMedia({
-        mediaUrl: url,
-        sourceFile: file,
-        isVideoFile: detectedVideo,
-        filterId: 'none',
-        playbackRate: 1,
-        qualityLabel: 'Original',
-        overlays: [],
-        ...(needsAutoCut
-          ? {
-              trimStartSec: 0,
-              trimEndSec: MAX_FEED_VIDEO_DURATION_SEC,
-              originalDurationSec: durSec,
-            }
-          : {}),
-      });
-      setPostInitialStep('post');
-      setStudioOverlay('edit');
-    };
-
-    if (!detectedVideo) {
-      openPreviewAndPost();
-      return;
-    }
-
-    let settled = false;
-    const probe = document.createElement('video');
-    probe.preload = 'metadata';
-    probe.muted = true;
-    const finishProbe = (durSec?: number) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      probe.src = '';
-      openPreviewAndPost(durSec);
-    };
-    const timer = window.setTimeout(() => finishProbe(), 2500);
-    probe.onloadedmetadata = () => {
-      const dur = probe.duration;
-      finishProbe(Number.isFinite(dur) && dur > 0 ? dur : undefined);
-    };
-    probe.onerror = () => finishProbe();
-    probe.src = url;
-  };
-
   const extractQuickThumbnail = (mediaUrl: string): Promise<string | undefined> =>
     new Promise((resolve) => {
       if (typeof document === 'undefined' || !mediaUrl) {
@@ -4841,7 +4775,7 @@ export default function App() {
           mediaUrl: d.mediaUrl,
           isVideoFile: d.isVideoFile,
           progress: 5,
-          stageLabel: 'Waiting for network',
+          stageLabel: 'Uploading...',
           status: 'waiting_network' as const,
           fileSizeBytes: d.fileSizeBytes,
           retryPayload: {
@@ -4866,7 +4800,7 @@ export default function App() {
         }));
       return hydrated.length > 0 ? [...hydrated, ...prev] : prev;
     });
-    if (typeof navigator !== 'undefined' && navigator.onLine) {
+    if (!isLikelyOffline()) {
       window.setTimeout(() => {
         queued.forEach((d) => {
           void handleResumeBackgroundUploadRef.current(d.id);
@@ -4874,6 +4808,33 @@ export default function App() {
       }, 600);
     }
   }, [state.currentUserId]);
+
+  // Silently retry any queued uploads whenever the network comes back or improves
+  useEffect(() => {
+    const uid = state.currentUserId;
+    if (!uid || uid === 'user-demo') return;
+    if (!networkInfo.online) return;
+
+    const retryQueued = () => {
+      if (isLikelyOffline()) return;
+      const queuedJobs = backgroundUploadsRef.current.filter(
+        (j) =>
+          (j.status === 'waiting_network' || j.status === 'error') &&
+          !activeUploadIdsRef.current.has(j.id) &&
+          !pausedUploadIdsRef.current.has(j.id)
+      );
+      queuedJobs.forEach((job) => {
+        void handleResumeBackgroundUploadRef.current(job.id);
+      });
+    };
+
+    const immediateTimer = window.setTimeout(retryQueued, 1200);
+    const intervalId = window.setInterval(retryQueued, 20_000);
+    return () => {
+      window.clearTimeout(immediateTimer);
+      window.clearInterval(intervalId);
+    };
+  }, [state.currentUserId, networkInfo.online, networkInfo.effectiveType]);
 
   const runBackgroundUploadJob = async (
     jobId: string,
@@ -4981,7 +4942,6 @@ export default function App() {
         fileSizeBytes: sourceFileForQueue?.size,
         userId: uploaderUserId,
       });
-      showNetworkStatusToast('Waiting for network');
       const durableVideoUrl = isDurableUrl(knownUploadedVideoUrl) ? knownUploadedVideoUrl : undefined;
       const durableCoverUrl = isDurableUrl(coverUrlForQueue || knownUploadedCoverUrl)
         ? coverUrlForQueue || knownUploadedCoverUrl
@@ -4992,8 +4952,8 @@ export default function App() {
             ? {
                 ...job,
                 status: 'waiting_network',
-                stageLabel: 'Waiting for network',
-                errorMessage: 'Saved in queue · auto-uploads on reconnect',
+                stageLabel: 'Uploading...',
+                errorMessage: undefined,
                 paused: false,
                 resumeFile: sourceFileForQueue || job.resumeFile,
                 preUploadedVideoUrl: durableVideoUrl,
@@ -5012,9 +4972,8 @@ export default function App() {
         )
       );
       return {
-        ok: false,
+        ok: true,
         stage: durableVideoUrl ? 'insert' : 'storage',
-        error: 'Waiting for network',
         videoId: stableVideoId,
         uploadedVideoUrl: durableVideoUrl,
         uploadedCoverUrl: durableCoverUrl,
@@ -5025,66 +4984,22 @@ export default function App() {
       if (pausedUploadIdsRef.current.has(jobId)) {
         return { ok: false, stage: 'storage', error: 'Paused' };
       }
-      const isOfflineErr =
-        (typeof navigator !== 'undefined' && !navigator.onLine) ||
-        /failed to fetch|network|offline|timed?\s*out/i.test(msg);
-      if (isOfflineErr && !isForeground) {
-        return queueWaitingForNetwork(
-          extra?.resumeFile || resumeCheckpoint?.resumeFile || payload.sourceFile,
-          payload.mediaUrl,
-          extra?.preUploadedCoverUrl || knownUploadedCoverUrl
-        );
+
+      // Only surface validation errors (e.g. unsupported format or >100 MB).
+      // All upload/network/configuration failures stay in the silent retry queue
+      // and auto-retry when network improves, with no error toast.
+      if (extra?.stage === 'validation') {
+        console.error('[SPARK Validation Error]', msg);
+        return { ok: false, stage: 'validation', error: msg, videoId: stableVideoId };
       }
 
-      if (isForeground) {
-        console.error('[SPARK Post Video Error]', msg);
-      } else {
-        reportConnectionWeak('Background upload', msg);
-      }
+      console.error('[SPARK Background Upload Queued For Retry]', msg);
       handleAnalyticsEvent('upload_fail');
-      const durableVideoUrl = isDurableUrl(extra?.preUploadedVideoUrl || knownUploadedVideoUrl)
-        ? extra?.preUploadedVideoUrl || knownUploadedVideoUrl
-        : undefined;
-      const durableCoverUrl = isDurableUrl(extra?.preUploadedCoverUrl || knownUploadedCoverUrl)
-        ? extra?.preUploadedCoverUrl || knownUploadedCoverUrl
-        : undefined;
-      const failStage = extra?.stage || (durableVideoUrl ? 'insert' : 'storage');
-      const finalPublicId = extra?.preUploadedPublicId || knownUploadedPublicId;
-      const finalDurationSec = extra?.durationSec ?? knownDurationSec;
-      const finalWidth = extra?.videoWidth ?? knownWidth;
-      const finalHeight = extra?.videoHeight ?? knownHeight;
-      const clearFailMsg = (msg || 'Upload failed.').slice(0, 260);
-      updateJob({
-        status: 'error',
-        stage: failStage,
-        errorMessage: isForeground ? msg : clearFailMsg,
-        preUploadedVideoUrl: durableVideoUrl,
-        preUploadedCoverUrl: durableCoverUrl,
-        preUploadedPublicId: finalPublicId,
-        durationSec: finalDurationSec,
-        videoWidth: finalWidth,
-        videoHeight: finalHeight,
-        retryPayload: {
-          ...payload,
-          videoId: stableVideoId,
-          preUploadedVideoUrl: durableVideoUrl,
-          preUploadedCoverUrl: durableCoverUrl,
-          preUploadedPublicId: finalPublicId,
-          durationSec: finalDurationSec,
-          videoWidth: finalWidth,
-          videoHeight: finalHeight,
-          sourceFile: durableVideoUrl ? undefined : extra?.resumeFile || payload.sourceFile,
-        },
-        ...extra,
-      });
-      return {
-        ok: false,
-        stage: failStage,
-        error: msg,
-        videoId: stableVideoId,
-        uploadedVideoUrl: durableVideoUrl,
-        uploadedCoverUrl: durableCoverUrl,
-      };
+      return queueWaitingForNetwork(
+        extra?.resumeFile || resumeCheckpoint?.resumeFile || payload.sourceFile,
+        payload.mediaUrl,
+        extra?.preUploadedCoverUrl || knownUploadedCoverUrl
+      );
     };
 
     try {
@@ -5190,12 +5105,12 @@ export default function App() {
         }
       }
 
-      // If offline now (after saving/compressing locally), store in offline queue & notify user
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      // If offline now (after saving/compressing locally), store in offline queue & retry automatically
+      if (isLikelyOffline()) {
         if (!isForeground) {
           return queueWaitingForNetwork(postSourceFile, postMediaUrl, postCoverUrl);
         }
-        return failJob('Waiting for network', {
+        return failJob('Uploading...', {
           stage: knownUploadedVideoUrl ? 'insert' : 'storage',
         });
       }
@@ -5260,9 +5175,7 @@ export default function App() {
       if (isSupabaseConfigured) {
         updateJob({
           progress: Math.max(latestProgress, knownUploadedVideoUrl ? 90 : 8),
-          stageLabel: knownUploadedVideoUrl
-            ? 'Saving post...'
-            : `Uploading ${Math.max(latestProgress, 8)}%`,
+          stageLabel: 'Uploading...',
         });
 
         const remoteRes = await saveVideoToSupabase(baseVideo, postSourceFile, {
@@ -5273,11 +5186,11 @@ export default function App() {
           videoWidth: knownWidth,
           videoHeight: knownHeight,
           signal: abortController.signal,
-          onProgress: (pct, label) => {
+          onProgress: (pct) => {
             const clamped = Math.max(8, Math.min(96, Math.round(pct)));
             updateJob({
               progress: clamped,
-              stageLabel: clamped >= 90 ? 'Saving post...' : label || `Uploading ${clamped}%`,
+              stageLabel: clamped >= 100 ? 'Posted' : 'Uploading...',
             });
           },
         });
@@ -5415,6 +5328,29 @@ export default function App() {
       setPendingUploadDraft(null);
       handleAnalyticsEvent('upload_success', finalVideo.id);
 
+      // Kick off non-blocking background transfer to Cloudinary after Supabase Storage upload succeeds.
+      // Never blocks posting, never shows errors, and video plays immediately from Supabase Storage.
+      if (finalVideo.isVideoFile && finalVideo.mediaUrl) {
+        void getSupabaseAuthSession()
+          .then((session) => {
+            triggerBackgroundCloudinaryTransfer({
+              videoId: finalVideo.id,
+              sourceUrl: finalVideo.mediaUrl,
+              coverUrl: finalVideo.coverUrl,
+              authToken: getAuthToken(),
+              supabaseAccessToken: session?.access_token || null,
+            });
+          })
+          .catch(() => {
+            triggerBackgroundCloudinaryTransfer({
+              videoId: finalVideo.id,
+              sourceUrl: finalVideo.mediaUrl,
+              coverUrl: finalVideo.coverUrl,
+              authToken: getAuthToken(),
+            });
+          });
+      }
+
       const uploadActor = getActorIdentity();
       void notifyFollowersInSupabase({
         actorId: uploaderUserId,
@@ -5437,7 +5373,7 @@ export default function App() {
       updateJob({
         progress: 100,
         status: 'complete',
-        stageLabel: 'Playing now',
+        stageLabel: 'Posted',
         savedVideo: finalVideo,
         thumbnailUrl: finalVideo.coverUrl || postCoverUrl || knownUploadedCoverUrl,
       });
@@ -5639,17 +5575,9 @@ export default function App() {
       forceCompress: Boolean(payload.forceCompress),
     };
 
-    const isCurrentlyOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-    const initialProgress = normalizedPayload.preUploadedVideoUrl ? 88 : isBigVideo ? 6 : 4;
-    const initialStageLabel = isCurrentlyOffline
-      ? 'Waiting for network'
-      : normalizedPayload.preUploadedVideoUrl
-      ? 'Saving post...'
-      : isBigVideo
-      ? 'Trimming video...'
-      : useLiteMode
-      ? 'Compressing (360p)...'
-      : 'Uploading 4%';
+    const isCurrentlyOffline = isLikelyOffline();
+    const initialProgress = normalizedPayload.preUploadedVideoUrl ? 88 : 4;
+    const initialStageLabel = 'Uploading...';
 
     const newJob: BackgroundUploadJob = {
       id: jobId,
@@ -5706,7 +5634,6 @@ export default function App() {
         userId: currentUser.id,
       });
       activeUploadIdsRef.current.delete(jobId);
-      showNetworkStatusToast('Waiting for network');
       return { ok: true, videoId };
     }
 
@@ -5763,8 +5690,7 @@ export default function App() {
     if (!job || (job.status !== 'paused' && job.status !== 'waiting_network' && job.status !== 'error')) {
       return;
     }
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      showNetworkStatusToast('Waiting for network');
+    if (isLikelyOffline()) {
       return;
     }
 
@@ -5795,7 +5721,7 @@ export default function App() {
           ? {
               ...item,
               progress: resumeProgress,
-              stageLabel: job.preUploadedVideoUrl ? 'Saving post...' : `Uploading ${resumeProgress}%`,
+              stageLabel: 'Uploading...',
               status: 'uploading',
               paused: false,
               errorMessage: undefined,
@@ -6241,7 +6167,7 @@ export default function App() {
     if (!res.ok) {
       return {
         ok: false,
-        error: res.error || 'send_spark_gift failed in Supabase.',
+        error: res.error || 'Could not send gift. Please try again.',
       };
     }
 
@@ -6857,7 +6783,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     if (item.id === 'create') {
-                      setPlusUploadError(null);
+                      setShowAddUrlForm(false);
                       setShowPlusChooser(true);
                     } else {
                       setActiveTab(item.id);
@@ -7082,6 +7008,7 @@ export default function App() {
             onDeleteStory={handleDeleteStory}
             onOpenCamera={() => {
               setDuetTargetVideo(null);
+              setCameraInitialTray('none');
               setPostInitialStep('edit');
               setStudioOverlay('camera');
             }}
@@ -7241,10 +7168,8 @@ export default function App() {
             onRefreshWallet={handleRefreshWallet}
             onRetryLoadVideos={() => void loadRemoteVideosFromSupabase(currentUser.id)}
             onOpenAddVideoUrl={() => {
-              setPlusUploadError(null);
               setPasteError(null);
               setShowAddUrlForm(true);
-              setShowPlusChooser(true);
             }}
             dataSaver={dataSaver}
             liteBadgeLabel={liteBadgeLabel}
@@ -7278,7 +7203,9 @@ export default function App() {
             onOpenStatus={(uid) => setStatusViewerUserId(uid)}
             onOpenCamera={() => {
               setCapturedMedia(null);
+              setCapturedBatch(undefined);
               setDuetTargetVideo(null);
+              setCameraInitialTray('none');
               setStudioOverlay('camera');
             }}
             onUploadStatusVideo={handleUploadStatusVideo}
@@ -7312,11 +7239,10 @@ export default function App() {
           <span className="text-[10px] font-semibold">Explore</span>
         </button>
 
-        {/* Big TikTok-style + Button */}
+        {/* Big + Button -> Full-Screen Media Picker */}
         <button
           type="button"
           onClick={() => {
-            setPlusUploadError(null);
             setPasteError(null);
             setShowAddUrlForm(false);
             setShowPlusChooser(true);
@@ -7576,17 +7502,22 @@ export default function App() {
         <CameraRecordScreen
           duetSourceVideo={duetTargetVideo}
           dataSaver={dataSaver}
+          initialTray={cameraInitialTray}
           onClose={() => {
             setStudioOverlay('none');
+            setCameraInitialTray('none');
             setDuetTargetVideo(null);
           }}
           onCaptureComplete={(payload) => {
             setCapturedMedia(payload);
+            setCapturedBatch(undefined);
+            setCameraInitialTray('none');
             setPostInitialStep('edit');
             setStudioOverlay('edit');
           }}
           onOpenGoLive={() => {
             setStudioOverlay('none');
+            setCameraInitialTray('none');
             setDuetTargetVideo(null);
             setCreateInitialMode('live');
             setActiveTab('create');
@@ -7599,12 +7530,17 @@ export default function App() {
         <PostEditScreen
           currentUser={currentUser}
           captured={capturedMedia}
+          batchItems={capturedBatch}
           initialStep={postInitialStep}
           dataSaver={dataSaver}
-          onBackToCamera={() => setStudioOverlay('camera')}
+          onBackToCamera={() => {
+            setCameraInitialTray('none');
+            setStudioOverlay('camera');
+          }}
           onClose={() => {
             setStudioOverlay('none');
             setCapturedMedia(null);
+            setCapturedBatch(undefined);
             setDuetTargetVideo(null);
           }}
           onPostStory={handlePostStory}
@@ -7612,32 +7548,33 @@ export default function App() {
         />
       )}
 
-      {/* Big + Chooser Bottom Sheet: Gallery (Videos & Photos) / Camera / Go Live */}
-      <input
-        ref={galleryPickerRef}
-        type="file"
-        accept="image/*,video/*"
-        onChange={handlePlusGalleryChange}
-        className="hidden"
-      />
-      <input
-        ref={galleryVideoPickerRef}
-        type="file"
-        accept="video/*"
-        onChange={handlePlusGalleryChange}
-        className="hidden"
-      />
-      <input
-        ref={galleryPhotoPickerRef}
-        type="file"
-        accept="image/*"
-        onChange={handlePlusGalleryChange}
-        className="hidden"
-      />
-
+      {/* Full-Screen Media Picker (opened by + button) */}
       {showPlusChooser && (
+        <MediaPickerModal
+          onClose={() => setShowPlusChooser(false)}
+          onOpenCamera={(initialTray = 'none') => {
+            setShowPlusChooser(false);
+            setDuetTargetVideo(null);
+            setCameraInitialTray(initialTray);
+            setPostInitialStep('edit');
+            setStudioOverlay('camera');
+          }}
+          onConfirmSelection={(items) => {
+            if (!items || items.length === 0) return;
+            setShowPlusChooser(false);
+            setDuetTargetVideo(null);
+            setCapturedMedia(items[0]);
+            setCapturedBatch(items.length > 1 ? items : undefined);
+            setPostInitialStep('edit');
+            setStudioOverlay('edit');
+          }}
+        />
+      )}
+
+      {/* Add Video Link Modal (triggered from Profile) */}
+      {showAddUrlForm && (
         <div
-          onClick={() => setShowPlusChooser(false)}
+          onClick={() => setShowAddUrlForm(false)}
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
           <div
@@ -7647,15 +7584,15 @@ export default function App() {
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="font-display text-base font-extrabold text-white">
-                  Post to SPARK
+                  Add Video Link
                 </h3>
                 <p className="text-xs text-zinc-400">
-                  Choose a video or photo from your phone gallery, or record live
+                  Paste a direct video link to save it to your account
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShowPlusChooser(false)}
+                onClick={() => setShowAddUrlForm(false)}
                 aria-label="Close"
                 className="h-9 w-9 rounded-full bg-zinc-900 flex items-center justify-center text-zinc-400 hover:text-white"
               >
@@ -7663,160 +7600,51 @@ export default function App() {
               </button>
             </div>
 
-            {plusUploadError && (
-              <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3.5 py-2.5 text-xs font-medium text-zinc-200">
-                {plusUploadError}
-              </div>
-            )}
-
-            <div className="space-y-2.5">
-              <div className="rounded-2xl bg-[#7C3AED] p-2 space-y-2 shadow-lg shadow-[#7C3AED]/25">
-                <button
-                  type="button"
-                  onClick={() => galleryPickerRef.current?.click()}
-                  className="w-full min-h-[52px] px-3 rounded-xl hover:bg-white/10 text-white flex items-center gap-3.5 text-left transition-colors"
-                >
-                  <div className="h-10 w-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                    <Upload className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <p className="text-sm font-bold">Upload from Gallery</p>
-                    <p className="text-[11px] text-purple-100">
-                      Open Videos &amp; Photos from your phone gallery · Max {MAX_VIDEO_UPLOAD_MB} MB
-                    </p>
-                  </div>
-                </button>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => galleryVideoPickerRef.current?.click()}
-                    className="min-h-[42px] px-3 rounded-xl bg-black/25 hover:bg-black/40 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <Film className="h-4 w-4 text-purple-200" />
-                    Gallery Videos
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => galleryPhotoPickerRef.current?.click()}
-                    className="min-h-[42px] px-3 rounded-xl bg-black/25 hover:bg-black/40 border border-white/15 text-xs font-bold text-white flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <ImageIcon className="h-4 w-4 text-purple-200" />
-                    Gallery Photos
-                  </button>
+            <form onSubmit={handleSavePastedVideo} className="space-y-2.5">
+              {pasteError && (
+                <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3 py-2 text-xs font-medium text-zinc-200">
+                  {pasteError}
                 </div>
-              </div>
-
+              )}
+              <input
+                type="text"
+                value={pasteTitle}
+                onChange={(e) => setPasteTitle(e.target.value)}
+                placeholder="Video title"
+                disabled={pasteSaving}
+                className="w-full h-10 px-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+              />
+              <input
+                type="url"
+                value={pasteVideoUrl}
+                onChange={(e) => setPasteVideoUrl(e.target.value)}
+                placeholder="Video URL (https://...)"
+                disabled={pasteSaving}
+                className="w-full h-10 px-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+              />
+              <input
+                type="url"
+                value={pasteThumbUrl}
+                onChange={(e) => setPasteThumbUrl(e.target.value)}
+                placeholder="Thumbnail URL (optional)"
+                disabled={pasteSaving}
+                className="w-full h-10 px-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#7C3AED]"
+              />
               <button
-                type="button"
-                onClick={() => {
-                  setShowPlusChooser(false);
-                  setDuetTargetVideo(null);
-                  setPostInitialStep('edit');
-                  setStudioOverlay('camera');
-                }}
-                className="w-full min-h-[56px] px-4 rounded-2xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-white flex items-center gap-3.5 text-left transition-colors"
+                type="submit"
+                disabled={pasteSaving}
+                className="w-full h-10 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
               >
-                <div className="h-10 w-10 rounded-xl bg-[#7C3AED]/20 border border-[#7C3AED]/40 flex items-center justify-center shrink-0">
-                  <Camera className="h-5 w-5 text-[#A78BFA]" />
-                </div>
-                <div>
-                  <p className="text-sm font-bold">Record Video with Camera</p>
-                  <p className="text-[11px] text-zinc-400">15s, 60s, 3m, or 6m · Filters, Effects &amp; Music</p>
-                </div>
-              </button>
-
-              <div className="rounded-2xl bg-zinc-900/80 border border-zinc-800 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPasteError(null);
-                    setShowAddUrlForm((prev) => !prev);
-                  }}
-                  className="w-full min-h-[52px] px-4 hover:bg-zinc-800/80 text-white flex items-center gap-3.5 text-left transition-colors"
-                >
-                  <div className="h-9 w-9 rounded-xl bg-cyan-500/20 border border-cyan-500/40 flex items-center justify-center shrink-0">
-                    <Link2 className="h-4 w-4 text-cyan-300" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm font-bold">Add Video Link (URL)</p>
-                    <p className="text-[11px] text-zinc-400">
-                      Paste a direct video link &amp; save it to your account
-                    </p>
-                  </div>
-                </button>
-
-                {showAddUrlForm && (
-                  <form
-                    onSubmit={handleSavePastedVideo}
-                    className="px-4 pb-4 pt-2 space-y-2.5 border-t border-zinc-800/80"
-                  >
-                    {pasteError && (
-                      <div className="rounded-xl bg-zinc-900 border border-zinc-700/80 px-3 py-2 text-xs font-medium text-zinc-200">
-                        {pasteError}
-                      </div>
-                    )}
-                    <input
-                      type="text"
-                      value={pasteTitle}
-                      onChange={(e) => setPasteTitle(e.target.value)}
-                      placeholder="Video title"
-                      disabled={pasteSaving}
-                      className="w-full h-10 px-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-                    />
-                    <input
-                      type="url"
-                      value={pasteVideoUrl}
-                      onChange={(e) => setPasteVideoUrl(e.target.value)}
-                      placeholder="Video URL (https://...)"
-                      disabled={pasteSaving}
-                      className="w-full h-10 px-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-                    />
-                    <input
-                      type="url"
-                      value={pasteThumbUrl}
-                      onChange={(e) => setPasteThumbUrl(e.target.value)}
-                      placeholder="Thumbnail URL (optional)"
-                      disabled={pasteSaving}
-                      className="w-full h-10 px-3 rounded-xl bg-zinc-950 border border-zinc-700 text-sm text-white placeholder-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={pasteSaving}
-                      className="w-full h-10 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors"
-                    >
-                      {pasteSaving ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          Saving video...
-                        </>
-                      ) : (
-                        'Save Video'
-                      )}
-                    </button>
-                  </form>
+                {pasteSaving ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Saving video...
+                  </>
+                ) : (
+                  'Save Video'
                 )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPlusChooser(false);
-                  setDuetTargetVideo(null);
-                  setCreateInitialMode('live');
-                  setActiveTab('create');
-                }}
-                className="w-full min-h-[50px] px-4 rounded-2xl bg-zinc-900/70 hover:bg-zinc-800 border border-zinc-800 text-white flex items-center gap-3.5 text-left transition-colors"
-              >
-                <div className="h-9 w-9 rounded-xl bg-red-600/20 border border-red-500/40 flex items-center justify-center shrink-0">
-                  <Radio className="h-4 w-4 text-red-400" />
-                </div>
-                <div>
-                  <p className="text-sm font-bold">Go Live</p>
-                  <p className="text-[11px] text-zinc-400">Stream live &amp; receive gifts</p>
-                </div>
               </button>
-            </div>
+            </form>
           </div>
         </div>
       )}
@@ -7881,7 +7709,7 @@ export default function App() {
                   </div>
                   <p className="text-[11px] text-zinc-400 truncate">
                     {dl.stage === 'error'
-                      ? dl.error || 'Weak network interrupted download. Please try again.'
+                      ? dl.error || 'Could not complete download. Please try again.'
                       : dl.stage === 'complete'
                       ? `Saved ${dl.filename || 'MP4'} to your device`
                       : dl.message}

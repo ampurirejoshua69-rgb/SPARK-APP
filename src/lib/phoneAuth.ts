@@ -139,7 +139,7 @@ export function mapSupabaseAuthErrorMessage(
       msg
     )
   ) {
-    return 'Network error: unable to reach SPARK servers. Check your internet connection and try again.';
+    return 'Could not complete that right now. Please try again.';
   }
 
   if (
@@ -185,7 +185,7 @@ export function mapSupabaseAuthErrorMessage(
     /email not confirmed/i.test(msg)
   ) {
     return context.identifierKind === 'phone'
-      ? 'Account confirmation is enabled on the server. Disable email confirmation in Supabase Auth settings for phone login.'
+      ? 'Account verification is required. Please try again shortly.'
       : 'Please confirm your email address before logging in.';
   }
 

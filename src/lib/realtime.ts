@@ -1,4 +1,5 @@
 import type { AppState, CountryCode, User, UserRole } from '../types';
+import { isLikelyOffline } from './liteMode';
 
 const AUTH_TOKEN_KEY = 'spark_auth_token';
 
@@ -70,7 +71,7 @@ async function requestJson<T>(
     const controller = new AbortController();
     const timeoutId =
       typeof window !== 'undefined'
-        ? window.setTimeout(() => controller.abort(), 15_000)
+        ? window.setTimeout(() => controller.abort(), 25_000)
         : null;
     try {
       const res = await fetch(url, {
@@ -238,7 +239,7 @@ class SparkRealtimeManager {
       window.addEventListener('online', this.handleBrowserOnline);
       this.onlineBound = true;
     }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (isLikelyOffline()) {
       return;
     }
     if (

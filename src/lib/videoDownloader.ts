@@ -163,7 +163,7 @@ async function fetchDirectBlob(
     return { blob, mime: effectiveMime };
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('Weak network interrupted download. Please try again.');
+      throw new Error('Could not complete download. Please try again.');
     }
     throw err;
   } finally {
@@ -1069,7 +1069,7 @@ export async function downloadBrandedSparkVideo(
       } catch {
         throw directError instanceof Error
           ? directError
-          : new Error('Weak network interrupted download. Please try again.');
+          : new Error('Could not complete download. Please try again.');
       }
     }
 
@@ -1130,7 +1130,7 @@ export async function downloadBrandedSparkVideo(
     const message =
       err instanceof Error && err.message.trim()
         ? err.message.trim()
-        : 'Weak network interrupted download. Please try again.';
+        : 'Could not complete download. Please try again.';
 
     return {
       ok: false,

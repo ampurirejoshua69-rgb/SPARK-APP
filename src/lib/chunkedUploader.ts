@@ -141,7 +141,7 @@ async function initUploadSession(params: {
   let lastErr: Error | null = null;
   for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
     if (params.signal?.aborted || params.shouldAbort?.()) {
-      throw new Error('Upload paused or cancelled');
+      throw new Error('Uploading...');
     }
     try {
       const headers: Record<string, string> = {
@@ -187,7 +187,7 @@ async function initUploadSession(params: {
       };
     } catch (err) {
       if (params.signal?.aborted || params.shouldAbort?.()) {
-        throw new Error('Upload paused or cancelled');
+        throw new Error('Uploading...');
       }
       lastErr = err instanceof Error ? err : new Error('Upload init failed');
       if (attempt < MAX_CHUNK_RETRIES) {
@@ -253,7 +253,7 @@ function sendSingleChunkXhr(params: {
 
     xhr.onerror = () => {
       cleanupSignal();
-      reject(new Error(`Chunk ${params.chunkIndex} network error`));
+      reject(new Error(`Chunk ${params.chunkIndex} interrupted`));
     };
     xhr.onabort = () => {
       cleanupSignal();
