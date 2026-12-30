@@ -19,6 +19,10 @@ import {
   isNativeCapacitor,
 } from './nativePlatform';
 import {
+  persistPermanentSession,
+  supabasePersistentStorage,
+} from './persistentAuth';
+import {
   AppState,
   BookingQuote,
   ChatAttachment,
@@ -75,6 +79,7 @@ export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
+        storage: supabasePersistentStorage,
         persistSession: true,
         autoRefreshToken: true,
         detectSessionInUrl: true,
@@ -2316,9 +2321,53 @@ export async function getSupabaseAuthSession(): Promise<Session | null> {
   try {
     const { data, error } = await supabase.auth.getSession();
     if (error) return null;
+    if (data.session) {
+      void persistPermanentSession({
+        hasSignedUp: true,
+        session: data.session,
+      });
+    }
     return data.session;
   } catch {
     return null;
+  }
+}
+
+export async function silentlyRefreshSupabaseSession(
+  fallbackRefreshToken?: string | null
+): Promise<{ session: Session | null; transientFailure: boolean }> {
+  if (!supabase) return { session: null, transientFailure: false };
+  try {
+    const current = await getSupabaseAuthSession();
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (current && (!current.expires_at || current.expires_at - nowSec > 90)) {
+      return { session: current, transientFailure: false };
+    }
+
+    const refreshArg =
+      fallbackRefreshToken && !current?.refresh_token
+        ? { refresh_token: fallbackRefreshToken }
+        : undefined;
+    const { data, error } = await supabase.auth.refreshSession(refreshArg);
+    if (data?.session) {
+      void persistPermanentSession({
+        hasSignedUp: true,
+        session: data.session,
+      });
+      return { session: data.session, transientFailure: false };
+    }
+    if (error) {
+      const msg = String(error.message || '').toLowerCase();
+      const isNetworkOrTransient =
+        !error.status ||
+        error.status >= 500 ||
+        error.status === 429 ||
+        /fetch|network|timeout|aborted|load failed/i.test(msg);
+      return { session: current, transientFailure: isNetworkOrTransient };
+    }
+    return { session: current, transientFailure: false };
+  } catch {
+    return { session: null, transientFailure: true };
   }
 }
 

@@ -27,11 +27,8 @@ import {
   WORLD_COUNTRIES,
 } from '../lib/currency';
 import {
-  FORGOT_PASSWORD_SMS_NOTICE,
-  normalizeUgandaPhone,
   PASSWORD_MIN_LENGTH,
-  resolveLoginIdentifier,
-  stripSyntheticPhoneEmail,
+  normalizeUgandaPhone,
 } from '../lib/phoneAuth';
 import {
   isSupabaseConfigured,
@@ -39,6 +36,7 @@ import {
   signUpWithSupabaseEmail,
   supabase,
 } from '../lib/supabase';
+import { persistPermanentSession } from '../lib/persistentAuth';
 import { markPendingSignupPushPrompt } from '../lib/pushNotifications';
 import { CountryCode, UserRole } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -104,17 +102,8 @@ interface AuthScreenProps {
   updateNotice?: string | null;
 }
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({
-  savedAccountHint,
-  initialMode = 'signup',
-  updateNotice = null,
-}) => {
-  const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
+export const AuthScreen: React.FC<AuthScreenProps> = () => {
   const [signupStep, setSignupStep] = useState<1 | 2>(1);
-
-  useEffect(() => {
-    setMode(initialMode);
-  }, [initialMode]);
 
   // Step 1 state
   const [name, setName] = useState('');
@@ -131,20 +120,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [signupPassword, setSignupPassword] = useState('');
   const [showSignupPassword, setShowSignupPassword] = useState(false);
 
-  // Log In tab state (Phone number or email + Password)
-  const [loginIdentifier, setLoginIdentifier] = useState(
-    stripSyntheticPhoneEmail(savedAccountHint?.phone) ||
-      (savedAccountHint?.phone && !savedAccountHint.phone.includes('@')
-        ? savedAccountHint.phone
-        : '')
-  );
-  const [loginPassword, setLoginPassword] = useState('');
-  const [showLoginPassword, setShowLoginPassword] = useState(false);
-
   // Shared UI status
   const [error, setError] = useState<string | null>(null);
   const [errorToast, setErrorToast] = useState<string | null>(null);
-  const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const errorToastTimerRef = useRef<number | null>(null);
@@ -229,7 +207,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const handleStep1Next = (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    setInfoMessage(null);
 
     const cleanName = name.trim();
     if (cleanName.length < 2) {
@@ -346,7 +323,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const persistSignupDraftIfPresent = (normalizedPhoneOverride?: string) => {
-    if (mode !== 'signup') return;
     markPendingSignupPushPrompt();
     savePendingSignupDraft({
       name: name.trim(),
@@ -364,7 +340,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     if (e) e.preventDefault();
     if (submitting) return;
     setError(null);
-    setInfoMessage(null);
 
     const phoneRes = normalizeUgandaPhone(signupPhone);
     if (!phoneRes.ok) {
@@ -399,7 +374,41 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         role,
         identifierKind: 'phone',
       });
+      if (res.session) {
+        await persistPermanentSession({
+          hasSignedUp: true,
+          userId: res.user?.id || res.session.user?.id || null,
+          refreshToken: res.session.refresh_token || null,
+          accessToken: res.session.access_token || null,
+          session: res.session,
+        });
+        return;
+      }
       if (res.error) {
+        // After uninstall/reinstall or cleared app data, if the user enters their own
+        // previously registered phone number and matching password in Sign Up, restore session silently.
+        if (/already exists/i.test(res.error)) {
+          const restoreRes = await signInWithSupabaseEmail({
+            email: phoneRes.syntheticEmail,
+            password: signupPassword,
+            identifierKind: 'phone',
+          });
+          if (restoreRes.session) {
+            await persistPermanentSession({
+              hasSignedUp: true,
+              userId: restoreRes.user?.id || restoreRes.session.user?.id || null,
+              refreshToken: restoreRes.session.refresh_token || null,
+              accessToken: restoreRes.session.access_token || null,
+              session: restoreRes.session,
+            });
+            return;
+          }
+          clearPendingSignupDraft();
+          const existsMsg = 'An account with this phone number already exists. Check your password or use a different number.';
+          setError(existsMsg);
+          showErrorToast(existsMsg);
+          return;
+        }
         clearPendingSignupDraft();
         console.error('[SPARK Phone Sign-Up Error]', res.error);
         setError(res.error);
@@ -408,7 +417,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       }
       if (res.needsEmailConfirmation && !res.session) {
         clearPendingSignupDraft();
-        const msg = 'Account created. Please log in to continue.';
+        const msg = 'Could not finish creating your account. Please try again.';
         setError(msg);
         showErrorToast(msg);
       }
@@ -424,63 +433,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     } finally {
       setSubmitting(false);
     }
-  };
-
-  const handlePhoneLogin = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    if (submitting) return;
-    setError(null);
-    setInfoMessage(null);
-
-    const identifierRes = resolveLoginIdentifier(loginIdentifier);
-    if (!identifierRes.ok) {
-      setError(identifierRes.error);
-      showErrorToast(identifierRes.error);
-      return;
-    }
-
-    if (!loginPassword) {
-      const msg = 'Enter your password.';
-      setError(msg);
-      showErrorToast(msg);
-      return;
-    }
-
-    if (!isSupabaseConfigured || !supabase) {
-      const msg = 'Unable to log in right now. Please try again.';
-      setError(msg);
-      showErrorToast(msg);
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await signInWithSupabaseEmail({
-        email: identifierRes.authEmail,
-        password: loginPassword,
-        identifierKind: identifierRes.kind,
-      });
-      if (res.error) {
-        console.error('[SPARK Phone Login Error]', res.error);
-        setError(res.error);
-        showErrorToast(res.error);
-      }
-    } catch (err) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Could not log in to SPARK. Please try again.';
-      console.error('[SPARK Phone Login Error]', err);
-      setError(msg);
-      showErrorToast(msg);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleForgotPassword = () => {
-    setError(null);
-    setInfoMessage(FORGOT_PASSWORD_SMS_NOTICE);
   };
 
   const countryConfig = COUNTRY_CONFIGS[country];
@@ -541,51 +493,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </div>
         </div>
 
-        {/* Mode Switch */}
-        <div className="grid grid-cols-2 gap-1 p-1 bg-zinc-900 rounded-xl mb-6 border border-zinc-800">
-          <button
-            type="button"
-            onClick={() => {
-              setMode('login');
-              setError(null);
-              setInfoMessage(null);
-            }}
-            className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors ${
-              mode === 'login'
-                ? 'bg-[#7C3AED] text-white'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            Log In
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('signup');
-              setError(null);
-              setInfoMessage(null);
-            }}
-            className={`min-h-[44px] rounded-lg text-sm font-semibold transition-colors ${
-              mode === 'signup'
-                ? 'bg-[#7C3AED] text-white'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
+        {/* Sign Up Heading (No Log In tab or button — TikTok-style first install onboarding) */}
+        <div className="mb-6">
+          <h2 className="font-display text-xl font-bold text-white tracking-tight">
             Sign Up
-          </button>
+          </h2>
+          <p className="text-xs text-zinc-400 mt-1">
+            Create your SPARK account to watch, post, and go live.
+          </p>
         </div>
 
-        {updateNotice && mode === 'login' && (
-          <div
-            role="status"
-            className="mb-4 rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-3.5 py-2.5 text-xs text-[#DDD6FE]"
-          >
-            {updateNotice}
-          </div>
-        )}
-
-        {mode === 'signup' ? (
-          signupStep === 1 ? (
+        {signupStep === 1 ? (
             /* ================= STEP 1: NAME + COUNTRY + TELEPHONE + ROLE ================= */
             <form onSubmit={handleStep1Next} className="space-y-4">
               <div className="flex items-center justify-between text-xs text-zinc-400">
@@ -778,7 +696,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   onClick={() => {
                     setSignupStep(1);
                     setError(null);
-                    setInfoMessage(null);
                   }}
                   className="inline-flex items-center gap-1 text-zinc-300 hover:text-white font-medium"
                 >
@@ -942,107 +859,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 SPARK will never share your information publicly.
               </p>
             </form>
-          )
-        ) : (
-          /* ================= LOG IN FLOW (PHONE NUMBER OR EMAIL + PASSWORD) ================= */
-          <form onSubmit={handlePhoneLogin} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                  Phone number or email
-                </label>
-                <div className="relative">
-                  <Phone className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    inputMode="tel"
-                    value={loginIdentifier}
-                    onChange={(e) => {
-                      setLoginIdentifier(e.target.value);
-                      if (error) setError(null);
-                      if (infoMessage) setInfoMessage(null);
-                    }}
-                    placeholder="0770123456 or you@example.com"
-                    autoComplete="username"
-                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-medium text-zinc-400">
-                    Password
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleForgotPassword}
-                    className="text-xs font-medium text-[#A78BFA] hover:text-[#C4B5FD]"
-                  >
-                    Forgot password?
-                  </button>
-                </div>
-                <div className="relative">
-                  <Lock className="h-4 w-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showLoginPassword ? 'text' : 'password'}
-                    value={loginPassword}
-                    onChange={(e) => {
-                      setLoginPassword(e.target.value);
-                      if (error) setError(null);
-                    }}
-                    placeholder="Enter your password"
-                    autoComplete="current-password"
-                    className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-11 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowLoginPassword((prev) => !prev)}
-                    aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 h-9 w-9 flex items-center justify-center text-zinc-400 hover:text-white"
-                  >
-                    {showLoginPassword ? (
-                      <EyeOff className="h-4 w-4" />
-                    ) : (
-                      <Eye className="h-4 w-4" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              {infoMessage && (
-                <div
-                  role="status"
-                  className="rounded-xl bg-[#7C3AED]/15 border border-[#7C3AED]/40 px-3.5 py-2.5 text-xs text-[#DDD6FE]"
-                >
-                  {infoMessage}
-                </div>
-              )}
-
-              {error && (
-                <div
-                  role="alert"
-                  className="rounded-xl bg-red-950/70 border border-red-500/40 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2"
-                >
-                  <AlertCircle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
-                  <span>{error}</span>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={submitting}
-                className="w-full min-h-[48px] rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-[0.99] disabled:opacity-70 text-white font-semibold text-sm transition-all flex items-center justify-center gap-2"
-              >
-                {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-                {submitting ? 'Logging In...' : 'Log In'}
-              </button>
-
-              <p className="text-center text-xs text-zinc-400 flex items-center justify-center gap-1.5 pt-1">
-                <ShieldCheck className="h-3.5 w-3.5 text-[#A78BFA] shrink-0" />
-                SPARK will never share your information publicly.
-              </p>
-            </form>
-        )}
+          )}
 
         <div className="mt-6 pt-5 border-t border-zinc-900">
           <PWAInstallButton />

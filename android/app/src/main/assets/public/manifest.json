@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Spark",
-  "short_name": "Spark",
-  "description": "Watch creator videos, go live, gift creators, and chat directly with businesses and creators on Spark.",
+  "name": "SPARK — Watch, Go Live & BUSINESS",
+  "short_name": "SPARK",
+  "description": "Mobile-first creator video feed, live gifting, and free encrypted WhatsApp-style creator hiring.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

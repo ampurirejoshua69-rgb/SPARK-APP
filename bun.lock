@@ -10,6 +10,7 @@
         "@capacitor/browser": "8.0.6",
         "@capacitor/cli": "8.7.2",
         "@capacitor/core": "8.7.2",
+        "@capacitor/preferences": "^8.0.0",
         "@capacitor/splash-screen": "8.0.3",
         "@capacitor/status-bar": "8.0.5",
         "@google/genai": "^2.4.0",
@@ -235,6 +236,8 @@
     "@capacitor/cli": ["@capacitor/cli@8.7.2", "", { "dependencies": { "@ionic/cli-framework-output": "^2.2.8", "@ionic/utils-subprocess": "^3.0.1", "@ionic/utils-terminal": "^2.3.5", "commander": "^12.1.0", "debug": "^4.4.0", "env-paths": "^2.2.0", "fs-extra": "^11.2.0", "kleur": "^4.1.5", "native-run": "^2.1.0", "open": "^8.4.0", "plist": "^3.1.0", "prompts": "^2.4.2", "rimraf": "^6.0.1", "semver": "^7.6.3", "tar": "^8.0.2", "tslib": "^2.8.1", "xcode": "^4.0.0", "xml2js": "^0.6.2" }, "bin": { "cap": "bin/capacitor", "capacitor": "bin/capacitor" } }, "sha512-mLRyzNS5lCsg7IygoxKryRSHniGs77Uw2UurXc63cve95oNfmba6KlMAfxY847VhIB96XQfuEZ6TRFhD6izreg=="],
 
     "@capacitor/core": ["@capacitor/core@8.7.2", "", { "dependencies": { "tslib": "^2.1.0" } }, "sha512-0cVoop+A1cvGwkKUnZRAeqUHgNXXkwFfYTNQR+51Ar037+2M4GOq0dCeLOL7iqRHABogwsBaVDoMpJIn1knJHw=="],
+
+    "@capacitor/preferences": ["@capacitor/preferences@8.0.2", "", { "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-TPiMX0llV0buzwFXfEW/fZv1qxJY5fuqWBuJ/wGXOz8uszfjzMSSB9JK1H+QGJdBB1exrr1Xnez2CpC7g9+F0g=="],
 
     "@capacitor/splash-screen": ["@capacitor/splash-screen@8.0.3", "", { "peerDependencies": { "@capacitor/core": ">=8.0.0" } }, "sha512-OB2VUTdaUEw4ldFuncx+jtP4XMkmghN+tZSf5HxI9Q5I//ZEYLXGTnnWc0byY/1sXopF1jWce6g1H5FyUWIS+A=="],
 

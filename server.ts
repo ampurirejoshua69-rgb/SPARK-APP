@@ -1028,6 +1028,10 @@ async function startServer() {
 
   const videoStorage = getVideoStorageProvider();
 
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, status: 'healthy', timestamp: Date.now() });
+  });
+
   // Expose public media configuration & active upload policy (never exposes API secret or key)
   app.get('/api/media/config', (_req, res) => {
     const cfg = getCloudinaryEnvConfig();

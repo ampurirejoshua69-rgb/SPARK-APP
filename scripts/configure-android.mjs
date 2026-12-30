@@ -337,7 +337,7 @@ public class MainActivity extends BridgeActivity {
         cancelSlowLoadWatchdog();
         slowLoadWatchdogRunnable = () -> {
             if (isFinishing() || isDestroyed()) return;
-            if (webView.getProgress() < 20 || mainFrameErrorOccurred) {
+            if (webView.getProgress() < 100 || mainFrameErrorOccurred) {
                 scheduleSilentRetry(webView);
             }
         };
@@ -440,7 +440,14 @@ public class MainActivity extends BridgeActivity {
         @Override
         public void onPageFinished(WebView view, String url) {
             super.onPageFinished(view, url);
-            if (!mainFrameErrorOccurred && view != null && view.getProgress() == 100 && url != null && !"about:blank".equals(url)) {
+            if (
+                !mainFrameErrorOccurred &&
+                view != null &&
+                view.getProgress() == 100 &&
+                url != null &&
+                !"about:blank".equals(url) &&
+                !url.startsWith("data:")
+            ) {
                 awaitingNetworkRecovery = false;
                 retryAttemptIndex = 0;
                 cancelPendingRetry();

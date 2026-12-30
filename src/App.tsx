@@ -126,6 +126,7 @@ import {
   sendEncryptedBusinessMessageToSupabase,
   sendGiftInSupabase,
   signOutSupabaseAuth,
+  silentlyRefreshSupabaseSession,
   subscribeToLiveRoomsRealtime,
   subscribeToNotificationsRealtime,
   subscribeToProfilesRealtime,
@@ -146,14 +147,17 @@ import {
 import {
   clearCachedSessionUser,
   evaluateLaunchAuthState,
-  getInitialAuthModeSync,
   hasStoredSupabaseSessionToken,
-  isPendingUpdateLogin,
   markAppAuthCompleted,
   readCachedSessionUser,
   recordInstalledVersionIfUnset,
   writeCachedSessionUser,
 } from './lib/appLaunch';
+import {
+  buildFallbackPersistentUser,
+  persistPermanentSession,
+  readPersistentAuthSnapshotSync,
+} from './lib/persistentAuth';
 import {
   handleSparkError,
   reportConnectionWeak,
@@ -362,12 +366,9 @@ export default function App() {
   );
   const [forceAuthForDeepLink, setForceAuthForDeepLink] = useState(false);
   const [showSplash, setShowSplash] = useState(() => !extractDeepLinkedVideoId());
-  const [authHydrating, setAuthHydrating] = useState(true);
-  const [authInitialMode, setAuthInitialMode] = useState<'signup' | 'login'>(() =>
-    getInitialAuthModeSync()
-  );
-  const [updateLoginNotice, setUpdateLoginNotice] = useState<string | null>(() =>
-    isPendingUpdateLogin() ? 'SPARK was updated. Please log in to continue.' : null
+  const initialPersistentSnapRef = useRef(readPersistentAuthSnapshotSync());
+  const [authHydrating, setAuthHydrating] = useState(
+    () => !initialPersistentSnapRef.current.hasSignedUp
   );
   const [state, setState] = useState<AppState>(() => {
     const local = loadAppState();
@@ -378,17 +379,26 @@ export default function App() {
         : cachedFeed.length > local.videos.length
         ? cachedFeed
         : local.videos;
-    const pendingUpdate = isPendingUpdateLogin();
+    const snap = initialPersistentSnapRef.current;
     const hasPersistedSession =
-      !pendingUpdate && (hasStoredSupabaseSessionToken() || Boolean(getAuthToken()));
-    const cachedUser = hasPersistedSession ? readCachedSessionUser() : null;
+      snap.hasSignedUp || Boolean(getAuthToken());
+    const cachedUser = hasPersistedSession ? (snap.cachedUser || readCachedSessionUser()) : null;
+    const restoredUserId = hasPersistedSession
+      ? snap.userId || cachedUser?.id || (local.currentUserId !== 'user-demo' ? local.currentUserId : null)
+      : null;
+    const savedHint = readSavedAccountHint();
+    const fallbackPersistentUser =
+      restoredUserId &&
+      !cachedUser &&
+      !local.users.some((u) => u.id === restoredUserId)
+        ? buildFallbackPersistentUser(restoredUserId, savedHint?.name, savedHint?.phone)
+        : null;
     const restoredUsers =
       cachedUser && !local.users.some((u) => u.id === cachedUser.id)
         ? [cachedUser, ...local.users]
+        : fallbackPersistentUser
+        ? [fallbackPersistentUser, ...local.users]
         : local.users;
-    const restoredUserId = hasPersistedSession
-      ? cachedUser?.id || (local.currentUserId !== 'user-demo' ? local.currentUserId : null)
-      : null;
     return {
       ...local,
       users: restoredUsers,
@@ -492,8 +502,15 @@ export default function App() {
   const activeTabRef = useRef<NavTab>('home');
   const currentUserIdRef = useRef<string | null>(null);
   const installedVersionRef = useRef<string>('');
-  const pendingUpdateLoginRef = useRef<boolean>(isPendingUpdateLogin());
-  const updateSignOutDoneRef = useRef<boolean>(!isPendingUpdateLogin());
+  const explicitSignOutRef = useRef<boolean>(false);
+  const sessionRefreshRetryTimerRef = useRef<number | null>(null);
+  const sessionRefreshAttemptRef = useRef<number>(0);
+  const persistentRefreshTokenRef = useRef<string | null>(
+    initialPersistentSnapRef.current.refreshToken
+  );
+  const hasSignedUpPersistentRef = useRef<boolean>(
+    initialPersistentSnapRef.current.hasSignedUp
+  );
   const usersRef = useRef<User[]>([]);
   const videosCountRef = useRef<number>(0);
   const backgroundUploadsRef = useRef<BackgroundUploadJob[]>([]);
@@ -586,10 +603,11 @@ export default function App() {
       } else if (
         !serverState.currentUserId &&
         getAuthToken() &&
+        !hasSignedUpPersistentRef.current &&
         !hasStoredSupabaseSessionToken() &&
         !currentUserIdRef.current
       ) {
-        // Only clear stale client token when there is no active Supabase session
+        // Only clear stale client token when there is no active persistent session
         setAuthToken(null);
       }
       const seenUserIds = new Set<string>();
@@ -661,7 +679,7 @@ export default function App() {
         saveCachedFeedSnapshot(mergedVideos);
         const preservedUserId =
           serverState.currentUserId ||
-          (!pendingUpdateLoginRef.current && prev.currentUserId && prev.currentUserId !== 'user-demo'
+          (prev.currentUserId && prev.currentUserId !== 'user-demo'
             ? prev.currentUserId
             : null);
         return {
@@ -1161,34 +1179,104 @@ export default function App() {
       void loadSupabaseStatuses(currentUserIdRef.current);
       void loadSupabaseProfilesAndFollows(currentUserIdRef.current);
     }
+
+    const restoreUserIntoStateImmediately = (
+      uid: string,
+      cachedUser: User | null
+    ) => {
+      const hint = readSavedAccountHint();
+      setState((prev) => {
+        const existingUser = prev.users.find((u) => u.id === uid);
+        const resolvedUser =
+          cachedUser || existingUser || buildFallbackPersistentUser(uid, hint?.name, hint?.phone);
+        const nextUsers = existingUser
+          ? prev.users.map((u) => (u.id === uid ? { ...u, ...resolvedUser } : u))
+          : [resolvedUser, ...prev.users];
+        return {
+          ...prev,
+          users: nextUsers,
+          currentUserId: uid,
+        };
+      });
+    };
+
+    const scheduleSilentTokenRefresh = (fallbackRefreshToken?: string | null) => {
+      if (cancelled || typeof window === 'undefined' || !isSupabaseConfigured) return;
+      if (sessionRefreshRetryTimerRef.current !== null) {
+        window.clearTimeout(sessionRefreshRetryTimerRef.current);
+        sessionRefreshRetryTimerRef.current = null;
+      }
+      const attempt = sessionRefreshAttemptRef.current;
+      sessionRefreshAttemptRef.current = Math.min(
+        RETRY_BACKOFF_SCHEDULE_MS.length - 1,
+        attempt + 1
+      );
+      const delayMs =
+        RETRY_BACKOFF_SCHEDULE_MS[Math.min(attempt, RETRY_BACKOFF_SCHEDULE_MS.length - 1)];
+      sessionRefreshRetryTimerRef.current = window.setTimeout(() => {
+        sessionRefreshRetryTimerRef.current = null;
+        if (cancelled) return;
+        void runBackgroundSessionSync(fallbackRefreshToken || persistentRefreshTokenRef.current);
+      }, delayMs);
+    };
+
+    const runBackgroundSessionSync = async (fallbackRefreshToken?: string | null) => {
+      if (cancelled || !isSupabaseConfigured) return;
+      const { session, transientFailure } = await silentlyRefreshSupabaseSession(
+        fallbackRefreshToken || persistentRefreshTokenRef.current
+      );
+      if (cancelled) return;
+      if (session) {
+        sessionRefreshAttemptRef.current = 0;
+        if (sessionRefreshRetryTimerRef.current !== null) {
+          window.clearTimeout(sessionRefreshRetryTimerRef.current);
+          sessionRefreshRetryTimerRef.current = null;
+        }
+        hasSignedUpPersistentRef.current = true;
+        if (session.refresh_token) {
+          persistentRefreshTokenRef.current = session.refresh_token;
+        }
+        markAppAuthCompleted(installedVersionRef.current);
+        await persistPermanentSession({
+          hasSignedUp: true,
+          userId: session.user.id,
+          refreshToken: session.refresh_token || null,
+          accessToken: session.access_token || null,
+          session,
+        });
+        await applySupabaseSession(session, undefined, false);
+        return;
+      }
+
+      // If refresh failed temporarily due to weak network while hasSignedUp is true,
+      // stay inside the feed and keep retrying silently; never send user back to Sign Up/Log In.
+      if (hasSignedUpPersistentRef.current || transientFailure) {
+        scheduleSilentTokenRefresh(fallbackRefreshToken);
+      }
+    };
+
     void (async () => {
       const launch = await evaluateLaunchAuthState();
       if (cancelled) return;
       installedVersionRef.current = launch.currentVersion;
-      setAuthInitialMode(launch.defaultAuthMode);
+      hasSignedUpPersistentRef.current = launch.hasSignedUp;
+      if (launch.refreshToken) {
+        persistentRefreshTokenRef.current = launch.refreshToken;
+      }
 
-      if (launch.requiresLoginAfterUpdate) {
-        pendingUpdateLoginRef.current = true;
-        updateSignOutDoneRef.current = false;
-        setUpdateLoginNotice('SPARK was updated. Please log in to continue.');
-        clearCachedSessionUser();
-        setAuthToken(null);
-        setState((prev) => ({
-          ...prev,
-          currentUserId: null,
-        }));
-        await signOutSupabaseAuth();
-        updateSignOutDoneRef.current = true;
+      // TikTok-style open: if hasSignedUp is true on this phone (Capacitor Preferences / localStorage),
+      // restore user immediately so feed opens without waiting on network or auth check.
+      if (launch.hasSignedUp) {
+        if (launch.userId) {
+          restoreUserIntoStateImmediately(launch.userId, launch.cachedUser);
+        }
         if (!cancelled) setAuthHydrating(false);
+        await runBackgroundSessionSync(launch.refreshToken);
         return;
       }
 
-      pendingUpdateLoginRef.current = false;
-      updateSignOutDoneRef.current = true;
-      setUpdateLoginNotice(null);
-
+      recordInstalledVersionIfUnset(launch.currentVersion);
       if (!isSupabaseConfigured) {
-        recordInstalledVersionIfUnset(launch.currentVersion);
         if (!cancelled) setAuthHydrating(false);
         return;
       }
@@ -1196,22 +1284,23 @@ export default function App() {
       const session = await getSupabaseAuthSession();
       if (cancelled) return;
       if (session) {
+        hasSignedUpPersistentRef.current = true;
+        persistentRefreshTokenRef.current = session.refresh_token || null;
         markAppAuthCompleted(launch.currentVersion);
+        await persistPermanentSession({
+          hasSignedUp: true,
+          userId: session.user.id,
+          refreshToken: session.refresh_token || null,
+          accessToken: session.access_token || null,
+          session,
+        });
         await applySupabaseSession(session, undefined, false);
       } else {
-        recordInstalledVersionIfUnset(launch.currentVersion);
-        const keepOfflineSession =
-          hasStoredSupabaseSessionToken() &&
-          typeof navigator !== 'undefined' &&
-          navigator.onLine === false;
-        if (!keepOfflineSession) {
-          clearCachedSessionUser();
-          setAuthToken(null);
-          setState((prev) => ({
-            ...prev,
-            currentUserId: null,
-          }));
-        }
+        setAuthToken(null);
+        setState((prev) => ({
+          ...prev,
+          currentUserId: null,
+        }));
       }
       if (!cancelled) setAuthHydrating(false);
     })();
@@ -1220,19 +1309,43 @@ export default function App() {
     const unsubscribeSupabaseAuth = onSupabaseAuthChange((event, session) => {
       if (cancelled) return;
       if (event === 'SIGNED_IN' && session) {
-        if (pendingUpdateLoginRef.current && !updateSignOutDoneRef.current) {
-          // Ignore stale pre-update token emitted before post-update sign-out finishes
-          return;
+        explicitSignOutRef.current = false;
+        hasSignedUpPersistentRef.current = true;
+        if (session.refresh_token) {
+          persistentRefreshTokenRef.current = session.refresh_token;
         }
-        pendingUpdateLoginRef.current = false;
-        setUpdateLoginNotice(null);
         markAppAuthCompleted(installedVersionRef.current);
+        void persistPermanentSession({
+          hasSignedUp: true,
+          userId: session.user.id,
+          refreshToken: session.refresh_token || null,
+          accessToken: session.access_token || null,
+          session,
+        });
         void applySupabaseSession(session, undefined, true);
       } else if (event === 'TOKEN_REFRESHED' && session) {
-        if (pendingUpdateLoginRef.current) return;
+        hasSignedUpPersistentRef.current = true;
+        if (session.refresh_token) {
+          persistentRefreshTokenRef.current = session.refresh_token;
+        }
         markAppAuthCompleted(installedVersionRef.current);
+        void persistPermanentSession({
+          hasSignedUp: true,
+          userId: session.user.id,
+          refreshToken: session.refresh_token || null,
+          accessToken: session.access_token || null,
+          session,
+        });
         void applySupabaseSession(session, undefined, false);
       } else if (event === 'SIGNED_OUT') {
+        // Never log out an existing user automatically on transient refresh errors or updates.
+        if (!explicitSignOutRef.current && hasSignedUpPersistentRef.current) {
+          scheduleSilentTokenRefresh(persistentRefreshTokenRef.current);
+          return;
+        }
+        explicitSignOutRef.current = false;
+        hasSignedUpPersistentRef.current = false;
+        persistentRefreshTokenRef.current = null;
         clearCachedSessionUser();
         setAuthToken(null);
         setState((prev) => ({
@@ -1259,6 +1372,10 @@ export default function App() {
       setVideosError(null);
       videoSyncRetryAttemptRef.current = 0;
       void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
+      if (hasSignedUpPersistentRef.current) {
+        sessionRefreshAttemptRef.current = 0;
+        void runBackgroundSessionSync(persistentRefreshTokenRef.current);
+      }
       if (currentUserIdRef.current && currentUserIdRef.current !== 'user-demo') {
         void refreshUserWallet(currentUserIdRef.current, false);
       }
@@ -1269,6 +1386,9 @@ export default function App() {
         setNetworkInfo(getNetworkConnectionInfo());
         if (videosCountRef.current === 0 || videoSyncRetryTimerRef.current !== null) {
           void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
+        }
+        if (hasSignedUpPersistentRef.current && sessionRefreshRetryTimerRef.current !== null) {
+          void runBackgroundSessionSync(persistentRefreshTokenRef.current);
         }
         resumeWaitingUploadsRef();
       }
@@ -1291,6 +1411,10 @@ export default function App() {
       if (videoSyncRetryTimerRef.current !== null) {
         window.clearTimeout(videoSyncRetryTimerRef.current);
         videoSyncRetryTimerRef.current = null;
+      }
+      if (sessionRefreshRetryTimerRef.current !== null) {
+        window.clearTimeout(sessionRefreshRetryTimerRef.current);
+        sessionRefreshRetryTimerRef.current = null;
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2281,7 +2405,11 @@ export default function App() {
         ).length;
 
   const applySupabaseSession = async (
-    session: { access_token: string; user: Parameters<typeof mapSupabaseAuthUserToSparkUser>[0] },
+    session: {
+      access_token: string;
+      refresh_token?: string;
+      user: Parameters<typeof mapSupabaseAuthUserToSparkUser>[0];
+    },
     metadata?: {
       country?: CountryCode;
       role?: UserRole;
@@ -2384,6 +2512,17 @@ export default function App() {
       };
       writeCachedSessionUser(sanitizedResUser);
       markAppAuthCompleted(installedVersionRef.current);
+      if (session.refresh_token) {
+        persistentRefreshTokenRef.current = session.refresh_token;
+      }
+      hasSignedUpPersistentRef.current = true;
+      void persistPermanentSession({
+        hasSignedUp: true,
+        userId: sanitizedResUser.id,
+        refreshToken: session.refresh_token || persistentRefreshTokenRef.current || null,
+        accessToken: session.access_token || null,
+        user: sanitizedResUser,
+      });
       writeSavedAccountHint({
         ...sanitizedResUser,
         phone:
@@ -2474,6 +2613,17 @@ export default function App() {
       }
       writeCachedSessionUser(mapped);
       markAppAuthCompleted(installedVersionRef.current);
+      if (session.refresh_token) {
+        persistentRefreshTokenRef.current = session.refresh_token;
+      }
+      hasSignedUpPersistentRef.current = true;
+      void persistPermanentSession({
+        hasSignedUp: true,
+        userId: session.user.id,
+        refreshToken: session.refresh_token || persistentRefreshTokenRef.current || null,
+        accessToken: session.access_token || null,
+        user: mapped,
+      });
       writeSavedAccountHint({
         ...mapped,
         phone: mapped.phone || stripSyntheticPhoneEmail(mapped.email) || '',
@@ -2545,11 +2695,12 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    explicitSignOutRef.current = true;
+    hasSignedUpPersistentRef.current = false;
+    persistentRefreshTokenRef.current = null;
     void signOutSupabaseAuth();
     void api.logout().catch(() => {});
     clearCachedSessionUser();
-    setAuthInitialMode('login');
-    setUpdateLoginNotice(null);
     setAuthToken(null);
     setAdminToken(null);
     setShowAdminDashboard(false);
@@ -3391,7 +3542,12 @@ export default function App() {
   const handleDeleteAccount = async (): Promise<string | null> => {
     if (!currentUser) return 'Not signed in.';
     try {
-      await api.del('/api/profile');
+      await api.del('/api/profile').catch(() => {});
+      explicitSignOutRef.current = true;
+      hasSignedUpPersistentRef.current = false;
+      persistentRefreshTokenRef.current = null;
+      void signOutSupabaseAuth();
+      clearCachedSessionUser();
       setAuthToken(null);
       setAdminToken(null);
       setShowAdminDashboard(false);
@@ -6654,8 +6810,6 @@ export default function App() {
     return (
       <AuthScreen
         savedAccountHint={readSavedAccountHint()}
-        initialMode={authInitialMode}
-        updateNotice={updateLoginNotice}
       />
     );
   }

@@ -1,165 +1,110 @@
 import type { User } from '../types';
 import { getInstalledAppVersion, getWebAppVersion } from './nativePlatform';
+import {
+  clearPermanentSessionExplicitly,
+  isHasSignedUpSync,
+  persistPermanentSession,
+  readPersistentAuthSnapshotAsync,
+  readPersistentAuthSnapshotSync,
+} from './persistentAuth';
 
 const INSTALLED_VERSION_KEY = 'spark_installed_version_v1';
-const HAS_COMPLETED_AUTH_KEY = 'spark_has_completed_auth_v1';
-const PENDING_UPDATE_LOGIN_KEY = 'spark_pending_update_login_v1';
-const CACHED_USER_KEY = 'spark_cached_user_session_v1';
 
 export type LaunchAuthDecision = {
   /** Version string from native App.getInfo() or bundled web version */
   currentVersion: string;
-  /** True when the app was updated from a previously recorded version and user must log in once */
-  requiresLoginAfterUpdate: boolean;
-  /** Which tab AuthScreen should default to if auth UI is shown */
-  defaultAuthMode: 'signup' | 'login';
+  /** Persistent flag surviving app close, phone restart, and updates */
+  hasSignedUp: boolean;
+  /** Restored permanent user ID if signed up on this device */
+  userId: string | null;
+  /** Stored refresh token for background silent token renewal */
+  refreshToken: string | null;
+  /** Cached user profile for instant feed launch */
+  cachedUser: User | null;
+  /** Kept for compatibility; TikTok-style auth never logs out on update */
+  requiresLoginAfterUpdate: false;
+  /** First install & reinstalled/cleared-data launches always start on Sign Up */
+  defaultAuthMode: 'signup';
 };
 
 export function readCachedSessionUser(): User | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = window.localStorage.getItem(CACHED_USER_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as User;
-    if (!parsed || typeof parsed.id !== 'string' || !parsed.id || parsed.id === 'user-demo') {
-      return null;
-    }
-    return parsed;
-  } catch {
-    return null;
-  }
+  return readPersistentAuthSnapshotSync().cachedUser;
 }
 
 export function writeCachedSessionUser(user: User | null): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (!user || !user.id || user.id === 'user-demo') {
-      window.localStorage.removeItem(CACHED_USER_KEY);
-      return;
-    }
-    const safeUser: User = {
-      ...user,
-      coins: 0,
-      earnedCoins: 0,
-      totalCoinsGifted: 0,
-    };
-    window.localStorage.setItem(CACHED_USER_KEY, JSON.stringify(safeUser));
-  } catch {
-    // Ignore storage errors
-  }
+  if (!user || !user.id || user.id === 'user-demo') return;
+  void persistPermanentSession({
+    hasSignedUp: true,
+    userId: user.id,
+    user,
+  });
 }
 
 export function clearCachedSessionUser(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.removeItem(CACHED_USER_KEY);
-  } catch {
-    // Ignore storage errors
-  }
+  // Never wipe permanent device session on transient refresh/network issues.
+  // Only explicit reset/account-deletion clears Capacitor Preferences.
+  void clearPermanentSessionExplicitly();
 }
 
 export function hasCompletedAuthBefore(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return window.localStorage.getItem(HAS_COMPLETED_AUTH_KEY) === '1';
-  } catch {
-    return false;
-  }
+  return isHasSignedUpSync();
 }
 
 export function isPendingUpdateLogin(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    return Boolean(window.localStorage.getItem(PENDING_UPDATE_LOGIN_KEY));
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 /**
- * Synchronously checks whether there is a pending update login flag or prior auth history,
- * useful for choosing the initial AuthScreen mode without flashing.
+ * First install always displays Sign Up only.
  */
-export function getInitialAuthModeSync(): 'signup' | 'login' {
-  if (isPendingUpdateLogin() || hasCompletedAuthBefore()) {
-    return 'login';
-  }
+export function getInitialAuthModeSync(): 'signup' {
   return 'signup';
 }
 
 /**
- * Evaluates launch auth policy:
- * - First install (never signed up before): default AuthScreen to Sign Up.
- * - Normal reopen (same installed version): keep session and open straight into the app.
- * - App updated (stored version exists and differs from current version, or pending update login):
- *   require Log In once for the new version.
+ * Evaluates TikTok-style launch auth policy:
+ * - Reads persistent storage from Capacitor Preferences (Android SharedPreferences) + localStorage.
+ * - Existing signed-in users & updated app versions NEVER get logged out.
+ * - Only fresh install, uninstall+reinstall, or Android Settings "Clear Data" shows Sign Up.
  */
 export async function evaluateLaunchAuthState(): Promise<LaunchAuthDecision> {
-  const currentVersion = await getInstalledAppVersion().catch(() => getWebAppVersion());
-  if (typeof window === 'undefined') {
-    return {
-      currentVersion,
-      requiresLoginAfterUpdate: false,
-      defaultAuthMode: 'signup',
-    };
-  }
+  const [currentVersion, snapshot] = await Promise.all([
+    getInstalledAppVersion().catch(() => getWebAppVersion()),
+    readPersistentAuthSnapshotAsync(),
+  ]);
 
-  let storedVersion: string | null = null;
-  let hasAuthed = false;
-  let pendingUpdate = false;
-  try {
-    storedVersion = window.localStorage.getItem(INSTALLED_VERSION_KEY);
-    hasAuthed = window.localStorage.getItem(HAS_COMPLETED_AUTH_KEY) === '1';
-    pendingUpdate = Boolean(window.localStorage.getItem(PENDING_UPDATE_LOGIN_KEY));
-  } catch {
-    // Ignore storage errors
-  }
-
-  // If the user previously opened an older version and has already completed auth,
-  // an app version change (e.g. Play Store update) triggers one-time Log In.
-  const versionChanged = Boolean(storedVersion && storedVersion !== currentVersion && hasAuthed);
-  if (pendingUpdate || versionChanged) {
+  if (typeof window !== 'undefined' && currentVersion) {
     try {
-      window.localStorage.setItem(PENDING_UPDATE_LOGIN_KEY, currentVersion);
+      window.localStorage.setItem(INSTALLED_VERSION_KEY, currentVersion);
     } catch {
       // Ignore storage errors
     }
-    return {
-      currentVersion,
-      requiresLoginAfterUpdate: true,
-      defaultAuthMode: 'login',
-    };
   }
 
   return {
     currentVersion,
+    hasSignedUp: snapshot.hasSignedUp,
+    userId: snapshot.userId,
+    refreshToken: snapshot.refreshToken,
+    cachedUser: snapshot.cachedUser,
     requiresLoginAfterUpdate: false,
-    defaultAuthMode: hasAuthed ? 'login' : 'signup',
+    defaultAuthMode: 'signup',
   };
 }
 
-/**
- * Call whenever a user has a verified session on the current installed version.
- * Clears any pending post-update login prompt and records the version so subsequent
- * reopens jump straight into the app.
- */
 export function markAppAuthCompleted(version: string): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(HAS_COMPLETED_AUTH_KEY, '1');
+    window.localStorage.setItem('hasSignedUp', 'true');
+    window.localStorage.setItem('spark_has_completed_auth_v1', '1');
     if (version) {
       window.localStorage.setItem(INSTALLED_VERSION_KEY, version);
     }
-    window.localStorage.removeItem(PENDING_UPDATE_LOGIN_KEY);
   } catch {
     // Ignore storage errors
   }
 }
 
-/**
- * Records the current version on a fresh app install without marking auth as completed,
- * so first-time users see Sign Up and future updates can still be detected accurately.
- */
 export function recordInstalledVersionIfUnset(version: string): void {
   if (typeof window === 'undefined' || !version) return;
   try {
@@ -171,24 +116,7 @@ export function recordInstalledVersionIfUnset(version: string): void {
   }
 }
 
-/**
- * Checks whether a persisted Supabase Auth session exists in localStorage without
- * waiting for a network request (handles offline / instant cold reopen).
- */
 export function hasStoredSupabaseSessionToken(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const key = window.localStorage.key(i);
-      if (key && /^sb-.+-auth-token$/i.test(key)) {
-        const val = window.localStorage.getItem(key);
-        if (val && val.includes('refresh_token')) {
-          return true;
-        }
-      }
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return false;
+  const snap = readPersistentAuthSnapshotSync();
+  return Boolean(snap.refreshToken || snap.supabaseSessionJson);
 }
