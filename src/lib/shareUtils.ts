@@ -32,15 +32,26 @@ export function buildVideoShareData(
   };
 }
 
-export function extractDeepLinkedVideoId(): string | null {
-  if (typeof window === 'undefined') return null;
+export function extractDeepLinkedVideoId(rawUrl?: string): string | null {
+  if (typeof window === 'undefined' && !rawUrl) return null;
   try {
-    const pathMatch = window.location.pathname.match(/^\/video\/([^/?#]+)/i);
+    const parsed = rawUrl
+      ? new URL(rawUrl, typeof window !== 'undefined' ? window.location.origin : 'https://spark.app')
+      : new URL(window.location.href);
+
+    const pathMatch = parsed.pathname.match(/^\/(?:video|v)\/([^/?#]+)/i);
     if (pathMatch && pathMatch[1]) {
       return decodeURIComponent(pathMatch[1]);
     }
-    const params = new URLSearchParams(window.location.search);
-    const qVideo = params.get('video');
+    if (
+      (parsed.hostname === 'video' || parsed.hostname === 'v') &&
+      parsed.pathname &&
+      parsed.pathname !== '/'
+    ) {
+      const seg = parsed.pathname.replace(/^\/+/, '').split('/')[0];
+      if (seg) return decodeURIComponent(seg);
+    }
+    const qVideo = parsed.searchParams.get('video');
     if (qVideo && qVideo.trim()) {
       return qVideo.trim();
     }

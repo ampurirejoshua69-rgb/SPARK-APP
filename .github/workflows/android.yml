@@ -4,6 +4,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -13,6 +14,15 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Cache Gradle wrapper and dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle*') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
       - name: Install dependencies (including Capacitor plugins)
         run: npm install --legacy-peer-deps
       - name: TypeScript type check
@@ -36,9 +46,14 @@ jobs:
             npx cap add android
           fi
       - name: Configure Android manifest, deep links, permissions, theme & icons
+        env:
+          CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
+          VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
+          APP_URL: ${{ secrets.APP_URL }}
         run: node scripts/configure-android.mjs
-      - name: Verify OAuth deep link & permissions in AndroidManifest.xml
+      - name: Verify OAuth deep link, XML syntax & permissions in AndroidManifest.xml
         run: |
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('android/app/src/main/AndroidManifest.xml')"
           grep -q 'android:scheme="com.spark.app"' android/app/src/main/AndroidManifest.xml
           grep -q 'android:host="auth"' android/app/src/main/AndroidManifest.xml
           grep -q 'android:pathPrefix="/callback"' android/app/src/main/AndroidManifest.xml
@@ -51,10 +66,8 @@ jobs:
           VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
           APP_URL: ${{ secrets.APP_URL }}
         run: npx cap sync android
-      - name: Build debug APK
-        run: cd android && chmod +x gradlew && ./gradlew assembleDebug
-      - name: Build release APK (unsigned unless keystore configured)
-        run: cd android && ./gradlew assembleRelease
+      - name: Build debug and release APKs
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace --max-workers=2
       - uses: actions/upload-artifact@v4
         with:
           name: spark-apk

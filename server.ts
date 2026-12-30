@@ -5873,7 +5873,7 @@ export class ErrorOverlay extends HTMLElement {}
 `);
     });
 
-    app.get('/video/:videoId', async (req, res, next) => {
+    app.get(['/video/:videoId', '/v/:videoId'], async (req, res, next) => {
       try {
         const indexPath = path.resolve(process.cwd(), 'index.html');
         const template = fs.readFileSync(indexPath, 'utf8');
@@ -5894,7 +5894,7 @@ export class ErrorOverlay extends HTMLElement {}
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
 
-    app.get('/video/:videoId', async (req, res) => {
+    app.get(['/video/:videoId', '/v/:videoId'], async (req, res) => {
       const distIndex = path.resolve(distDir, 'index.html');
       if (!fs.existsSync(distIndex)) {
         res.status(404).end();

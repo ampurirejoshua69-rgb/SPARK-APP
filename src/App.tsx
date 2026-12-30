@@ -28,7 +28,9 @@ import {
   SPARK_LOGO,
 } from './data/seedData';
 import { downloadBrandedSparkVideo, DownloadProgressInfo } from './lib/videoDownloader';
+import { App as CapacitorApp } from '@capacitor/app';
 import { triggerBackgroundCloudinaryTransfer } from './lib/cloudinary';
+import { isNativeCapacitor } from './lib/nativePlatform';
 import { extractDeepLinkedVideoId } from './lib/shareUtils';
 import {
   compressVideoTo480p,
@@ -266,7 +268,7 @@ function isKnownAppRoute(pathname: string): boolean {
   if (clean === '/' || clean === '/index.html' || clean === '/notifications') {
     return true;
   }
-  return /^\/video\/[^/]+$/i.test(clean);
+  return /^\/(?:video|v)\/[^/]+$/i.test(clean);
 }
 
 function readStoredActiveTab(): NavTab {
@@ -563,7 +565,42 @@ export default function App() {
       if (id) setActiveTab('home');
     };
     window.addEventListener('popstate', handlePop);
-    return () => window.removeEventListener('popstate', handlePop);
+
+    let disposed = false;
+    let urlListenerHandle: { remove: () => Promise<void> } | null = null;
+    if (isNativeCapacitor()) {
+      const applyNativeUrl = (url?: string | null) => {
+        if (!url || disposed) return;
+        const id = extractDeepLinkedVideoId(url);
+        if (id) {
+          setIsUnknownRoute(false);
+          setDeepLinkedVideoId(id);
+          setActiveTab('home');
+        }
+      };
+      CapacitorApp.getLaunchUrl()
+        .then((res) => applyNativeUrl(res?.url))
+        .catch(() => {});
+      CapacitorApp.addListener('appUrlOpen', (event) => {
+        applyNativeUrl(event?.url);
+      })
+        .then((handle) => {
+          if (disposed) {
+            void handle.remove();
+          } else {
+            urlListenerHandle = handle;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('popstate', handlePop);
+      if (urlListenerHandle) {
+        void urlListenerHandle.remove();
+      }
+    };
   }, []);
 
   // Ensure any deep-linked shared video (/video/[id]) is hydrated if not yet in feed

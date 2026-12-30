@@ -35,14 +35,82 @@ const OAUTH_INTENT_FILTER = `            <intent-filter android:autoVerify="fals
                     android:pathPrefix="${OAUTH_PATH}" />
             </intent-filter>`;
 
+const CUSTOM_SHARE_INTENT_FILTER = `            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="${OAUTH_SCHEME}"
+                    android:host="video" />
+                <data
+                    android:scheme="${OAUTH_SCHEME}"
+                    android:host="v" />
+            </intent-filter>`;
+
 const HARDWARE_FEATURES = [
   '<uses-feature android:name="android.hardware.camera" android:required="false" />',
   '<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />',
   '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
 ];
 
-export function patchAndroidManifestContent(xml) {
+export function resolveProductionHttpsHost() {
+  const candidates = [
+    process.env.CAPACITOR_SERVER_URL,
+    process.env.VITE_APP_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${String(process.env.VERCEL_PROJECT_PRODUCTION_URL).replace(/^https?:\/\//, '')}`
+      : undefined,
+    process.env.APP_URL,
+  ];
+  for (const candidate of candidates) {
+    const raw = String(candidate || '').trim().replace(/\/+$/, '');
+    if (!raw || raw === 'MY_APP_URL') continue;
+    try {
+      const parsed = new URL(raw);
+      if (
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname.startsWith('ais-dev-')
+      ) {
+        continue;
+      }
+      if (parsed.protocol === 'https:' && parsed.hostname) {
+        return parsed.hostname;
+      }
+    } catch {
+      // Ignore malformed env values
+    }
+  }
+  return undefined;
+}
+
+function buildShareAppLinksFilter(httpsHost) {
+  return `            <!-- SPARK_SHARE_APPLINKS_START -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="${httpsHost}"
+                    android:pathPrefix="/video/" />
+                <data
+                    android:scheme="https"
+                    android:host="${httpsHost}"
+                    android:pathPrefix="/v/" />
+            </intent-filter>
+            <!-- SPARK_SHARE_APPLINKS_END -->`;
+}
+
+export function patchAndroidManifestContent(xml, options = {}) {
   let next = xml;
+  const httpsHost =
+    typeof options.httpsHost === 'string'
+      ? options.httpsHost.trim() || undefined
+      : resolveProductionHttpsHost();
+
+  // Remove any previously injected managed HTTPS share App Links block so re-runs stay idempotent
+  next = next.replace(/\s*<!-- SPARK_SHARE_APPLINKS_START -->[\s\S]*?<!-- SPARK_SHARE_APPLINKS_END -->/g, '');
 
   // Enforce secure cleartext=false on <application ...>
   if (/<application\b[^>]*android:usesCleartextTraffic="/.test(next)) {
@@ -51,10 +119,10 @@ export function patchAndroidManifestContent(xml) {
     next = next.replace(/<application\b/, '<application\n        android:usesCleartextTraffic="false"');
   }
 
-  // Enforce android:launchMode="singleTask" on MainActivity so OAuth redirects reuse the app task
+  // Enforce android:launchMode="singleTask" on MainActivity so OAuth & share redirects reuse the app task
   if (/android:name="\.MainActivity"/.test(next)) {
     next = next.replace(
-      /(<activity\b[\s\S]*?android:name="\.MainActivity"[\s\S]*?)(>)/,
+      /(<activity\b[^>]*android:name="\.MainActivity"[^>]*)(>)/,
       (match, opening, close) => {
         if (/android:launchMode="/.test(opening)) {
           return `${opening.replace(/android:launchMode="[^"]*"/, 'android:launchMode="singleTask"')}${close}`;
@@ -64,11 +132,28 @@ export function patchAndroidManifestContent(xml) {
     );
   }
 
-  // Inject OAuth deep-link intent filter if not already present
-  if (!next.includes(`android:scheme="${OAUTH_SCHEME}"`)) {
+  // Inject OAuth deep-link intent filter if not already present inside MainActivity
+  if (!next.includes(`android:host="${OAUTH_HOST}"`)) {
     next = next.replace(
-      /(<activity\b[\s\S]*?android:name="\.MainActivity"[\s\S]*?)(<\/activity>)/,
+      /(<activity\b[^>]*android:name="\.MainActivity"[^>]*>(?:(?!<\/activity>)[\s\S])*?)(<\/activity>)/,
       `$1\n${OAUTH_INTENT_FILTER}\n        $2`
+    );
+  }
+
+  // Inject custom-scheme share deep links (com.spark.app://video/<id> and com.spark.app://v/<id>)
+  if (!next.includes('android:host="video"')) {
+    next = next.replace(
+      /(<activity\b[^>]*android:name="\.MainActivity"[^>]*>(?:(?!<\/activity>)[\s\S])*?)(<\/activity>)/,
+      `$1\n${CUSTOM_SHARE_INTENT_FILTER}\n        $2`
+    );
+  }
+
+  // Inject verified HTTPS App Links for /video/* and /v/* only when a valid production hostname is set
+  if (httpsHost) {
+    const shareAppLinks = buildShareAppLinksFilter(httpsHost);
+    next = next.replace(
+      /(<activity\b[^>]*android:name="\.MainActivity"[^>]*>(?:(?!<\/activity>)[\s\S])*?)(<\/activity>)/,
+      `$1\n${shareAppLinks}\n        $2`
     );
   }
 
