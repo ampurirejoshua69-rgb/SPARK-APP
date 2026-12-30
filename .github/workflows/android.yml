@@ -1,10 +1,13 @@
 name: Build Spark APK
 on:
   workflow_dispatch:
+concurrency:
+  group: build-spark-apk-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,6 +19,7 @@ jobs:
           java-version: 21
       - name: Cache Gradle wrapper and dependencies
         uses: actions/cache@v4
+        timeout-minutes: 5
         with:
           path: |
             ~/.gradle/caches
@@ -24,10 +28,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
       - name: Install dependencies (including Capacitor plugins)
+        timeout-minutes: 5
         run: npm install --legacy-peer-deps
       - name: TypeScript type check
+        timeout-minutes: 3
         run: npm run lint
       - name: Build production web bundle
+        timeout-minutes: 5
         env:
           CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
           VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
@@ -41,17 +48,20 @@ jobs:
           VITE_VAPID_PUBLIC_KEY: ${{ secrets.VITE_VAPID_PUBLIC_KEY }}
         run: npm run build
       - name: Add Android platform if missing
+        timeout-minutes: 3
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
           fi
       - name: Configure Android manifest, deep links, permissions, theme & icons
+        timeout-minutes: 2
         env:
           CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
           VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
           APP_URL: ${{ secrets.APP_URL }}
         run: node scripts/configure-android.mjs
       - name: Verify OAuth deep link, XML syntax & permissions in AndroidManifest.xml
+        timeout-minutes: 2
         run: |
           python3 -c "import xml.etree.ElementTree as ET; ET.parse('android/app/src/main/AndroidManifest.xml')"
           grep -q 'android:scheme="com.spark.app"' android/app/src/main/AndroidManifest.xml
@@ -61,13 +71,15 @@ jobs:
           grep -q 'android.permission.INTERNET' android/app/src/main/AndroidManifest.xml
           echo "AndroidManifest.xml verified."
       - name: Sync Capacitor Android project
+        timeout-minutes: 3
         env:
           CAPACITOR_SERVER_URL: ${{ secrets.CAPACITOR_SERVER_URL }}
           VITE_APP_URL: ${{ secrets.VITE_APP_URL }}
           APP_URL: ${{ secrets.APP_URL }}
         run: npx cap sync android
       - name: Build debug and release APKs
-        run: cd android && chmod +x gradlew && ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace --max-workers=2
+        timeout-minutes: 15
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug assembleRelease --no-daemon --console=plain --stacktrace --max-workers=2
       - uses: actions/upload-artifact@v4
         with:
           name: spark-apk
