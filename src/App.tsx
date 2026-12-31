@@ -375,13 +375,15 @@ export default function App() {
   );
   const [state, setState] = useState<AppState>(() => {
     const local = loadAppState();
+    const localUsers = Array.isArray(local?.users) ? local.users : [];
+    const localVideos = Array.isArray(local?.videos) ? local.videos : [];
     const cachedFeed = loadCachedFeedSnapshot();
     const mergedVideos =
-      cachedFeed.length > 0 && local.videos.length === 0
+      cachedFeed.length > 0 && localVideos.length === 0
         ? cachedFeed
-        : cachedFeed.length > local.videos.length
+        : cachedFeed.length > localVideos.length
         ? cachedFeed
-        : local.videos;
+        : localVideos;
     const snap = initialPersistentSnapRef.current;
     const hasPersistedSession =
       snap.hasSignedUp || Boolean(getAuthToken());
@@ -393,15 +395,15 @@ export default function App() {
     const fallbackPersistentUser =
       restoredUserId &&
       !cachedUser &&
-      !local.users.some((u) => u.id === restoredUserId)
+      !localUsers.some((u) => u?.id === restoredUserId)
         ? buildFallbackPersistentUser(restoredUserId, savedHint?.name, savedHint?.phone)
         : null;
     const restoredUsers =
-      cachedUser && !local.users.some((u) => u.id === cachedUser.id)
-        ? [cachedUser, ...local.users]
+      cachedUser && !localUsers.some((u) => u?.id === cachedUser.id)
+        ? [cachedUser, ...localUsers]
         : fallbackPersistentUser
-        ? [fallbackPersistentUser, ...local.users]
-        : local.users;
+        ? [fallbackPersistentUser, ...localUsers]
+        : localUsers;
     return {
       ...local,
       users: restoredUsers,
@@ -2627,6 +2629,19 @@ export default function App() {
 
     try {
       const res = await api.supabaseSession(session.access_token, resolvedMeta);
+      const serverState = res?.state;
+      if (
+        !res ||
+        typeof res !== 'object' ||
+        !res.token ||
+        !res.user?.id ||
+        !serverState ||
+        typeof serverState !== 'object' ||
+        !Array.isArray(serverState.users) ||
+        !Array.isArray(serverState.videos)
+      ) {
+        throw new Error('Incomplete backend session response');
+      }
       setAuthToken(res.token);
       const savedAvatar =
         (resolvedMeta?.avatarUrl && !isGooglePhotoUrl(resolvedMeta.avatarUrl)
@@ -2663,46 +2678,76 @@ export default function App() {
       });
       setState((prev) => {
         const mergedById = new Map<string, VideoPost>();
-        for (const v of prev.videos) {
+        for (const v of Array.isArray(prev.videos) ? prev.videos : []) {
           if (v?.id) mergedById.set(v.id, v);
         }
-        for (const v of res.state.videos || []) {
+        for (const v of Array.isArray(serverState.videos) ? serverState.videos : []) {
           if (v?.id && !mergedById.has(v.id)) {
             mergedById.set(v.id, v);
           }
         }
         const synced = walletSyncedRef.current;
-        const sanitizedUsers = (res.state.users || []).map((u) => {
-          const isMe = u.id === res.user.id;
-          const nextAvatar = isMe
-            ? sanitizedResUser.avatar
-            : isGooglePhotoUrl(u.avatar)
-              ? ''
-              : u.avatar;
-          if (synced && synced.userId === u.id) {
-            return {
-              ...u,
-              avatar: nextAvatar,
-              coins: synced.coins,
-              earnedCoins: synced.earnedCoins,
-              totalCoinsGifted: synced.totalCoinsGifted,
-            };
-          }
-          if (isMe) {
-            return {
-              ...u,
-              avatar: nextAvatar,
-              coins: 0,
-              earnedCoins: 0,
-              totalCoinsGifted: 0,
-            };
-          }
-          return { ...u, avatar: nextAvatar };
-        });
+        const sanitizedUsers = (Array.isArray(serverState.users) ? serverState.users : [])
+          .filter((u): u is User => Boolean(u?.id))
+          .map((u) => {
+            const isMe = u.id === res.user.id;
+            const nextAvatar = isMe
+              ? sanitizedResUser.avatar
+              : isGooglePhotoUrl(u.avatar)
+                ? ''
+                : u.avatar;
+            if (synced && synced.userId === u.id) {
+              return {
+                ...u,
+                avatar: nextAvatar,
+                coins: synced.coins,
+                earnedCoins: synced.earnedCoins,
+                totalCoinsGifted: synced.totalCoinsGifted,
+              };
+            }
+            if (isMe) {
+              return {
+                ...u,
+                avatar: nextAvatar,
+                coins: 0,
+                earnedCoins: 0,
+                totalCoinsGifted: 0,
+              };
+            }
+            return { ...u, avatar: nextAvatar };
+          });
         return {
-          ...res.state,
+          ...prev,
+          ...serverState,
           users: sanitizedUsers,
           videos: Array.from(mergedById.values()),
+          stories: Array.isArray(serverState.stories) ? serverState.stories : prev.stories || [],
+          chats: Array.isArray(serverState.chats) ? serverState.chats : prev.chats || [],
+          liveStreams: Array.isArray(serverState.liveStreams)
+            ? serverState.liveStreams
+            : prev.liveStreams || [],
+          giftTransactions: Array.isArray(serverState.giftTransactions)
+            ? serverState.giftTransactions
+            : prev.giftTransactions || [],
+          coinPurchases: Array.isArray(serverState.coinPurchases)
+            ? serverState.coinPurchases
+            : prev.coinPurchases || [],
+          cashOuts: Array.isArray(serverState.cashOuts) ? serverState.cashOuts : prev.cashOuts || [],
+          notifications: Array.isArray(serverState.notifications)
+            ? serverState.notifications
+            : prev.notifications || [],
+          reviews: Array.isArray(serverState.reviews) ? serverState.reviews : prev.reviews || [],
+          reports: Array.isArray(serverState.reports) ? serverState.reports : prev.reports || [],
+          enquiries: Array.isArray(serverState.enquiries) ? serverState.enquiries : prev.enquiries || [],
+          paymentReceipts: Array.isArray(serverState.paymentReceipts)
+            ? serverState.paymentReceipts
+            : prev.paymentReceipts || [],
+          analyticsEvents: Array.isArray(serverState.analyticsEvents)
+            ? serverState.analyticsEvents
+            : prev.analyticsEvents || [],
+          uploadedSounds: Array.isArray(serverState.uploadedSounds)
+            ? serverState.uploadedSounds
+            : prev.uploadedSounds || [],
           dataSaver:
             getSavedDataSaverChoice() ??
             prev.dataSaver ??
@@ -2760,11 +2805,12 @@ export default function App() {
         phone: mapped.phone || stripSyntheticPhoneEmail(mapped.email) || '',
       });
       setState((prev) => {
-        const existing = prev.users.find(
+        const prevUsers = Array.isArray(prev.users) ? prev.users : [];
+        const existing = prevUsers.find(
           (u) =>
-            u.id === mapped.id ||
-            (mapped.phone && u.phone === mapped.phone) ||
-            (mapped.email && u.email?.toLowerCase() === mapped.email.toLowerCase())
+            u?.id === mapped.id ||
+            (mapped.phone && u?.phone === mapped.phone) ||
+            (mapped.email && u?.email?.toLowerCase() === mapped.email.toLowerCase())
         );
         const synced = walletSyncedRef.current;
         const resolvedUser = existing
@@ -2800,8 +2846,8 @@ export default function App() {
           ...prev,
           currentUserId: resolvedUser.id,
           users: existing
-            ? prev.users.map((u) => (u.id === existing.id ? resolvedUser : u))
-            : [resolvedUser, ...prev.users],
+            ? prevUsers.map((u) => (u?.id === existing.id ? resolvedUser : u))
+            : [resolvedUser, ...prevUsers],
         };
       });
       void refreshUserWallet(session.user.id);
@@ -2863,9 +2909,34 @@ export default function App() {
     try {
       const res = await api.adminLogin(email, password);
       setAdminToken(res.adminToken);
-      const { state: serverState } = await api.bootstrap();
+      const bootRes = await api.bootstrap();
+      const serverState = bootRes?.state;
+      if (
+        !serverState ||
+        typeof serverState !== 'object' ||
+        !Array.isArray(serverState.users) ||
+        !Array.isArray(serverState.videos)
+      ) {
+        throw new Error('Unable to load admin state.');
+      }
       setState((prev) => ({
+        ...prev,
         ...serverState,
+        users: serverState.users,
+        videos: serverState.videos,
+        stories: Array.isArray(serverState.stories) ? serverState.stories : prev.stories || [],
+        chats: Array.isArray(serverState.chats) ? serverState.chats : prev.chats || [],
+        liveStreams: Array.isArray(serverState.liveStreams) ? serverState.liveStreams : prev.liveStreams || [],
+        giftTransactions: Array.isArray(serverState.giftTransactions) ? serverState.giftTransactions : prev.giftTransactions || [],
+        coinPurchases: Array.isArray(serverState.coinPurchases) ? serverState.coinPurchases : prev.coinPurchases || [],
+        cashOuts: Array.isArray(serverState.cashOuts) ? serverState.cashOuts : prev.cashOuts || [],
+        notifications: Array.isArray(serverState.notifications) ? serverState.notifications : prev.notifications || [],
+        reviews: Array.isArray(serverState.reviews) ? serverState.reviews : prev.reviews || [],
+        reports: Array.isArray(serverState.reports) ? serverState.reports : prev.reports || [],
+        enquiries: Array.isArray(serverState.enquiries) ? serverState.enquiries : prev.enquiries || [],
+        paymentReceipts: Array.isArray(serverState.paymentReceipts) ? serverState.paymentReceipts : prev.paymentReceipts || [],
+        analyticsEvents: Array.isArray(serverState.analyticsEvents) ? serverState.analyticsEvents : prev.analyticsEvents || [],
+        uploadedSounds: Array.isArray(serverState.uploadedSounds) ? serverState.uploadedSounds : prev.uploadedSounds || [],
         adminEmail: res.adminEmail,
         dataSaver: getSavedDataSaverChoice() ?? prev.dataSaver ?? false,
         tapToPlayVideos: prev.tapToPlayVideos ?? false,
@@ -2888,9 +2959,34 @@ export default function App() {
     try {
       const res = await api.adminClaim(email, password);
       setAdminToken(res.adminToken);
-      const { state: serverState } = await api.bootstrap();
+      const bootRes = await api.bootstrap();
+      const serverState = bootRes?.state;
+      if (
+        !serverState ||
+        typeof serverState !== 'object' ||
+        !Array.isArray(serverState.users) ||
+        !Array.isArray(serverState.videos)
+      ) {
+        throw new Error('Unable to load admin state.');
+      }
       setState((prev) => ({
+        ...prev,
         ...serverState,
+        users: serverState.users,
+        videos: serverState.videos,
+        stories: Array.isArray(serverState.stories) ? serverState.stories : prev.stories || [],
+        chats: Array.isArray(serverState.chats) ? serverState.chats : prev.chats || [],
+        liveStreams: Array.isArray(serverState.liveStreams) ? serverState.liveStreams : prev.liveStreams || [],
+        giftTransactions: Array.isArray(serverState.giftTransactions) ? serverState.giftTransactions : prev.giftTransactions || [],
+        coinPurchases: Array.isArray(serverState.coinPurchases) ? serverState.coinPurchases : prev.coinPurchases || [],
+        cashOuts: Array.isArray(serverState.cashOuts) ? serverState.cashOuts : prev.cashOuts || [],
+        notifications: Array.isArray(serverState.notifications) ? serverState.notifications : prev.notifications || [],
+        reviews: Array.isArray(serverState.reviews) ? serverState.reviews : prev.reviews || [],
+        reports: Array.isArray(serverState.reports) ? serverState.reports : prev.reports || [],
+        enquiries: Array.isArray(serverState.enquiries) ? serverState.enquiries : prev.enquiries || [],
+        paymentReceipts: Array.isArray(serverState.paymentReceipts) ? serverState.paymentReceipts : prev.paymentReceipts || [],
+        analyticsEvents: Array.isArray(serverState.analyticsEvents) ? serverState.analyticsEvents : prev.analyticsEvents || [],
+        uploadedSounds: Array.isArray(serverState.uploadedSounds) ? serverState.uploadedSounds : prev.uploadedSounds || [],
         adminEmail: res.adminEmail,
         dataSaver: getSavedDataSaverChoice() ?? prev.dataSaver ?? false,
         tapToPlayVideos: prev.tapToPlayVideos ?? false,

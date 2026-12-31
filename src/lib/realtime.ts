@@ -81,29 +81,60 @@ async function requestJson<T>(
         signal: options.signal || controller.signal,
       });
 
-      const data = (await res.json().catch(() => ({}))) as T & {
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const rawText = res.status === 204 ? '' : await res.text().catch(() => '');
+      let data = {} as T & {
         error?: string;
         canClaimFirstRun?: boolean;
       };
+      let jsonParseFailed = false;
+      if (rawText.trim()) {
+        try {
+          data = JSON.parse(rawText) as T & {
+            error?: string;
+            canClaimFirstRun?: boolean;
+          };
+        } catch {
+          jsonParseFailed = true;
+        }
+      }
       if (!res.ok) {
         const retryableStatus = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
         if (retryableStatus && attempt < maxAttempts) {
           await new Promise((resolve) => setTimeout(resolve, 900 * attempt));
           continue;
         }
-        const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+        const err = new Error(data?.error || `Request failed (${res.status})`) as Error & {
           status?: number;
           canClaimFirstRun?: boolean;
         };
         err.status = res.status;
-        err.canClaimFirstRun = data.canClaimFirstRun;
+        err.canClaimFirstRun = data?.canClaimFirstRun;
+        throw err;
+      }
+      if (
+        res.status !== 204 &&
+        (contentType.includes('text/html') ||
+          jsonParseFailed ||
+          (!data || typeof data !== 'object'))
+      ) {
+        const err = new Error('Unexpected non-JSON API response') as Error & {
+          status?: number;
+          noRetry?: boolean;
+        };
+        err.status = 502;
+        err.noRetry = contentType.includes('text/html');
         throw err;
       }
       return data;
     } catch (err) {
       lastError = err;
       const errStatus = (err as { status?: number })?.status;
-      if (typeof errStatus === 'number' && errStatus >= 400 && errStatus < 500 && errStatus !== 429) {
+      const noRetry = (err as { noRetry?: boolean })?.noRetry;
+      if (
+        noRetry ||
+        (typeof errStatus === 'number' && errStatus >= 400 && errStatus < 500 && errStatus !== 429)
+      ) {
         throw err;
       }
       if (attempt < maxAttempts) {
