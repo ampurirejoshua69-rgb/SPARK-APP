@@ -234,7 +234,6 @@ function configureMainActivityWebView() {
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
@@ -254,24 +253,24 @@ import android.webkit.WebView;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
 
 public class MainActivity extends BridgeActivity {
-    private static final long[] RETRY_BACKOFF_MS = new long[] { 2000L, 5000L, 10000L, 20000L };
-    private static final long SLOW_LOAD_WATCHDOG_MS = 35000L;
+    private static final long[] RETRY_BACKOFF_MS = new long[] { 2000L, 4000L };
+    private static final long STARTUP_OVERLAY_MAX_MS = 1200L;
     private static final String CACHE_PREFS_NAME = "spark_webview_cache_state";
     private static final String KEY_LAST_VERSION_CODE = "last_version_code";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private FrameLayout loadingOverlay;
     private int retryAttemptIndex = 0;
+    private boolean hasLoadedOnce = false;
     private boolean mainFrameErrorOccurred = false;
     private boolean awaitingNetworkRecovery = false;
     private Runnable pendingRetryRunnable;
-    private Runnable slowLoadWatchdogRunnable;
+    private Runnable startupHideRunnable;
     private ConnectivityManager connectivityManager;
     private ConnectivityManager.NetworkCallback networkCallback;
 
@@ -288,7 +287,7 @@ public class MainActivity extends BridgeActivity {
                 installLoadingOverlay(webView);
                 bridge.setWebViewClient(new SparkWebViewClient(bridge));
                 registerConnectivityRecovery(webView);
-                scheduleSlowLoadWatchdog(webView);
+                scheduleStartupOverlayAutoHide();
             }
         } catch (Exception ignored) {
             // Preserve startup even if OEM WebView omits optional settings
@@ -321,8 +320,7 @@ public class MainActivity extends BridgeActivity {
             SharedPreferences prefs = getSharedPreferences(CACHE_PREFS_NAME, Context.MODE_PRIVATE);
             long previousCode = prefs.getLong(KEY_LAST_VERSION_CODE, -1L);
             if (previousCode != currentCode) {
-                // Clear stale HTTP disk cache on APK update without clearing localStorage auth session
-                webView.clearCache(true);
+                // Record version upgrade without wiping cached offline video media
                 prefs.edit().putLong(KEY_LAST_VERSION_CODE, currentCode).apply();
             }
         } catch (Exception ignored) {
@@ -352,17 +350,6 @@ public class MainActivity extends BridgeActivity {
         logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
         centerBox.addView(logo);
 
-        ProgressBar spinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
-        int spinnerMarginPx = Math.round(20f * getResources().getDisplayMetrics().density);
-        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        spinnerParams.topMargin = spinnerMarginPx;
-        spinner.setLayoutParams(spinnerParams);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(Color.parseColor("#7C3AED")));
-        centerBox.addView(spinner);
-
         FrameLayout.LayoutParams centerParams = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -380,17 +367,10 @@ public class MainActivity extends BridgeActivity {
         );
     }
 
-    private void showLoadingOverlay() {
-        mainHandler.post(() -> {
-            if (loadingOverlay != null) {
-                loadingOverlay.setVisibility(View.VISIBLE);
-            }
-        });
-    }
-
     private void hideLoadingOverlay() {
+        cancelStartupOverlayAutoHide();
         mainHandler.post(() -> {
-            if (loadingOverlay != null) {
+            if (loadingOverlay != null && loadingOverlay.getVisibility() != View.GONE) {
                 loadingOverlay.setVisibility(View.GONE);
             }
         });
@@ -411,37 +391,38 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void cancelSlowLoadWatchdog() {
-        if (slowLoadWatchdogRunnable != null) {
-            mainHandler.removeCallbacks(slowLoadWatchdogRunnable);
-            slowLoadWatchdogRunnable = null;
+    private void cancelStartupOverlayAutoHide() {
+        if (startupHideRunnable != null) {
+            mainHandler.removeCallbacks(startupHideRunnable);
+            startupHideRunnable = null;
         }
     }
 
-    private void scheduleSlowLoadWatchdog(WebView webView) {
-        cancelSlowLoadWatchdog();
-        slowLoadWatchdogRunnable = () -> {
-            if (isFinishing() || isDestroyed()) return;
-            if (webView.getProgress() < 100 || mainFrameErrorOccurred) {
-                scheduleSilentRetry(webView);
-            }
+    private void scheduleStartupOverlayAutoHide() {
+        cancelStartupOverlayAutoHide();
+        startupHideRunnable = () -> {
+            startupHideRunnable = null;
+            hasLoadedOnce = true;
+            hideLoadingOverlay();
         };
-        mainHandler.postDelayed(slowLoadWatchdogRunnable, SLOW_LOAD_WATCHDOG_MS);
+        mainHandler.postDelayed(startupHideRunnable, STARTUP_OVERLAY_MAX_MS);
     }
 
-    private void scheduleSilentRetry(WebView webView) {
+    private void scheduleSilentColdStartRetry(WebView webView) {
+        if (hasLoadedOnce || retryAttemptIndex >= RETRY_BACKOFF_MS.length) {
+            hideLoadingOverlay();
+            return;
+        }
         awaitingNetworkRecovery = true;
-        showLoadingOverlay();
         cancelPendingRetry();
 
-        long delayMs = RETRY_BACKOFF_MS[Math.min(retryAttemptIndex, RETRY_BACKOFF_MS.length - 1)];
-        retryAttemptIndex = Math.min(retryAttemptIndex + 1, RETRY_BACKOFF_MS.length - 1);
+        long delayMs = RETRY_BACKOFF_MS[retryAttemptIndex];
+        retryAttemptIndex += 1;
 
         pendingRetryRunnable = () -> {
             pendingRetryRunnable = null;
-            if (isFinishing() || isDestroyed()) return;
+            if (isFinishing() || isDestroyed() || hasLoadedOnce) return;
             mainFrameErrorOccurred = false;
-            scheduleSlowLoadWatchdog(webView);
             webView.loadUrl(resolveAppEntryUrl());
         };
         mainHandler.postDelayed(pendingRetryRunnable, delayMs);
@@ -456,11 +437,10 @@ public class MainActivity extends BridgeActivity {
                 @Override
                 public void onAvailable(Network network) {
                     mainHandler.post(() -> {
-                        if (isFinishing() || isDestroyed() || !awaitingNetworkRecovery) return;
+                        if (isFinishing() || isDestroyed() || hasLoadedOnce || !awaitingNetworkRecovery) return;
                         cancelPendingRetry();
                         retryAttemptIndex = 0;
                         mainFrameErrorOccurred = false;
-                        scheduleSlowLoadWatchdog(webView);
                         webView.loadUrl(resolveAppEntryUrl());
                     });
                 }
@@ -474,7 +454,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onDestroy() {
         cancelPendingRetry();
-        cancelSlowLoadWatchdog();
+        cancelStartupOverlayAutoHide();
         if (connectivityManager != null && networkCallback != null) {
             try {
                 connectivityManager.unregisterNetworkCallback(networkCallback);
@@ -494,15 +474,29 @@ public class MainActivity extends BridgeActivity {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             mainFrameErrorOccurred = false;
-            scheduleSlowLoadWatchdog(view);
             super.onPageStarted(view, url, favicon);
+        }
+
+        @Override
+        public void onPageCommitVisible(WebView view, String url) {
+            super.onPageCommitVisible(view, url);
+            if (url != null && !"about:blank".equals(url) && !url.startsWith("data:")) {
+                hasLoadedOnce = true;
+                awaitingNetworkRecovery = false;
+                hideLoadingOverlay();
+            }
         }
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (request != null && request.isForMainFrame()) {
+                if (hasLoadedOnce) {
+                    // Never wipe out a live feed or show a blocking overlay when network fluctuates
+                    hideLoadingOverlay();
+                    return;
+                }
                 mainFrameErrorOccurred = true;
-                scheduleSilentRetry(view);
+                scheduleSilentColdStartRetry(view);
                 return;
             }
             super.onReceivedError(view, request, error);
@@ -515,8 +509,12 @@ public class MainActivity extends BridgeActivity {
             WebResourceResponse errorResponse
         ) {
             if (request != null && request.isForMainFrame() && errorResponse != null && errorResponse.getStatusCode() >= 500) {
+                if (hasLoadedOnce) {
+                    hideLoadingOverlay();
+                    return;
+                }
                 mainFrameErrorOccurred = true;
-                scheduleSilentRetry(view);
+                scheduleSilentColdStartRetry(view);
                 return;
             }
             super.onReceivedHttpError(view, request, errorResponse);
@@ -527,16 +525,14 @@ public class MainActivity extends BridgeActivity {
             super.onPageFinished(view, url);
             if (
                 !mainFrameErrorOccurred &&
-                view != null &&
-                view.getProgress() == 100 &&
                 url != null &&
                 !"about:blank".equals(url) &&
                 !url.startsWith("data:")
             ) {
+                hasLoadedOnce = true;
                 awaitingNetworkRecovery = false;
                 retryAttemptIndex = 0;
                 cancelPendingRetry();
-                cancelSlowLoadWatchdog();
                 hideLoadingOverlay();
             }
         }

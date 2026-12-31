@@ -7,78 +7,42 @@ import { SPARK_LOGO } from './data/seedData.ts';
 import { reportConnectionWeak } from './lib/friendlyErrors.ts';
 import { initNativeSystemUi, isNativeCapacitor } from './lib/nativePlatform.ts';
 
-const RECOVERY_BACKOFF_MS = [2000, 5000] as const;
-const MAX_AUTO_RETRIES = RECOVERY_BACKOFF_MS.length;
 const LAST_CRASH_STORAGE_KEY = 'spark_last_crash_v1';
 
 class SparkErrorBoundary extends React.Component<
   { children: React.ReactNode },
-  { hasError: boolean; retryKey: number; retryCount: number; retriesExhausted: boolean }
+  { hasError: boolean; retryKey: number; errorSummary: string }
 > {
-  private retryTimer: number | null = null;
-  private onlineBound = false;
-
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, retryKey: 0, retryCount: 0, retriesExhausted: false };
+    this.state = { hasError: false, retryKey: 0, errorSummary: '' };
   }
 
-  static getDerivedStateFromError(): { hasError: boolean } {
-    return { hasError: true };
+  static getDerivedStateFromError(error: Error): { hasError: boolean; errorSummary: string } {
+    return {
+      hasError: true,
+      errorSummary: String(error?.message || '').slice(0, 140),
+    };
   }
-
-  private handleOnline = () => {
-    if (this.state.hasError && !this.state.retriesExhausted) {
-      this.attemptSilentRecovery();
-    }
-  };
-
-  private attemptSilentRecovery = () => {
-    if (this.retryTimer !== null) {
-      window.clearTimeout(this.retryTimer);
-      this.retryTimer = null;
-    }
-    this.setState((prev) => ({
-      hasError: false,
-      retryKey: prev.retryKey + 1,
-      retryCount: prev.retryCount + 1,
-      retriesExhausted: false,
-    }));
-  };
 
   private handleManualRetry = () => {
-    if (this.retryTimer !== null) {
-      window.clearTimeout(this.retryTimer);
-      this.retryTimer = null;
-    }
     this.setState((prev) => ({
       hasError: false,
       retryKey: prev.retryKey + 1,
-      retryCount: 0,
-      retriesExhausted: false,
+      errorSummary: '',
     }));
   };
 
-  private scheduleSilentRecovery() {
-    if (typeof window === 'undefined') return;
-    if (this.state.retryCount >= MAX_AUTO_RETRIES) {
-      this.setState({ retriesExhausted: true });
-      return;
+  private handleResetCacheAndRetry = () => {
+    try {
+      // Clear only cached feed/UI snapshots; preserve auth session in Capacitor Preferences & Supabase
+      window.localStorage.removeItem('spark_cached_feed_v1');
+      window.localStorage.removeItem('spark_app_state_v1');
+    } catch {
+      // Ignore storage errors cleanly
     }
-    if (!this.onlineBound) {
-      window.addEventListener('online', this.handleOnline);
-      this.onlineBound = true;
-    }
-    if (this.retryTimer !== null) {
-      window.clearTimeout(this.retryTimer);
-    }
-    const delayMs =
-      RECOVERY_BACKOFF_MS[Math.min(this.state.retryCount, RECOVERY_BACKOFF_MS.length - 1)];
-    this.retryTimer = window.setTimeout(() => {
-      this.retryTimer = null;
-      this.attemptSilentRecovery();
-    }, delayMs);
-  }
+    this.handleManualRetry();
+  };
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error('[SPARK Render Error]', error, info.componentStack);
@@ -95,26 +59,13 @@ class SparkErrorBoundary extends React.Component<
     } catch {
       // Ignore storage errors cleanly
     }
-    this.scheduleSilentRecovery();
-  }
-
-  componentWillUnmount(): void {
-    if (typeof window === 'undefined') return;
-    if (this.retryTimer !== null) {
-      window.clearTimeout(this.retryTimer);
-      this.retryTimer = null;
-    }
-    if (this.onlineBound) {
-      window.removeEventListener('online', this.handleOnline);
-      this.onlineBound = false;
-    }
   }
 
   render() {
     if (this.state.hasError) {
       return (
-        <div className="relative min-h-dvh w-full bg-black overflow-hidden flex flex-col items-center justify-center px-6">
-          <div className="h-32 w-32 rounded-[28px] overflow-hidden bg-zinc-950 flex items-center justify-center">
+        <div className="relative min-h-dvh w-full bg-black overflow-hidden flex flex-col items-center justify-center px-6 text-center">
+          <div className="h-28 w-28 rounded-[26px] overflow-hidden bg-zinc-950 flex items-center justify-center">
             <img
               src={SPARK_LOGO}
               alt="SPARK"
@@ -125,19 +76,30 @@ class SparkErrorBoundary extends React.Component<
               }}
             />
           </div>
-          {this.state.retriesExhausted ? (
+          <p className="mt-5 text-sm font-semibold text-zinc-200">
+            Something interrupted Spark
+          </p>
+          <div className="mt-5 flex flex-col items-center gap-2.5 w-full max-w-[220px]">
             <button
               type="button"
               onClick={this.handleManualRetry}
-              className="mt-7 px-6 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-95 text-white text-sm font-semibold transition-all"
+              className="w-full min-h-[44px] px-6 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-95 text-white text-sm font-semibold transition-all"
             >
-              Try again
+              Open Spark
             </button>
-          ) : (
-            <div className="mt-6 h-1 w-24 rounded-full bg-zinc-900 overflow-hidden">
-              <div className="h-full w-1/2 rounded-full bg-[#7C3AED] animate-pulse" />
-            </div>
-          )}
+            <button
+              type="button"
+              onClick={this.handleResetCacheAndRetry}
+              className="w-full min-h-[38px] px-4 rounded-full bg-zinc-900 border border-zinc-800 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition-all"
+            >
+              Refresh cached feed
+            </button>
+          </div>
+          {this.state.errorSummary ? (
+            <p className="mt-4 max-w-xs text-[11px] text-zinc-600 break-words">
+              {this.state.errorSummary}
+            </p>
+          ) : null}
         </div>
       );
     }

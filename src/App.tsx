@@ -243,6 +243,7 @@ import { BackgroundUploadStack } from './components/BackgroundUploadStack';
 import { PushPromptModal } from './components/PushPromptModal';
 import { NamePromptModal } from './components/NamePromptModal';
 import { NotFoundPage } from './components/NotFoundPage';
+import { SectionErrorBoundary } from './components/SectionErrorBoundary';
 import {
   clearPendingSignupPushPrompt,
   disablePushNotificationsForUser,
@@ -2441,15 +2442,18 @@ export default function App() {
   const currentBlockedUserIds = currentUser?.blockedUserIds;
   const publicVideos = useMemo(() => {
     const blocked = new Set(currentBlockedUserIds || []);
-    const bannedIds = new Set(state.users.filter((u) => u.isBanned).map((u) => u.id));
-    return state.videos.filter(
-      (v) => !v.isHidden && !blocked.has(v.creatorId) && !bannedIds.has(v.creatorId)
+    const safeUsers = Array.isArray(state.users) ? state.users : [];
+    const safeVideos = Array.isArray(state.videos) ? state.videos : [];
+    const bannedIds = new Set(safeUsers.filter((u) => u && u.isBanned).map((u) => u.id));
+    return safeVideos.filter(
+      (v) => v && v.id && !v.isHidden && !blocked.has(v.creatorId) && !bannedIds.has(v.creatorId)
     );
   }, [state.videos, state.users, currentBlockedUserIds]);
 
   const publicUsers = useMemo(() => {
     const blocked = new Set(currentBlockedUserIds || []);
-    return state.users.filter((u) => !u.isBanned && !blocked.has(u.id));
+    const safeUsers = Array.isArray(state.users) ? state.users : [];
+    return safeUsers.filter((u) => u && u.id && !u.isBanned && !blocked.has(u.id));
   }, [state.users, currentBlockedUserIds]);
 
   const publicLiveStreams = useMemo(() => {
@@ -7264,18 +7268,21 @@ export default function App() {
 
         {/* Global floating upload stack stays visible when switching Discover, Inbox, Business, Me */}
         {backgroundUploads.length > 0 && activeTab !== 'home' && studioOverlay === 'none' && (
-          <BackgroundUploadStack
-            jobs={backgroundUploads}
-            positionClassName="left-3 sm:left-4 top-3"
-            onRetry={handleRetryBackgroundUpload}
-            onPause={handlePauseBackgroundUpload}
-            onResume={handleResumeBackgroundUpload}
-            onDismiss={handleDismissBackgroundUpload}
-            onOpenVideo={handleOpenUploadedVideo}
-          />
+          <SectionErrorBoundary silent label="Uploads">
+            <BackgroundUploadStack
+              jobs={backgroundUploads}
+              positionClassName="left-3 sm:left-4 top-3"
+              onRetry={handleRetryBackgroundUpload}
+              onPause={handlePauseBackgroundUpload}
+              onResume={handleResumeBackgroundUpload}
+              onDismiss={handleDismissBackgroundUpload}
+              onOpenVideo={handleOpenUploadedVideo}
+            />
+          </SectionErrorBoundary>
         )}
 
         {activeTab === 'home' && (
+          <SectionErrorBoundary label="Feed">
           <HomeFeed
             currentUser={currentUser}
             users={publicUsers}
@@ -7354,9 +7361,11 @@ export default function App() {
             tapToPlayVideos={tapToPlayVideos}
             isSplashVisible={showSplash}
           />
+          </SectionErrorBoundary>
         )}
 
         {activeTab === 'discover' && (
+          <SectionErrorBoundary label="Explore">
           <DiscoverView
             currentUser={currentUser}
             users={publicUsers}
@@ -7390,9 +7399,11 @@ export default function App() {
             onOpenStatus={(uid) => setStatusViewerUserId(uid)}
             dataSaver={dataSaver}
           />
+          </SectionErrorBoundary>
         )}
 
         {activeTab === 'create' && studioOverlay === 'none' && (
+          <SectionErrorBoundary label="Create">
           <CreateView
             currentUser={currentUser}
             userVideos={publicVideos.filter((v) => v.creatorId === currentUser.id)}
@@ -7405,9 +7416,11 @@ export default function App() {
             onStartLive={handleStartLive}
             dataSaver={dataSaver}
           />
+          </SectionErrorBoundary>
         )}
 
         {activeTab === 'chat' && (
+          <SectionErrorBoundary label="Inbox">
           <ChatView
             currentUser={currentUser}
             users={publicUsers}
@@ -7439,9 +7452,11 @@ export default function App() {
               setProfileModalUserId(userId);
             }}
           />
+          </SectionErrorBoundary>
         )}
 
         {activeTab === 'profile' && (
+          <SectionErrorBoundary label="Profile">
           <ProfileView
             currentUser={currentUser}
             videos={publicVideos}
@@ -7528,6 +7543,7 @@ export default function App() {
             }}
             onUploadStatusVideo={handleUploadStatusVideo}
           />
+          </SectionErrorBoundary>
         )}
       </main>
 

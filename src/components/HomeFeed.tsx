@@ -1002,6 +1002,17 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     );
     const lowBandwidth = dataSaver || isSlowNetworkConnection();
     warmFeedVideosBatch(list, idx, lowBandwidth ? 2 : 3, lowBandwidth);
+
+    // Also opportunistically cache the next video's compact 360p clip for offline TikTok-style playback
+    const nextVideo = list[idx + 1];
+    if (nextVideo?.isVideoFile && nextVideo.mediaUrl && !isImageMediaUrl(nextVideo.mediaUrl)) {
+      const nextCacheUrl =
+        getCloudinaryQualityVideoUrl(nextVideo.mediaUrl, '360p') ||
+        getVideoSourceForQuality(nextVideo, '360p');
+      if (nextCacheUrl && !nextCacheUrl.startsWith('blob:')) {
+        void cacheVideoForOfflinePlayback(nextCacheUrl);
+      }
+    }
   }, [feedTab, visibleVideoIdsKey, resolvedActiveId, dataSaver]);
 
   // Auto-append infinite feed cycles well before reaching bottom
@@ -1127,18 +1138,23 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
   const markCardUnavailableAndSkip = (cardId: string, rawUrl?: string) => {
     clearCardRecoveryTimers(cardId);
-    if (rawUrl) markMediaUrlBroken(rawUrl);
+    // On poor/slow networks do not permanently blacklist the URL so it can recover when signal returns
+    if (rawUrl && !isSlowNetworkConnection() && !isLikelyOffline()) {
+      markMediaUrlBroken(rawUrl);
+    }
     setRetryingIds((prev) => ({ ...prev, [cardId]: false }));
     setUnavailableIds((prev) => ({ ...prev, [cardId]: true }));
     onAnalyticsEventRef.current?.('playback_fail', getBaseVideoId(cardId));
 
-    // Auto-skip to next video after 3 seconds like TikTok if user is still on this card
-    autoSkipTimersRef.current[cardId] = window.setTimeout(() => {
-      delete autoSkipTimersRef.current[cardId];
-      if (activeVideoIdRef.current === cardId) {
-        scrollFeedBy(1);
-      }
-    }, 3000);
+    // Auto-skip only when network appears healthy; on weak/offline stay on the card so cached media or manual swipe works
+    if (!isSlowNetworkConnection() && !isLikelyOffline()) {
+      autoSkipTimersRef.current[cardId] = window.setTimeout(() => {
+        delete autoSkipTimersRef.current[cardId];
+        if (activeVideoIdRef.current === cardId) {
+          scrollFeedBy(1);
+        }
+      }, 3000);
+    }
   };
 
   const triggerVideoRetry = (
@@ -1189,8 +1205,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     }
 
     const attempt = (retryAttemptsRef.current[cardId] || 0) + 1;
-    // Stop permanently after 2 failed retries, show "Video unavailable", and skip after 3s
-    if (attempt > 2) {
+    const maxAttempts = isSlowNetworkConnection() ? 4 : 3;
+    if (attempt > maxAttempts) {
       markCardUnavailableAndSkip(cardId, rawUrl);
       return;
     }
@@ -1201,6 +1217,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       window.clearTimeout(retryTimersRef.current[cardId]);
     }
 
+    const delayMs = attempt === 1 ? 1000 : attempt === 2 ? 1800 : 3000;
     retryTimersRef.current[cardId] = window.setTimeout(() => {
       const elCheck = videoRefs.current[cardId];
       if (elCheck && (!elCheck.paused || elCheck.currentTime > 0 || elCheck.readyState >= 2)) {
@@ -1213,14 +1230,23 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         return;
       }
 
-      const currentSrc = retrySrcMap[cardId] || optimizedCurrent || ensureHttpsMediaUrl(rawUrl);
+      const rawSafeUrl = ensureHttpsMediaUrl(rawUrl);
+      const fallbackUrl = videoObj.fallbackMediaUrl
+        ? ensureHttpsMediaUrl(videoObj.fallbackMediaUrl)
+        : null;
+      const currentSrc =
+        cachedSrcMap[cardId] || retrySrcMap[cardId] || optimizedCurrent || rawSafeUrl;
       let nextSrc = currentSrc;
 
-      // Step down to optimized w_360 for Cloudinary URLs; never fall back to raw 1080p!
+      // Step cleanly across 360p Cloudinary -> fallbackMediaUrl -> direct HTTPS source before cache-busting
       if (optimized360Url && currentSrc !== optimized360Url && !currentSrc.includes('w_360')) {
         nextSrc = optimized360Url;
+      } else if (fallbackUrl && currentSrc !== fallbackUrl && attempt === 2) {
+        nextSrc = fallbackUrl;
+      } else if (rawSafeUrl && currentSrc !== rawSafeUrl && attempt === 3) {
+        nextSrc = rawSafeUrl;
       } else {
-        const baseForRetry = optimized360Url || optimizedCurrent || ensureHttpsMediaUrl(rawUrl);
+        const baseForRetry = optimized360Url || fallbackUrl || optimizedCurrent || rawSafeUrl;
         if (baseForRetry && !baseForRetry.startsWith('blob:') && !baseForRetry.startsWith('data:')) {
           const cleanBase = baseForRetry.replace(/([?&])_r=\d+(&?)/, (_, p1, p2) =>
             p2 ? p1 : ''
@@ -1253,7 +1279,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           // Ignore transient retry error
         }
       }
-    }, 1200);
+    }, delayMs);
   };
 
   // Watchdog: only recover if an active video stalls before loading initial frames for >18s
@@ -2673,9 +2699,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 cardQualityMap[video.id] || getPreferredVideoQuality(dataSaver, networkInfo);
               const qualitySrc = getVideoSourceForQuality(video, activeQuality);
               const activeSrc =
-                retrySrcMap[video.id] ||
                 cachedSrcMap[video.id] ||
                 getCachedVideoBlobUrlSync(qualitySrc) ||
+                retrySrcMap[video.id] ||
                 qualitySrc;
               const needsCloudinaryPoster =
                 !video.coverUrl && isActualVideo && isCloudinaryUrl(video.mediaUrl);
