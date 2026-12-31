@@ -1,5 +1,6 @@
 import type { AppState, CountryCode, User, UserRole } from '../types';
 import { isLikelyOffline } from './liteMode';
+import { isNativeCapacitor } from './nativePlatform';
 
 const AUTH_TOKEN_KEY = 'spark_auth_token';
 
@@ -250,9 +251,22 @@ class SparkRealtimeManager {
       return;
     }
 
+    if (
+      isNativeCapacitor() &&
+      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+    ) {
+      return;
+    }
+
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws`;
-    const ws = new WebSocket(wsUrl);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch {
+      this.ws = null;
+      return;
+    }
     this.ws = ws;
 
     ws.onopen = () => {
@@ -331,8 +345,8 @@ export async function requestBrowserNotifications(): Promise<NotificationPermiss
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
-  if (Notification.permission === 'granted') return 'granted';
   try {
+    if (Notification.permission === 'granted') return 'granted';
     return await Notification.requestPermission();
   } catch {
     return 'default';
@@ -341,8 +355,8 @@ export async function requestBrowserNotifications(): Promise<NotificationPermiss
 
 export function fireBrowserNotification(title: string, body: string): void {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission !== 'granted') return;
   try {
+    if (Notification.permission !== 'granted') return;
     new Notification(title, {
       body,
       icon: '/assets/aistudio/Screenshot_20261127-224100__1___1__22686f34.png',

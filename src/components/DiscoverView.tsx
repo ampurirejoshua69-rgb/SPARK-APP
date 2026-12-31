@@ -92,12 +92,15 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   const cleanQ = q.replace(/^@+/, '');
   const compactQ = cleanQ.replace(/\s+/g, '');
 
+  const myFollowingIds = Array.isArray(currentUser.followingIds) ? currentUser.followingIds : [];
+
   const matchesAccount = (u: User) => {
-    const nameLower = u.name.toLowerCase();
-    const handleLower = u.handle.toLowerCase();
+    const nameLower = (u.name || '').toLowerCase();
+    const handleLower = (u.handle || '').toLowerCase();
     const handleBare = handleLower.replace(/^@+/, '');
-    const servicesText = (u.services || [])
-      .map((s) => `${s.title} ${s.description}`)
+    const skills = Array.isArray(u.skills) ? u.skills : [];
+    const servicesText = (Array.isArray(u.services) ? u.services : [])
+      .map((s) => `${s?.title || ''} ${s?.description || ''}`)
       .join(' ')
       .toLowerCase();
     const locationText = `${u.country || ''} ${u.businessLocation || ''}`.toLowerCase();
@@ -108,8 +111,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       handleLower.includes(q) ||
       handleBare.includes(cleanQ) ||
       handleBare.includes(compactQ) ||
-      u.skills.some((s) => s.toLowerCase().includes(cleanQ)) ||
-      u.bio.toLowerCase().includes(cleanQ) ||
+      skills.some((s) => (s || '').toLowerCase().includes(cleanQ)) ||
+      (u.bio || '').toLowerCase().includes(cleanQ) ||
       (u.businessDescription || '').toLowerCase().includes(cleanQ) ||
       servicesText.includes(cleanQ) ||
       locationText.includes(cleanQ)
@@ -150,8 +153,8 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   const filteredBusinesses = rankUsersByCountry(
     filteredAccounts.filter(
       (u) =>
-        u.skills.length > 0 ||
-        (u.services && u.services.length > 0) ||
+        (Array.isArray(u.skills) && u.skills.length > 0) ||
+        (Array.isArray(u.services) && u.services.length > 0) ||
         Boolean(u.businessDescription) ||
         u.role === 'creator'
     )
@@ -167,12 +170,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       if (!matchesCategory) return false;
       if (!q) return true;
       const creator = users.find((u) => u.id === v.creatorId);
+      const hashtags = Array.isArray(v.hashtags) ? v.hashtags : [];
       return (
-        v.caption.toLowerCase().includes(q) ||
-        v.title.toLowerCase().includes(q) ||
-        v.soundName.toLowerCase().includes(q) ||
-        v.category.toLowerCase().includes(q) ||
-        v.hashtags.some((h) => h.toLowerCase().includes(q)) ||
+        (v.caption || '').toLowerCase().includes(q) ||
+        (v.title || '').toLowerCase().includes(q) ||
+        (v.soundName || '').toLowerCase().includes(q) ||
+        (v.category || '').toLowerCase().includes(q) ||
+        hashtags.some((h) => (h || '').toLowerCase().includes(q)) ||
         (creator ? matchesAccount(creator) : false)
       );
     })
@@ -214,12 +218,14 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
 
   const recommendedAccounts = rankUsersByCountry(
     searchableAccounts.filter(
-      (u) => u.id !== currentUser.id && !currentUser.followingIds.includes(u.id)
+      (u) => u.id !== currentUser.id && !myFollowingIds.includes(u.id)
     )
   ).slice(0, 6);
 
   const getPrimaryCategoryForUser = (u: User) =>
-    u.skills[0] || (u.services && u.services[0]?.title) || (u.role === 'creator' ? 'Creator & Business' : 'Member');
+    (Array.isArray(u.skills) ? u.skills[0] : undefined) ||
+    (Array.isArray(u.services) && u.services[0]?.title) ||
+    (u.role === 'creator' ? 'Creator & Business' : 'Member');
 
   const renderUserCard = (creator: User) => {
     const hasRealRating = (creator.verifiedJobsCount || 0) > 0 || creator.reviewsCount > 0;
@@ -273,7 +279,9 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               {creator.handle} · {getPrimaryCategoryForUser(creator)} · {creator.businessLocation || creator.country}
             </p>
             <p className="text-[11px] text-[#A78BFA] font-medium mt-1 truncate">
-              {creator.skills.length > 0 ? creator.skills.join(' · ') : creator.bio}
+              {Array.isArray(creator.skills) && creator.skills.length > 0
+                ? creator.skills.join(' · ')
+                : creator.bio || ''}
             </p>
           </div>
         </button>
@@ -801,7 +809,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                           </span>
                           <span className="flex items-center gap-1 tabular-nums shrink-0">
                             <Heart className="h-3 w-3" />
-                            {vid.likesCount.toLocaleString()}
+                            {(vid.likesCount ?? 0).toLocaleString()}
                           </span>
                         </div>
                       </div>

@@ -578,20 +578,26 @@ export default function App() {
           setActiveTab('home');
         }
       };
-      CapacitorApp.getLaunchUrl()
-        .then((res) => applyNativeUrl(res?.url))
-        .catch(() => {});
-      CapacitorApp.addListener('appUrlOpen', (event) => {
-        applyNativeUrl(event?.url);
-      })
-        .then((handle) => {
-          if (disposed) {
-            void handle.remove();
-          } else {
-            urlListenerHandle = handle;
-          }
-        })
-        .catch(() => {});
+      try {
+        Promise.resolve(CapacitorApp.getLaunchUrl())
+          .then((res) => applyNativeUrl(res?.url))
+          .catch(() => {});
+        Promise.resolve(
+          CapacitorApp.addListener('appUrlOpen', (event) => {
+            applyNativeUrl(event?.url);
+          })
+        )
+          .then((handle) => {
+            if (disposed) {
+              void handle.remove().catch(() => {});
+            } else {
+              urlListenerHandle = handle;
+            }
+          })
+          .catch(() => {});
+      } catch {
+        // Ignore native deep-link plugin errors cleanly
+      }
     }
 
     return () => {
@@ -634,7 +640,16 @@ export default function App() {
   const hydrateFromServer = async () => {
     try {
       const res = await api.bootstrap();
-      const { state: serverState, userToken } = res;
+      const serverState = res?.state;
+      const userToken = res?.userToken;
+      if (
+        !serverState ||
+        typeof serverState !== 'object' ||
+        !Array.isArray(serverState.users) ||
+        !Array.isArray(serverState.videos)
+      ) {
+        return;
+      }
       if (userToken && serverState.currentUserId && getAuthToken() !== userToken) {
         setAuthToken(userToken);
       } else if (
@@ -648,41 +663,72 @@ export default function App() {
         setAuthToken(null);
       }
       const seenUserIds = new Set<string>();
-      const uniqueUsers = (serverState.users || [])
+      const uniqueUsers = serverState.users
         .filter((u) => {
           if (!u?.id || seenUserIds.has(u.id)) return false;
           seenUserIds.add(u.id);
           return true;
         })
         .map((u) => {
+          const normalizedBase: User = {
+            ...u,
+            name: typeof u.name === 'string' && u.name.trim() ? u.name : 'SPARK User',
+            handle: typeof u.handle === 'string' && u.handle.trim() ? u.handle : '@sparkuser',
+            bio: typeof u.bio === 'string' ? u.bio : '',
+            skills: Array.isArray(u.skills) ? u.skills : [],
+            followersCount:
+              typeof u.followersCount === 'number' && Number.isFinite(u.followersCount)
+                ? u.followersCount
+                : 0,
+            followingIds: Array.isArray(u.followingIds) ? u.followingIds : [],
+            savedVideoIds: Array.isArray(u.savedVideoIds) ? u.savedVideoIds : [],
+            blockedUserIds: Array.isArray(u.blockedUserIds) ? u.blockedUserIds : [],
+          };
           const synced = walletSyncedRef.current;
-          if (synced && synced.userId === u.id) {
+          if (synced && synced.userId === normalizedBase.id) {
             return {
-              ...u,
+              ...normalizedBase,
               coins: synced.coins,
               earnedCoins: synced.earnedCoins,
               totalCoinsGifted: synced.totalCoinsGifted,
             };
           }
-          if (u.id === serverState.currentUserId) {
+          if (normalizedBase.id === serverState.currentUserId) {
             return {
-              ...u,
+              ...normalizedBase,
               coins: 0,
               earnedCoins: 0,
               totalCoinsGifted: 0,
             };
           }
-          return u;
+          return normalizedBase;
         });
       const seenVideoIds = new Set<string>();
-      const uniqueVideos = (serverState.videos || []).filter((v) => {
-        if (!v?.id || seenVideoIds.has(v.id)) return false;
-        seenVideoIds.add(v.id);
-        return true;
-      });
+      const uniqueVideos = serverState.videos
+        .filter((v) => {
+          if (!v?.id || seenVideoIds.has(v.id)) return false;
+          seenVideoIds.add(v.id);
+          return true;
+        })
+        .map((v) => ({
+          ...v,
+          title: typeof v.title === 'string' ? v.title : '',
+          caption: typeof v.caption === 'string' ? v.caption : '',
+          category: (typeof v.category === 'string' && v.category ? v.category : 'Entertainment') as VideoPost['category'],
+          soundName: typeof v.soundName === 'string' ? v.soundName : 'Original sound',
+          hashtags: Array.isArray(v.hashtags) ? v.hashtags : [],
+          comments: Array.isArray(v.comments) ? v.comments : [],
+          likesCount:
+            typeof v.likesCount === 'number' && Number.isFinite(v.likesCount) ? v.likesCount : 0,
+          viewsCount:
+            typeof v.viewsCount === 'number' && Number.isFinite(v.viewsCount) ? v.viewsCount : 0,
+          sharesCount:
+            typeof v.sharesCount === 'number' && Number.isFinite(v.sharesCount) ? v.sharesCount : 0,
+          repostedByIds: Array.isArray(v.repostedByIds) ? v.repostedByIds : [],
+        }));
       setState((prev) => {
         const mergedById = new Map<string, VideoPost>();
-        for (const v of prev.videos) {
+        for (const v of Array.isArray(prev.videos) ? prev.videos : []) {
           if (v?.id) mergedById.set(v.id, v);
         }
         for (const v of uniqueVideos) {
@@ -690,10 +736,12 @@ export default function App() {
             mergedById.set(v.id, v);
           }
         }
-        const prevById = new Map(prev.users.map((pu) => [pu.id, pu]));
+        const prevUsers = Array.isArray(prev.users) ? prev.users : [];
+        const prevById = new Map(prevUsers.map((pu) => [pu.id, pu]));
         const mergedUsersMap = new Map<string, User>();
         for (const u of uniqueUsers) {
           const prevUser = prevById.get(u.id);
+          const prevFollowing = Array.isArray(prevUser?.followingIds) ? prevUser.followingIds : [];
           mergedUsersMap.set(
             u.id,
             prevUser
@@ -701,13 +749,12 @@ export default function App() {
                   ...u,
                   followersCount: Math.max(u.followersCount ?? 0, prevUser.followersCount ?? 0),
                   isVerified: Boolean(u.isVerified) || Boolean(prevUser.isVerified),
-                  followingIds:
-                    prevUser.followingIds.length > 0 ? prevUser.followingIds : u.followingIds,
+                  followingIds: prevFollowing.length > 0 ? prevFollowing : u.followingIds,
                 }
               : u
           );
         }
-        for (const prevUser of prev.users) {
+        for (const prevUser of prevUsers) {
           if (!mergedUsersMap.has(prevUser.id)) {
             mergedUsersMap.set(prevUser.id, prevUser);
           }
@@ -720,10 +767,38 @@ export default function App() {
             ? prev.currentUserId
             : null);
         return {
+          ...prev,
           ...serverState,
           currentUserId: preservedUserId,
           users: Array.from(mergedUsersMap.values()),
           videos: mergedVideos,
+          stories: Array.isArray(serverState.stories) ? serverState.stories : prev.stories || [],
+          chats: Array.isArray(serverState.chats) ? serverState.chats : prev.chats || [],
+          liveStreams: Array.isArray(serverState.liveStreams)
+            ? serverState.liveStreams
+            : prev.liveStreams || [],
+          giftTransactions: Array.isArray(serverState.giftTransactions)
+            ? serverState.giftTransactions
+            : prev.giftTransactions || [],
+          coinPurchases: Array.isArray(serverState.coinPurchases)
+            ? serverState.coinPurchases
+            : prev.coinPurchases || [],
+          cashOuts: Array.isArray(serverState.cashOuts) ? serverState.cashOuts : prev.cashOuts || [],
+          notifications: Array.isArray(serverState.notifications)
+            ? serverState.notifications
+            : prev.notifications || [],
+          reviews: Array.isArray(serverState.reviews) ? serverState.reviews : prev.reviews || [],
+          reports: Array.isArray(serverState.reports) ? serverState.reports : prev.reports || [],
+          enquiries: Array.isArray(serverState.enquiries) ? serverState.enquiries : prev.enquiries || [],
+          paymentReceipts: Array.isArray(serverState.paymentReceipts)
+            ? serverState.paymentReceipts
+            : prev.paymentReceipts || [],
+          analyticsEvents: Array.isArray(serverState.analyticsEvents)
+            ? serverState.analyticsEvents
+            : prev.analyticsEvents || [],
+          uploadedSounds: Array.isArray(serverState.uploadedSounds)
+            ? serverState.uploadedSounds
+            : prev.uploadedSounds || [],
           dataSaver:
             getSavedDataSaverChoice() ??
             prev.dataSaver ??
@@ -1547,7 +1622,9 @@ export default function App() {
           videos: prev.videos.filter((v) => v.id !== videoId),
           users: prev.users.map((u) => ({
             ...u,
-            savedVideoIds: u.savedVideoIds.filter((id) => id !== videoId),
+            savedVideoIds: (Array.isArray(u.savedVideoIds) ? u.savedVideoIds : []).filter(
+              (id) => id !== videoId
+            ),
           })),
           reports: prev.reports.filter((r) => r.targetId !== videoId),
         }));
@@ -1604,11 +1681,12 @@ export default function App() {
         if (!videoId || !comment?.id) return;
         setState((prev) => ({
           ...prev,
-          videos: prev.videos.map((v) =>
-            v.id === videoId && !v.comments.some((c) => c.id === comment.id)
-              ? { ...v, comments: [...v.comments, comment] }
-              : v
-          ),
+          videos: prev.videos.map((v) => {
+            const comments = Array.isArray(v.comments) ? v.comments : [];
+            return v.id === videoId && !comments.some((c) => c.id === comment.id)
+              ? { ...v, comments: [...comments, comment] }
+              : v;
+          }),
         }));
         return;
       }
@@ -1620,7 +1698,12 @@ export default function App() {
           ...prev,
           videos: prev.videos.map((v) =>
             v.id === videoId
-              ? { ...v, comments: v.comments.filter((c) => c.id !== commentId) }
+              ? {
+                  ...v,
+                  comments: (Array.isArray(v.comments) ? v.comments : []).filter(
+                    (c) => c.id !== commentId
+                  ),
+                }
               : v
           ),
         }));
@@ -2371,12 +2454,16 @@ export default function App() {
 
   const publicLiveStreams = useMemo(() => {
     const blocked = new Set(currentBlockedUserIds || []);
-    return state.liveStreams.filter((l) => !blocked.has(l.creatorId));
+    return (Array.isArray(state.liveStreams) ? state.liveStreams : []).filter(
+      (l) => l && !blocked.has(l.creatorId)
+    );
   }, [state.liveStreams, currentBlockedUserIds]);
 
   const publicStories = useMemo(() => {
     const blocked = new Set(currentBlockedUserIds || []);
-    return state.stories.filter((s) => !blocked.has(s.creatorId));
+    return (Array.isArray(state.stories) ? state.stories : []).filter(
+      (s) => s && !blocked.has(s.creatorId)
+    );
   }, [state.stories, currentBlockedUserIds]);
 
   const activeStatusVideos = useMemo(() => {
@@ -2423,19 +2510,22 @@ export default function App() {
     return () => window.removeEventListener('error', onErr);
   }, []);
 
+  const safeNotifications = Array.isArray(state.notifications) ? state.notifications : [];
+  const safeChats = Array.isArray(state.chats) ? state.chats : [];
   const unreadMessageNotifsCount =
     currentUser?.notificationPrefs?.masterEnabled === false
       ? 0
-      : state.notifications.filter((n) => !n.read && n.type === 'message').length;
+      : safeNotifications.filter((n) => n && !n.read && n.type === 'message').length;
   const unreadChatsCount = Math.max(
-    state.chats.reduce((sum, c) => sum + c.unreadCount, 0),
+    safeChats.reduce((sum, c) => sum + (c?.unreadCount ?? 0), 0),
     unreadMessageNotifsCount
   );
   const unreadNotificationsCount =
     currentUser?.notificationPrefs?.masterEnabled === false
       ? 0
-      : state.notifications.filter(
+      : safeNotifications.filter(
           (n) =>
+            n &&
             !n.read &&
             n.actorId !== currentUser?.id &&
             isNotificationAllowedByPrefs(n, currentUser?.notificationPrefs)
@@ -2887,7 +2977,9 @@ export default function App() {
           videos: prev.videos.filter((v) => v.id !== videoId),
           users: prev.users.map((u) => ({
             ...u,
-            savedVideoIds: u.savedVideoIds.filter((id) => id !== videoId),
+            savedVideoIds: (Array.isArray(u.savedVideoIds) ? u.savedVideoIds : []).filter(
+              (id) => id !== videoId
+            ),
           })),
           reports: prev.reports.filter((r) => r.targetId !== videoId),
         }));
@@ -3038,11 +3130,12 @@ export default function App() {
     const savedComment = res.comment;
     setState((prev) => ({
       ...prev,
-      videos: prev.videos.map((v) =>
-        v.id === videoId && !v.comments.some((c) => c.id === savedComment.id)
-          ? { ...v, comments: [...v.comments, savedComment] }
-          : v
-      ),
+      videos: prev.videos.map((v) => {
+        const comments = Array.isArray(v.comments) ? v.comments : [];
+        return v.id === videoId && !comments.some((c) => c.id === savedComment.id)
+          ? { ...v, comments: [...comments, savedComment] }
+          : v;
+      }),
     }));
 
     if (replyOptions) {
@@ -3106,7 +3199,7 @@ export default function App() {
         v.id === videoId
           ? {
               ...v,
-              comments: v.comments.map((c) =>
+              comments: (Array.isArray(v.comments) ? v.comments : []).map((c) =>
                 c.id === commentId
                   ? { ...c, likedByMe: nextLiked, likesCount: nextCount }
                   : c
@@ -3124,7 +3217,7 @@ export default function App() {
           v.id === videoId
             ? {
                 ...v,
-                comments: v.comments.map((c) =>
+                comments: (Array.isArray(v.comments) ? v.comments : []).map((c) =>
                   c.id === commentId
                     ? { ...c, likedByMe: prevLiked, likesCount: prevCount }
                     : c
@@ -3143,7 +3236,7 @@ export default function App() {
         v.id === videoId
           ? {
               ...v,
-              comments: v.comments.map((c) =>
+              comments: (Array.isArray(v.comments) ? v.comments : []).map((c) =>
                 c.id === commentId
                   ? {
                       ...c,
@@ -3183,7 +3276,7 @@ export default function App() {
         if (res.softDeleted) {
           return {
             ...v,
-            comments: v.comments.map((c) =>
+            comments: (Array.isArray(v.comments) ? v.comments : []).map((c) =>
               c.id === commentId
                 ? {
                     ...c,
@@ -3198,7 +3291,9 @@ export default function App() {
         }
         return {
           ...v,
-          comments: v.comments.filter((c) => c.id !== commentId),
+          comments: (Array.isArray(v.comments) ? v.comments : []).filter(
+            (c) => c.id !== commentId
+          ),
         };
       }),
     }));
@@ -3241,7 +3336,9 @@ export default function App() {
         videos: prev.videos.filter((v) => v.id !== videoId),
         users: prev.users.map((u) => ({
           ...u,
-          savedVideoIds: u.savedVideoIds.filter((id) => id !== videoId),
+          savedVideoIds: (Array.isArray(u.savedVideoIds) ? u.savedVideoIds : []).filter(
+            (id) => id !== videoId
+          ),
         })),
       }));
       return true;
@@ -3490,12 +3587,13 @@ export default function App() {
       ...prev,
       users: prev.users.map((u) => {
         if (u.id !== currentUser.id) return u;
-        const alreadySaved = u.savedVideoIds.includes(videoId);
+        const savedIds = Array.isArray(u.savedVideoIds) ? u.savedVideoIds : [];
+        const alreadySaved = savedIds.includes(videoId);
         return {
           ...u,
           savedVideoIds: alreadySaved
-            ? u.savedVideoIds.filter((id) => id !== videoId)
-            : [videoId, ...u.savedVideoIds],
+            ? savedIds.filter((id) => id !== videoId)
+            : [videoId, ...savedIds],
         };
       }),
     }));
@@ -3763,27 +3861,31 @@ export default function App() {
   const handleToggleFollow = (creatorId: string) => {
     if (!currentUser || creatorId === currentUser.id) return;
     const meNow = usersRef.current.find((u) => u.id === currentUser.id);
-    const wasFollowing = Boolean(meNow?.followingIds.includes(creatorId));
+    const wasFollowing = Boolean(
+      (Array.isArray(meNow?.followingIds) ? meNow.followingIds : []).includes(creatorId)
+    );
 
     setState((prev) => {
       const me = prev.users.find((u) => u.id === currentUser.id);
       if (!me) return prev;
-      const isFollowing = me.followingIds.includes(creatorId);
+      const meFollowing = Array.isArray(me.followingIds) ? me.followingIds : [];
+      const isFollowing = meFollowing.includes(creatorId);
       return {
         ...prev,
         users: prev.users.map((u) => {
           if (u.id === currentUser.id) {
+            const curFollowing = Array.isArray(u.followingIds) ? u.followingIds : [];
             return {
               ...u,
               followingIds: isFollowing
-                ? u.followingIds.filter((id) => id !== creatorId)
-                : [...u.followingIds, creatorId],
+                ? curFollowing.filter((id) => id !== creatorId)
+                : [...curFollowing, creatorId],
             };
           }
           if (u.id === creatorId) {
             const nextCount = isFollowing
-              ? Math.max(0, u.followersCount - 1)
-              : u.followersCount + 1;
+              ? Math.max(0, (u.followersCount ?? 0) - 1)
+              : (u.followersCount ?? 0) + 1;
             return {
               ...u,
               followersCount: nextCount,
@@ -3804,17 +3906,18 @@ export default function App() {
           ...prev,
           users: prev.users.map((u) => {
             if (u.id === currentUser.id) {
+              const curFollowing = Array.isArray(u.followingIds) ? u.followingIds : [];
               return {
                 ...u,
                 followingIds: wasFollowing
-                  ? Array.from(new Set([...u.followingIds, creatorId]))
-                  : u.followingIds.filter((id) => id !== creatorId),
+                  ? Array.from(new Set([...curFollowing, creatorId]))
+                  : curFollowing.filter((id) => id !== creatorId),
               };
             }
             if (u.id === creatorId) {
               const reverted = wasFollowing
-                ? u.followersCount + 1
-                : Math.max(0, u.followersCount - 1);
+                ? (u.followersCount ?? 0) + 1
+                : Math.max(0, (u.followersCount ?? 0) - 1);
               return {
                 ...u,
                 followersCount: reverted,
@@ -3830,11 +3933,12 @@ export default function App() {
         ...prev,
         users: prev.users.map((u) => {
           if (u.id === currentUser.id) {
+            const curFollowing = Array.isArray(u.followingIds) ? u.followingIds : [];
             return {
               ...u,
               followingIds: res.following
-                ? Array.from(new Set([...u.followingIds, creatorId]))
-                : u.followingIds.filter((id) => id !== creatorId),
+                ? Array.from(new Set([...curFollowing, creatorId]))
+                : curFollowing.filter((id) => id !== creatorId),
             };
           }
           if (u.id === creatorId) {
@@ -3992,8 +4096,12 @@ export default function App() {
               ...u,
               blockedUserIds: nextBlocked,
               followingIds: currentlyBlocked
-                ? u.followingIds
-                : u.followingIds.filter((id) => id !== targetId),
+                ? Array.isArray(u.followingIds)
+                  ? u.followingIds
+                  : []
+                : (Array.isArray(u.followingIds) ? u.followingIds : []).filter(
+                    (id) => id !== targetId
+                  ),
             }
           : u
       ),
@@ -4021,9 +4129,9 @@ export default function App() {
             u.id === currentUser.id
               ? {
                   ...u,
-                  blockedUserIds: res.blockedUserIds,
-                  followingIds: u.followingIds.filter(
-                    (id) => !res.blockedUserIds.includes(id)
+                  blockedUserIds: Array.isArray(res.blockedUserIds) ? res.blockedUserIds : [],
+                  followingIds: (Array.isArray(u.followingIds) ? u.followingIds : []).filter(
+                    (id) => !(Array.isArray(res.blockedUserIds) ? res.blockedUserIds : []).includes(id)
                   ),
                 }
               : u
@@ -4821,7 +4929,14 @@ export default function App() {
   }, [currentUser, navigateFromPushData]);
 
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    if (
+      isNativeCapacitor() ||
+      typeof navigator === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      typeof navigator.serviceWorker?.addEventListener !== 'function'
+    ) {
+      return;
+    }
     const handleSwMessage = (event: MessageEvent) => {
       const msg = event.data as { type?: string; payload?: Record<string, unknown> } | null;
       if (msg?.type === 'SPARK_PUSH_NAVIGATE' && msg.payload) {
@@ -4833,9 +4948,17 @@ export default function App() {
         navigateFromPushData(navPayload);
       }
     };
-    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    try {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    } catch {
+      return;
+    }
     return () => {
-      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      try {
+        navigator.serviceWorker?.removeEventListener?.('message', handleSwMessage);
+      } catch {
+        // Ignore cleanup errors on restricted WebViews
+      }
     };
   }, [navigateFromPushData]);
 
@@ -6175,7 +6298,8 @@ export default function App() {
       ...prev,
       liveStreams: prev.liveStreams.map((l) => {
         if (l.id !== liveId) return l;
-        if (l.comments.some((c) => c.id === id)) return l;
+        const existingComments = Array.isArray(l.comments) ? l.comments : [];
+        if (existingComments.some((c) => c.id === id)) return l;
         const role: LiveComment['role'] =
           l.creatorId === currentUser.id
             ? 'host'
@@ -6192,7 +6316,7 @@ export default function App() {
         };
         return {
           ...l,
-          comments: [...l.comments, newComment],
+          comments: [...existingComments, newComment],
         };
       }),
     }));
@@ -6209,8 +6333,9 @@ export default function App() {
       ...prev,
       liveStreams: prev.liveStreams.map((l) => {
         if (l.id !== liveId) return l;
+        const existingComments = Array.isArray(l.comments) ? l.comments : [];
         const found = commentId
-          ? l.comments.find((c) => c.id === commentId) || commentObj || null
+          ? existingComments.find((c) => c.id === commentId) || commentObj || null
           : null;
         const nextPinned =
           !commentId || l.pinnedComment?.id === commentId ? null : found;
@@ -6401,7 +6526,7 @@ export default function App() {
               roseGoalCount:
                 gift.id === 'rose' ? (l.roseGoalCount || 0) + 1 : l.roseGoalCount,
               comments: [
-                ...l.comments,
+                ...(Array.isArray(l.comments) ? l.comments : []),
                 {
                   id: `lc-gift-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                   userName: `Lv.${gifterLv} ${currentUser.name}`,
@@ -6514,7 +6639,7 @@ export default function App() {
               roseGoalCount:
                 gift.id === 'rose' ? (l.roseGoalCount || 0) + 1 : l.roseGoalCount,
               comments: [
-                ...l.comments,
+                ...(Array.isArray(l.comments) ? l.comments : []),
                 {
                   id: `lc-gift-${payment.txRef}`,
                   userId: currentUser.id,
@@ -7051,7 +7176,7 @@ export default function App() {
                   Live Coins
                 </span>
                 <span className="font-mono text-xs font-bold text-amber-300 tabular-nums">
-                  {currentUser.coins.toLocaleString()}
+                  {(currentUser.coins ?? 0).toLocaleString()}
                 </span>
               </button>
             )}
@@ -7321,7 +7446,9 @@ export default function App() {
             currentUser={currentUser}
             videos={publicVideos}
             allUsers={state.users}
-            cashOuts={state.cashOuts.filter((c) => c.userId === currentUser.id)}
+            cashOuts={(Array.isArray(state.cashOuts) ? state.cashOuts : []).filter(
+              (c) => c && c.userId === currentUser.id
+            )}
             enquiries={state.enquiries || []}
             paymentReceipts={state.paymentReceipts || []}
             isAdmin={isAdmin}

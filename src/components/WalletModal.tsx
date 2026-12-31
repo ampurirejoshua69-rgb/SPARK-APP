@@ -268,7 +268,7 @@ export const WalletModal: React.FC<WalletModalProps> = ({
                         }`}
                       >
                         {isIncoming ? '+' : ''}
-                        {rcpt.amountLocal.toLocaleString()} {rcpt.currency}
+                        {(rcpt.amountLocal ?? 0).toLocaleString()} {rcpt.currency}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-zinc-400">

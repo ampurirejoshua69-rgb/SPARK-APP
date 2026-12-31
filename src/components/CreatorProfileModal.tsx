@@ -87,7 +87,8 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
     setShowReportPicker(false);
   }, [creator.id, initialTab]);
 
-  const isFollowing = currentUser.followingIds.includes(creator.id);
+  const isFollowing = (Array.isArray(currentUser.followingIds) ? currentUser.followingIds : []).includes(creator.id);
+  const creatorSkills = Array.isArray(creator.skills) ? creator.skills : [];
   const isMe = currentUser.id === creator.id;
   const seenCreatorVidIds = new Set<string>();
   const creatorVideos = videos.filter((v) => {
@@ -332,7 +333,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                     About This BUSINESS
                   </h3>
                   <span className="text-[11px] font-semibold text-zinc-400">
-                    {creator.skills.join(' · ')}
+                    {creatorSkills.join(' · ')}
                   </span>
                 </div>
                 <p className="text-sm text-zinc-200 leading-relaxed whitespace-pre-wrap">
@@ -537,13 +538,13 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                 <p className="mt-4 text-sm text-zinc-300 leading-relaxed max-w-md">{creator.bio}</p>
 
                 {/* Skills */}
-                {creator.skills.length > 0 && (
+                {creatorSkills.length > 0 && (
                   <div className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-zinc-400">
                     <span className="font-semibold text-zinc-200">Skills:</span>
-                    {creator.skills.map((skill, idx) => (
+                    {creatorSkills.map((skill, idx) => (
                       <React.Fragment key={skill}>
                         <span>{skill}</span>
-                        {idx < creator.skills.length - 1 && <span aria-hidden="true">·</span>}
+                        {idx < creatorSkills.length - 1 && <span aria-hidden="true">·</span>}
                       </React.Fragment>
                     ))}
                   </div>

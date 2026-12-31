@@ -306,8 +306,33 @@ export function loadCachedFeedSnapshot(): VideoPost[] {
   try {
     const raw = window.localStorage.getItem(FEED_SNAPSHOT_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw) as VideoPost[];
-    return Array.isArray(parsed) ? parsed.filter((v) => Boolean(v?.id && v?.mediaUrl)) : [];
+    const parsed = JSON.parse(raw) as Partial<VideoPost>[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((v): v is Partial<VideoPost> & { id: string; mediaUrl: string } =>
+        Boolean(v && typeof v.id === 'string' && v.id && typeof v.mediaUrl === 'string' && v.mediaUrl)
+      )
+      .map((v) => ({
+        ...(v as VideoPost),
+        title: typeof v.title === 'string' ? v.title : '',
+        caption: typeof v.caption === 'string' ? v.caption : '',
+        category: (typeof v.category === 'string' && v.category ? v.category : 'Entertainment') as VideoPost['category'],
+        soundName: typeof v.soundName === 'string' ? v.soundName : 'Original sound',
+        hashtags: Array.isArray(v.hashtags)
+          ? v.hashtags.filter((h): h is string => typeof h === 'string')
+          : [],
+        comments: Array.isArray(v.comments) ? v.comments : [],
+        likesCount:
+          typeof v.likesCount === 'number' && Number.isFinite(v.likesCount) ? v.likesCount : 0,
+        viewsCount:
+          typeof v.viewsCount === 'number' && Number.isFinite(v.viewsCount) ? v.viewsCount : 0,
+        sharesCount:
+          typeof v.sharesCount === 'number' && Number.isFinite(v.sharesCount) ? v.sharesCount : 0,
+        repostedByIds: Array.isArray(v.repostedByIds)
+          ? v.repostedByIds.filter((id): id is string => typeof id === 'string')
+          : [],
+        isHidden: Boolean(v.isHidden),
+      }));
   } catch {
     return [];
   }

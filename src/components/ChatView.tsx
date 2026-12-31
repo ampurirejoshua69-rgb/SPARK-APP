@@ -432,9 +432,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase();
     return (
-      participant.name.toLowerCase().includes(q) ||
-      participant.handle.toLowerCase().includes(q) ||
-      chat.lastMessage.toLowerCase().includes(q)
+      (participant.name || '').toLowerCase().includes(q) ||
+      (participant.handle || '').toLowerCase().includes(q) ||
+      (chat.lastMessage || '').toLowerCase().includes(q)
     );
   });
 
@@ -1397,7 +1397,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                                     </div>
 
                                     <p className="font-mono text-base font-extrabold text-emerald-300 tabular-nums">
-                                      {msg.bookingQuote.amountLocal.toLocaleString()} {msg.bookingQuote.currency}
+                                      {(msg.bookingQuote.amountLocal ?? 0).toLocaleString()} {msg.bookingQuote.currency}
                                     </p>
 
                                     <div className="space-y-1 text-[11px] text-zinc-200">

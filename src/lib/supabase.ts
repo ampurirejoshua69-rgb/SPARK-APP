@@ -1666,11 +1666,32 @@ export function loadAppState(): AppState {
         const seedMatch = INITIAL_APP_STATE.users.find((su) => su.id === u.id);
         return {
           ...u,
+          name: typeof u.name === 'string' && u.name.trim() ? u.name : seedMatch?.name ?? 'SPARK User',
+          handle:
+            typeof u.handle === 'string' && u.handle.trim()
+              ? u.handle
+              : seedMatch?.handle ?? '@sparkuser',
+          bio: typeof u.bio === 'string' ? u.bio : seedMatch?.bio ?? '',
+          skills: Array.isArray(u.skills)
+            ? u.skills.filter((s): s is string => typeof s === 'string')
+            : seedMatch?.skills ?? [],
+          followersCount:
+            typeof u.followersCount === 'number' && Number.isFinite(u.followersCount)
+              ? u.followersCount
+              : seedMatch?.followersCount ?? 0,
+          followingIds: Array.isArray(u.followingIds)
+            ? u.followingIds.filter((id): id is string => typeof id === 'string')
+            : [],
+          blockedUserIds: Array.isArray(u.blockedUserIds)
+            ? u.blockedUserIds.filter((id): id is string => typeof id === 'string')
+            : [],
           coins: 0,
           earnedCoins: 0,
           totalCoinsGifted: 0,
           country: u.country || 'Uganda',
-          savedVideoIds: Array.isArray(u.savedVideoIds) ? u.savedVideoIds : [],
+          savedVideoIds: Array.isArray(u.savedVideoIds)
+            ? u.savedVideoIds.filter((id): id is string => typeof id === 'string')
+            : [],
           isBanned: Boolean(u.isBanned),
           businessDescription:
             u.businessDescription ?? seedMatch?.businessDescription ?? '',
@@ -1690,6 +1711,20 @@ export function loadAppState(): AppState {
       })
       .map((v) => ({
         ...v,
+        title: typeof v.title === 'string' ? v.title : '',
+        caption: typeof v.caption === 'string' ? v.caption : '',
+        category: (typeof v.category === 'string' && v.category ? v.category : 'Entertainment') as VideoPost['category'],
+        soundName: typeof v.soundName === 'string' ? v.soundName : 'Original sound',
+        hashtags: Array.isArray(v.hashtags)
+          ? v.hashtags.filter((h): h is string => typeof h === 'string')
+          : [],
+        comments: Array.isArray(v.comments) ? v.comments : [],
+        likesCount:
+          typeof v.likesCount === 'number' && Number.isFinite(v.likesCount) ? v.likesCount : 0,
+        viewsCount:
+          typeof v.viewsCount === 'number' && Number.isFinite(v.viewsCount) ? v.viewsCount : 0,
+        sharesCount:
+          typeof v.sharesCount === 'number' && Number.isFinite(v.sharesCount) ? v.sharesCount : 0,
         isHidden: Boolean(v.isHidden),
         repostedByIds: Array.isArray(v.repostedByIds) ? v.repostedByIds : [],
       }));
@@ -1697,6 +1732,10 @@ export function loadAppState(): AppState {
     const normalizedLiveStreams = Array.isArray(parsed.liveStreams)
       ? parsed.liveStreams.map((l) => ({
           ...l,
+          viewersCount:
+            typeof l.viewersCount === 'number' && Number.isFinite(l.viewersCount)
+              ? l.viewersCount
+              : 0,
           comments: Array.isArray(l.comments) ? l.comments : [],
           pinnedComment: l.pinnedComment ?? null,
           guests: Array.isArray(l.guests) ? l.guests : [],
@@ -1704,6 +1743,7 @@ export function loadAppState(): AppState {
       : INITIAL_APP_STATE.liveStreams;
 
     return {
+      ...INITIAL_APP_STATE,
       ...parsed,
       currentUserId:
         parsed.currentUserId === 'user-demo' ? null : parsed.currentUserId,
@@ -1714,6 +1754,19 @@ export function loadAppState(): AppState {
       videos: normalizedVideos,
       stories: [],
       liveStreams: normalizedLiveStreams,
+      chats: Array.isArray(parsed.chats) ? parsed.chats : INITIAL_APP_STATE.chats,
+      notifications: Array.isArray(parsed.notifications)
+        ? parsed.notifications
+        : INITIAL_APP_STATE.notifications,
+      giftTransactions: Array.isArray(parsed.giftTransactions)
+        ? parsed.giftTransactions
+        : INITIAL_APP_STATE.giftTransactions,
+      coinPurchases: Array.isArray(parsed.coinPurchases)
+        ? parsed.coinPurchases
+        : INITIAL_APP_STATE.coinPurchases,
+      uploadedSounds: Array.isArray(parsed.uploadedSounds)
+        ? parsed.uploadedSounds
+        : [],
       cashOuts: Array.isArray(parsed.cashOuts) ? parsed.cashOuts : INITIAL_APP_STATE.cashOuts,
       reviews: Array.isArray(parsed.reviews) ? parsed.reviews : INITIAL_APP_STATE.reviews,
       reports: Array.isArray(parsed.reports) ? parsed.reports : INITIAL_APP_STATE.reports,

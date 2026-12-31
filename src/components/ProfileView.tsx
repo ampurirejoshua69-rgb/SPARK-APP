@@ -477,11 +477,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   // Edit Profile Modal state
   const [showEditModal, setShowEditModal] = useState(false);
-  const [editName, setEditName] = useState(currentUser.name);
-  const [editBio, setEditBio] = useState(currentUser.bio);
-  const [editSkills, setEditSkills] = useState(currentUser.skills.join(', '));
-  const [editCountry, setEditCountry] = useState<CountryCode>(currentUser.country);
-  const [editAvatar, setEditAvatar] = useState(currentUser.avatar);
+  const mySkills = Array.isArray(currentUser.skills) ? currentUser.skills : [];
+  const myFollowingIds = Array.isArray(currentUser.followingIds) ? currentUser.followingIds : [];
+  const mySavedVideoIds = Array.isArray(currentUser.savedVideoIds) ? currentUser.savedVideoIds : [];
+  const [editName, setEditName] = useState(currentUser.name || '');
+  const [editBio, setEditBio] = useState(currentUser.bio || '');
+  const [editSkills, setEditSkills] = useState(mySkills.join(', '));
+  const [editCountry, setEditCountry] = useState<CountryCode>(currentUser.country || 'Uganda');
+  const [editAvatar, setEditAvatar] = useState(currentUser.avatar || '');
 
   // Settings & Admin Login modal state
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -552,10 +555,13 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   );
   const myCreatedVideos = uniqueProfileVideos.filter((v) => v.creatorId === currentUser.id);
   const totalViews = myCreatedVideos.reduce((s, v) => s + (v.viewsCount || 0), 0);
-  const totalLikes = myCreatedVideos.reduce((s, v) => s + v.likesCount, 0);
+  const totalLikes = myCreatedVideos.reduce((s, v) => s + (v.likesCount ?? 0), 0);
   const totalWatchSec = myCreatedVideos.reduce((s, v) => s + (v.watchTimeSec || 0), 0);
   const totalCompletions = myCreatedVideos.reduce((s, v) => s + (v.completionsCount || 0), 0);
-  const totalComments = myCreatedVideos.reduce((s, v) => s + v.comments.length, 0);
+  const totalComments = myCreatedVideos.reduce(
+    (s, v) => s + (Array.isArray(v.comments) ? v.comments.length : 0),
+    0
+  );
   const totalShares = myCreatedVideos.reduce((s, v) => s + (v.sharesCount || 0), 0);
   const myEnquiriesCount = enquiries.filter((eq) => eq.creatorId === currentUser.id).length;
   const myReceipts = paymentReceipts.filter(
@@ -586,18 +592,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     .map((id) => allUsers.find((u) => u.id === id))
     .filter((u): u is User => Boolean(u));
   const followedUsersList = allUsers.filter(
-    (u) => currentUser.followingIds.includes(u.id) && !u.isBanned && u.id !== currentUser.id
+    (u) => myFollowingIds.includes(u.id) && !u.isBanned && u.id !== currentUser.id
   );
   const filteredFollowedUsersList = followingSearch.trim()
     ? followedUsersList.filter((u) => {
         const q = followingSearch.trim().toLowerCase().replace(/^@+/, '');
         return (
-          u.name.toLowerCase().includes(q) ||
-          u.handle.toLowerCase().replace(/^@+/, '').includes(q)
+          (u.name || '').toLowerCase().includes(q) ||
+          (u.handle || '').toLowerCase().replace(/^@+/, '').includes(q)
         );
       })
     : followedUsersList;
-  const savedVideos = uniqueProfileVideos.filter((v) => currentUser.savedVideoIds.includes(v.id));
+  const savedVideos = uniqueProfileVideos.filter((v) => mySavedVideoIds.includes(v.id));
   const earnedCoins = currentUser.earnedCoins ?? 0;
   const earningsUgx = earnedCoins * UGX_PER_COIN;
   const realEarningsUgx = currentUser.realEarningsUgx || 0;
@@ -623,11 +629,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   };
 
   const openEditProfile = () => {
-    setEditName(currentUser.name);
-    setEditBio(currentUser.bio);
-    setEditSkills(currentUser.skills.join(', '));
-    setEditCountry(currentUser.country);
-    setEditAvatar(currentUser.avatar);
+    setEditName(currentUser.name || '');
+    setEditBio(currentUser.bio || '');
+    setEditSkills(mySkills.join(', '));
+    setEditCountry(currentUser.country || 'Uganda');
+    setEditAvatar(currentUser.avatar || '');
     setShowEditModal(true);
   };
 
@@ -651,7 +657,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     onUpdateProfile({
       name: editName.trim() || currentUser.name,
       bio: editBio.trim(),
-      skills: cleanedSkills.length > 0 ? cleanedSkills : currentUser.skills,
+      skills: cleanedSkills.length > 0 ? cleanedSkills : mySkills,
       country: editCountry,
       avatar: editAvatar,
     });
@@ -915,10 +921,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <p className="text-sm text-zinc-300 leading-relaxed">{currentUser.bio}</p>
 
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-1 text-xs text-zinc-400">
-              {currentUser.skills.map((skill, idx) => (
+              {mySkills.map((skill, idx) => (
                 <React.Fragment key={skill}>
                   <span>{skill}</span>
-                  {idx < currentUser.skills.length - 1 && <span aria-hidden="true">·</span>}
+                  {idx < mySkills.length - 1 && <span aria-hidden="true">·</span>}
                 </React.Fragment>
               ))}
             </div>
@@ -926,7 +932,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-5 text-xs">
               <div>
                 <span className="font-mono text-base font-bold text-white tabular-nums">
-                  {currentUser.followersCount.toLocaleString()}
+                  {(currentUser.followersCount ?? 0).toLocaleString()}
                 </span>
                 <span className="text-zinc-400 ml-1.5">Followers</span>
               </div>
@@ -939,7 +945,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 className="inline-flex items-baseline rounded-lg px-1.5 py-0.5 -mx-1.5 hover:bg-zinc-900 transition-colors"
               >
                 <span className="font-mono text-base font-bold text-white tabular-nums">
-                  {allUsers.length > 0 ? followedUsersList.length : currentUser.followingIds.length}
+                  {allUsers.length > 0 ? followedUsersList.length : myFollowingIds.length}
                 </span>
                 <span className="text-zinc-300 underline decoration-zinc-700 underline-offset-4 ml-1.5">
                   Following
@@ -1740,7 +1746,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
                 <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5">
                   <p className="text-[10px] text-zinc-400">Followers</p>
-                  <p className="font-mono text-sm font-extrabold text-[#C4B5FD] tabular-nums">{currentUser.followersCount.toLocaleString()}</p>
+                  <p className="font-mono text-sm font-extrabold text-[#C4B5FD] tabular-nums">{(currentUser.followersCount ?? 0).toLocaleString()}</p>
                 </div>
                 <div className="rounded-xl bg-zinc-900 border border-zinc-800 p-2.5">
                   <p className="text-[10px] text-zinc-400">Enquiries</p>
@@ -1876,7 +1882,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     >
                       <div className="min-w-0">
                         <p className="font-mono text-sm font-bold text-white tabular-nums">
-                          {item.amountLocal.toLocaleString()} {item.currency}
+                          {(item.amountLocal ?? 0).toLocaleString()} {item.currency}
                         </p>
                         <p className="text-xs text-zinc-400 truncate mt-0.5">
                           {item.method} · {item.accountNumber}
@@ -1924,7 +1930,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     >
                       <div className="min-w-0">
                         <p className="text-xs font-bold text-white truncate">
-                          {r.targetLabel || r.purpose.toUpperCase()} · {r.method}
+                          {r.targetLabel || (r.purpose || '').toUpperCase()} · {r.method}
                         </p>
                         <p className="text-[11px] text-zinc-400 truncate mt-0.5">
                           Ref: {r.txRef} · {r.createdAt}
@@ -1932,7 +1938,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       </div>
                       <div className="text-right shrink-0">
                         <p className="font-mono text-xs font-bold text-white tabular-nums">
-                          {r.amountLocal.toLocaleString()} {r.currency}
+                          {(r.amountLocal ?? 0).toLocaleString()} {r.currency}
                         </p>
                         <span
                           className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
@@ -2104,7 +2110,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <div className="flex items-center justify-between">
                     <span className="text-zinc-400">Amount</span>
                     <span className="font-mono font-bold text-emerald-400 tabular-nums">
-                      {lastCashOut.amountLocal.toLocaleString()} {lastCashOut.currency}
+                      {(lastCashOut.amountLocal ?? 0).toLocaleString()} {lastCashOut.currency}
                     </span>
                   </div>
                   <div className="flex items-center justify-between">
@@ -3530,7 +3536,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           />
                         </div>
                         <p className="text-[11px] text-zinc-400 truncate">
-                          {usr.handle} · {usr.followersCount.toLocaleString()} followers
+                          {usr.handle} · {(usr.followersCount ?? 0).toLocaleString()} followers
                         </p>
                       </div>
                     </button>

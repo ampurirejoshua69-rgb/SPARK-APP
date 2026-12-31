@@ -58,9 +58,14 @@ export function getPushEnvironmentStatus(): PushEnvironmentStatus {
   const hasSW = 'serviceWorker' in navigator;
   const hasPushManager = 'PushManager' in window;
   const hasVapidKey = Boolean(readVapidPublicKey());
-  const permission: NotificationPermission | 'unsupported' = hasNotification
-    ? Notification.permission
-    : 'unsupported';
+  let permission: NotificationPermission | 'unsupported' = 'unsupported';
+  if (hasNotification) {
+    try {
+      permission = Notification.permission;
+    } catch {
+      permission = 'unsupported';
+    }
+  }
 
   if (!isSecure) {
     return {

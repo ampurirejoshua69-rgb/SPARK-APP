@@ -7,18 +7,20 @@ import { SPARK_LOGO } from './data/seedData.ts';
 import { reportConnectionWeak } from './lib/friendlyErrors.ts';
 import { initNativeSystemUi, isNativeCapacitor } from './lib/nativePlatform.ts';
 
-const RECOVERY_BACKOFF_MS = [2000, 5000, 10000, 20000] as const;
+const RECOVERY_BACKOFF_MS = [2000, 5000] as const;
+const MAX_AUTO_RETRIES = RECOVERY_BACKOFF_MS.length;
+const LAST_CRASH_STORAGE_KEY = 'spark_last_crash_v1';
 
 class SparkErrorBoundary extends React.Component<
   { children: React.ReactNode },
-  { hasError: boolean; retryKey: number; retryCount: number }
+  { hasError: boolean; retryKey: number; retryCount: number; retriesExhausted: boolean }
 > {
   private retryTimer: number | null = null;
   private onlineBound = false;
 
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, retryKey: 0, retryCount: 0 };
+    this.state = { hasError: false, retryKey: 0, retryCount: 0, retriesExhausted: false };
   }
 
   static getDerivedStateFromError(): { hasError: boolean } {
@@ -26,7 +28,7 @@ class SparkErrorBoundary extends React.Component<
   }
 
   private handleOnline = () => {
-    if (this.state.hasError) {
+    if (this.state.hasError && !this.state.retriesExhausted) {
       this.attemptSilentRecovery();
     }
   };
@@ -40,11 +42,29 @@ class SparkErrorBoundary extends React.Component<
       hasError: false,
       retryKey: prev.retryKey + 1,
       retryCount: prev.retryCount + 1,
+      retriesExhausted: false,
+    }));
+  };
+
+  private handleManualRetry = () => {
+    if (this.retryTimer !== null) {
+      window.clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.setState((prev) => ({
+      hasError: false,
+      retryKey: prev.retryKey + 1,
+      retryCount: 0,
+      retriesExhausted: false,
     }));
   };
 
   private scheduleSilentRecovery() {
     if (typeof window === 'undefined') return;
+    if (this.state.retryCount >= MAX_AUTO_RETRIES) {
+      this.setState({ retriesExhausted: true });
+      return;
+    }
     if (!this.onlineBound) {
       window.addEventListener('online', this.handleOnline);
       this.onlineBound = true;
@@ -62,6 +82,19 @@ class SparkErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error('[SPARK Render Error]', error, info.componentStack);
+    try {
+      window.localStorage.setItem(
+        LAST_CRASH_STORAGE_KEY,
+        JSON.stringify({
+          message: String(error?.message || error || 'Unknown error').slice(0, 400),
+          stack: String(error?.stack || '').slice(0, 800),
+          componentStack: String(info?.componentStack || '').slice(0, 600),
+          at: new Date().toISOString(),
+        })
+      );
+    } catch {
+      // Ignore storage errors cleanly
+    }
     this.scheduleSilentRecovery();
   }
 
@@ -80,7 +113,7 @@ class SparkErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="relative min-h-dvh w-full bg-black overflow-hidden flex flex-col items-center justify-center">
+        <div className="relative min-h-dvh w-full bg-black overflow-hidden flex flex-col items-center justify-center px-6">
           <div className="h-32 w-32 rounded-[28px] overflow-hidden bg-zinc-950 flex items-center justify-center">
             <img
               src={SPARK_LOGO}
@@ -92,9 +125,19 @@ class SparkErrorBoundary extends React.Component<
               }}
             />
           </div>
-          <div className="mt-6 h-1 w-24 rounded-full bg-zinc-900 overflow-hidden">
-            <div className="h-full w-1/2 rounded-full bg-[#7C3AED] animate-pulse" />
-          </div>
+          {this.state.retriesExhausted ? (
+            <button
+              type="button"
+              onClick={this.handleManualRetry}
+              className="mt-7 px-6 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] active:scale-95 text-white text-sm font-semibold transition-all"
+            >
+              Try again
+            </button>
+          ) : (
+            <div className="mt-6 h-1 w-24 rounded-full bg-zinc-900 overflow-hidden">
+              <div className="h-full w-1/2 rounded-full bg-[#7C3AED] animate-pulse" />
+            </div>
+          )}
         </div>
       );
     }
@@ -122,7 +165,13 @@ if (typeof window !== 'undefined') {
     if ('caches' in window) {
       caches
         .keys()
-        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .then((keys) =>
+          Promise.all(
+            keys
+              .filter((key) => key !== 'spark-offline-videos-v1')
+              .map((key) => caches.delete(key))
+          )
+        )
         .catch(() => {});
     }
   }

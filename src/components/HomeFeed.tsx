@@ -67,7 +67,10 @@ import { getFilterClassName, soundEngine } from '../lib/soundPlayer';
 import { triggerNativeShare } from '../lib/shareUtils';
 import { downloadBrandedSparkVideo } from '../lib/videoDownloader';
 import {
+  cacheVideoForOfflinePlayback,
+  getCachedVideoBlobUrlSync,
   isSlowNetworkConnection,
+  lookupCachedVideoUrl,
   markMediaUrlBroken,
   warmFeedVideosBatch,
 } from '../lib/videoPreloader';
@@ -278,6 +281,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
   const [unavailableIds, setUnavailableIds] = useState<Record<string, boolean>>({});
   const [retrySrcMap, setRetrySrcMap] = useState<Record<string, string>>({});
+  const [cachedSrcMap, setCachedSrcMap] = useState<Record<string, string>>({});
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
   const [burstHearts, setBurstHearts] = useState<Record<string, BurstHeart[]>>({});
   const [commentVideoId, setCommentVideoId] = useState<string | null>(null);
@@ -440,11 +444,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     ) {
       const lower = cleanName.toLowerCase();
       const byName =
-        soundsList.find((s) => s.title.toLowerCase() === lower) ||
+        soundsList.find((s) => (s.title || '').toLowerCase() === lower) ||
         TRENDING_SOUNDS.find(
           (s) =>
-            s.title.toLowerCase() === lower ||
-            `${s.title} - ${s.artist}`.toLowerCase() === lower
+            (s.title || '').toLowerCase() === lower ||
+            `${s.title || ''} - ${s.artist || ''}`.toLowerCase() === lower
         );
       if (byName) return byName;
     }
@@ -481,11 +485,20 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     return true;
   };
 
+  const myFollowingIds = useMemo(
+    () => (Array.isArray(currentUser.followingIds) ? currentUser.followingIds : []),
+    [currentUser.followingIds]
+  );
+  const mySavedVideoIds = useMemo(
+    () => (Array.isArray(currentUser.savedVideoIds) ? currentUser.savedVideoIds : []),
+    [currentUser.savedVideoIds]
+  );
+
   const canViewByPrivacy = (creatorId: string, privacy?: PrivacySetting) => {
     if (!privacy || privacy === 'Everyone') return true;
     if (creatorId === currentUser.id) return true;
     if (privacy === 'Followers' || privacy === 'Friends') {
-      return currentUser.followingIds.includes(creatorId);
+      return myFollowingIds.includes(creatorId);
     }
     return false;
   };
@@ -532,10 +545,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         privacyFilteredVideos,
         currentUser.id,
         undefined,
-        currentUser.followingIds,
+        myFollowingIds,
         feedCountryContext
       ),
-    [privacyFilteredVideos, currentUser.id, currentUser.followingIds, feedCountryContext]
+    [privacyFilteredVideos, currentUser.id, myFollowingIds, feedCountryContext]
   );
 
   const defaultInfiniteForYou = useMemo(
@@ -552,7 +565,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
     if (feedTab === 'following') {
       const followingBase = privacyFilteredVideos.filter(
-        (v) => currentUser.followingIds.includes(v.creatorId) || v.creatorId === currentUser.id
+        (v) => myFollowingIds.includes(v.creatorId) || v.creatorId === currentUser.id
       );
       const followingPinned = pinnedCards.filter((v) =>
         followingBase.some((fb) => fb.id === v.id)
@@ -856,35 +869,41 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   // Observe which video card is currently in view (keyed on stable video ID list)
   useEffect(() => {
     if (feedTab === 'live') return;
+    if (typeof IntersectionObserver === 'undefined') return;
     const root = feedContainerRef.current;
     if (!root) return;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        let bestId: string | null = null;
-        let bestRatio = 0;
-        entries.forEach((entry) => {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.55 && entry.intersectionRatio >= bestRatio) {
-            const id = entry.target.getAttribute('data-video-id');
-            if (id) {
-              bestId = id;
-              bestRatio = entry.intersectionRatio;
+    let observer: IntersectionObserver | null = null;
+    try {
+      observer = new IntersectionObserver(
+        (entries) => {
+          let bestId: string | null = null;
+          let bestRatio = 0;
+          entries.forEach((entry) => {
+            if (entry.isIntersecting && entry.intersectionRatio >= 0.55 && entry.intersectionRatio >= bestRatio) {
+              const id = entry.target.getAttribute('data-video-id');
+              if (id) {
+                bestId = id;
+                bestRatio = entry.intersectionRatio;
+              }
             }
+          });
+          if (bestId) {
+            setActiveVideoId((prev) => (prev === bestId ? prev : bestId));
           }
-        });
-        if (bestId) {
-          setActiveVideoId((prev) => (prev === bestId ? prev : bestId));
-        }
-      },
-      { root, threshold: [0.55, 0.75] }
-    );
+        },
+        { root, threshold: [0.55, 0.75] }
+      );
 
-    visibleVideosRef.current.forEach((v) => {
-      const el = cardRefs.current[v.id];
-      if (el) observer.observe(el);
-    });
+      visibleVideosRef.current.forEach((v) => {
+        const el = cardRefs.current[v.id];
+        if (el) observer?.observe(el);
+      });
+    } catch {
+      return;
+    }
 
-    return () => observer.disconnect();
+    return () => observer?.disconnect();
   }, [feedTab, visibleVideoIdsKey]);
 
   // Subscribe to network updates for adaptive quality & Lite badge
@@ -893,6 +912,39 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       setNetworkInfo(getNetworkConnectionInfo());
     });
   }, []);
+
+  // Eagerly resolve locally cached videos for the active & next cards so they play immediately even offline
+  useEffect(() => {
+    const list = visibleVideosRef.current;
+    if (list.length === 0) return;
+    const activeIdx = Math.max(
+      0,
+      list.findIndex((v) => v.id === (resolvedActiveId || list[0]?.id))
+    );
+    const windowVideos = list.slice(activeIdx, activeIdx + 3);
+    let cancelled = false;
+    windowVideos.forEach((v) => {
+      if (!v?.id || !v.isVideoFile || !v.mediaUrl || isImageMediaUrl(v.mediaUrl)) return;
+      const tier = cardQualityMap[v.id] || getPreferredVideoQuality(dataSaver, networkInfo);
+      const qSrc = getVideoSourceForQuality(v, tier);
+      const c360 = getCloudinaryQualityVideoUrl(v.mediaUrl, '360p');
+      const raw = ensureHttpsMediaUrl(v.mediaUrl);
+      void Promise.all([
+        lookupCachedVideoUrl(qSrc),
+        c360 && c360 !== qSrc ? lookupCachedVideoUrl(c360) : Promise.resolve(null),
+        raw !== qSrc ? lookupCachedVideoUrl(raw) : Promise.resolve(null),
+      ]).then(([a, b, c]) => {
+        if (cancelled) return;
+        const hit = a || b || c;
+        if (hit) {
+          setCachedSrcMap((prev) => (prev[v.id] === hit ? prev : { ...prev, [v.id]: hit }));
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedActiveId, visibleVideoIdsKey, dataSaver, networkInfo, cardQualityMap]);
 
   // Adaptive quality adjusts cleanly when network/Lite Mode changes while preserving smooth playback
   useEffect(() => {
@@ -1104,7 +1156,27 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       return;
     }
 
-    // If offline in browser, keep the card visible on its poster and do not auto-skip through the feed.
+    const activeTier =
+      cardQualityMap[cardId] || getPreferredVideoQuality(dataSaver, getNetworkConnectionInfo());
+    const optimizedCurrent = getVideoSourceForQuality(videoObj, activeTier);
+    const optimized360Url = getCloudinaryQualityVideoUrl(rawUrl, '360p');
+
+    // Always try local offline cache first so watched videos play immediately even with weak/no signal
+    void Promise.all([
+      lookupCachedVideoUrl(optimizedCurrent),
+      optimized360Url ? lookupCachedVideoUrl(optimized360Url) : Promise.resolve(null),
+      lookupCachedVideoUrl(ensureHttpsMediaUrl(rawUrl)),
+    ]).then(([cachedCurrent, cached360, cachedRaw]) => {
+      const hit = cachedCurrent || cached360 || cachedRaw;
+      if (hit) {
+        clearCardRecoveryTimers(cardId);
+        setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+        setUnavailableIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+        setCachedSrcMap((prev) => (prev[cardId] === hit ? prev : { ...prev, [cardId]: hit }));
+      }
+    });
+
+    // If offline in browser, keep the card visible on its poster (or cached clip above) and do not auto-skip.
     if (isLikelyOffline()) {
       setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
       return;
@@ -1128,11 +1200,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     if (retryTimersRef.current[cardId]) {
       window.clearTimeout(retryTimersRef.current[cardId]);
     }
-
-    const activeTier =
-      cardQualityMap[cardId] || getPreferredVideoQuality(dataSaver, getNetworkConnectionInfo());
-    const optimizedCurrent = getVideoSourceForQuality(videoObj, activeTier);
-    const optimized360Url = getCloudinaryQualityVideoUrl(rawUrl, '360p');
 
     retryTimersRef.current[cardId] = window.setTimeout(() => {
       const elCheck = videoRefs.current[cardId];
@@ -1770,9 +1837,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const compactSearch = cleanSearch.replace(/\s+/g, '');
 
   const matchesSearchUser = (u: User): boolean => {
-    const nameLower = u.name.toLowerCase();
-    const handleLower = u.handle.toLowerCase();
+    const nameLower = (u.name || '').toLowerCase();
+    const handleLower = (u.handle || '').toLowerCase();
     const handleBare = handleLower.replace(/^@+/, '');
+    const skills = Array.isArray(u.skills) ? u.skills : [];
+    const bioLower = (u.bio || '').toLowerCase();
     return (
       nameLower.includes(trimmedSearch) ||
       nameLower.includes(cleanSearch) ||
@@ -1780,8 +1849,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       handleLower.includes(trimmedSearch) ||
       handleBare.includes(cleanSearch) ||
       handleBare.includes(compactSearch) ||
-      u.skills.some((s) => s.toLowerCase().includes(cleanSearch)) ||
-      u.bio.toLowerCase().includes(cleanSearch)
+      skills.some((s) => (s || '').toLowerCase().includes(cleanSearch)) ||
+      bioLower.includes(cleanSearch)
     );
   };
 
@@ -1792,26 +1861,27 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const searchedVideos = trimmedSearch
     ? privacyFilteredVideos.filter((v) => {
         const creator = getUserById(v.creatorId);
+        const hashtags = Array.isArray(v.hashtags) ? v.hashtags : [];
         return (
-          v.title.toLowerCase().includes(trimmedSearch) ||
-          v.caption.toLowerCase().includes(trimmedSearch) ||
-          v.category.toLowerCase().includes(trimmedSearch) ||
-          v.soundName.toLowerCase().includes(trimmedSearch) ||
-          v.hashtags.some((h) => h.toLowerCase().includes(trimmedSearch)) ||
+          (v.title || '').toLowerCase().includes(trimmedSearch) ||
+          (v.caption || '').toLowerCase().includes(trimmedSearch) ||
+          (v.category || '').toLowerCase().includes(trimmedSearch) ||
+          (v.soundName || '').toLowerCase().includes(trimmedSearch) ||
+          hashtags.some((h) => (h || '').toLowerCase().includes(trimmedSearch)) ||
           (creator ? matchesSearchUser(creator) : false)
         );
       })
     : privacyFilteredVideos.slice(0, 4);
 
   const followedAccounts = users.filter(
-    (u) => currentUser.followingIds.includes(u.id) && !u.isBanned && u.id !== currentUser.id
+    (u) => myFollowingIds.includes(u.id) && !u.isBanned && u.id !== currentUser.id
   );
   const filteredFollowedAccounts = followingFilter.trim()
     ? followedAccounts.filter((u) => {
         const q = followingFilter.trim().toLowerCase().replace(/^@+/, '');
         return (
-          u.name.toLowerCase().includes(q) ||
-          u.handle.toLowerCase().replace(/^@+/, '').includes(q)
+          (u.name || '').toLowerCase().includes(q) ||
+          (u.handle || '').toLowerCase().replace(/^@+/, '').includes(q)
         );
       })
     : followedAccounts;
@@ -2079,7 +2149,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           />
                         </div>
                         <p className="text-[11px] text-zinc-400 truncate">
-                          {usr.handle} · {usr.followersCount.toLocaleString()} followers
+                          {usr.handle} · {(usr.followersCount ?? 0).toLocaleString()} followers
                         </p>
                       </div>
                     </button>
@@ -2160,7 +2230,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   <div className="space-y-1.5">
                     {searchedAccounts.slice(0, 8).map((usr) => {
                       const isMe = usr.id === currentUser.id;
-                      const isFollowing = currentUser.followingIds.includes(usr.id);
+                      const isFollowing = myFollowingIds.includes(usr.id);
                       return (
                         <div
                           key={usr.id}
@@ -2205,7 +2275,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                 />
                               </div>
                               <p className="text-[11px] text-zinc-400 truncate">
-                                {usr.handle} · {usr.followersCount.toLocaleString()} followers
+                                {usr.handle} · {(usr.followersCount ?? 0).toLocaleString()} followers
                               </p>
                             </div>
                           </button>
@@ -2269,9 +2339,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                               {vid.title || vid.caption}
                             </p>
                             <p className="text-[11px] text-zinc-400 truncate">
-                              {vidCreator?.name || 'Creator'} · {vid.likesCount.toLocaleString()} likes
+                              {vidCreator?.name || 'Creator'} · {(vid.likesCount ?? 0).toLocaleString()} likes
                             </p>
-                            {vid.hashtags.length > 0 && (
+                            {Array.isArray(vid.hashtags) && vid.hashtags.length > 0 && (
                               <p className="text-[10px] text-[#C4B5FD] truncate">
                                 {vid.hashtags.slice(0, 3).join(' ')}
                               </p>
@@ -2398,8 +2468,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     online: true,
                     lastSeen: 'Live now',
                   };
-                  const viewerLabel = `${stream.viewersCount.toLocaleString()} ${
-                    stream.viewersCount === 1 ? 'viewer' : 'viewers'
+                  const safeViewers = stream.viewersCount ?? 0;
+                  const viewerLabel = `${safeViewers.toLocaleString()} ${
+                    safeViewers === 1 ? 'viewer' : 'viewers'
                   }`;
                   return (
                     <button
@@ -2600,8 +2671,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
               const isUnavailable = !!unavailableIds[video.id];
               const activeQuality =
                 cardQualityMap[video.id] || getPreferredVideoQuality(dataSaver, networkInfo);
+              const qualitySrc = getVideoSourceForQuality(video, activeQuality);
               const activeSrc =
-                retrySrcMap[video.id] || getVideoSourceForQuality(video, activeQuality);
+                retrySrcMap[video.id] ||
+                cachedSrcMap[video.id] ||
+                getCachedVideoBlobUrlSync(qualitySrc) ||
+                qualitySrc;
               const needsCloudinaryPoster =
                 !video.coverUrl && isActualVideo && isCloudinaryUrl(video.mediaUrl);
               const liteThumbSrc = getLiteImageUrl(
@@ -2609,8 +2684,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   (!isActualVideo || needsCloudinaryPoster ? video.mediaUrl : ''),
                 dataSaver || needsCloudinaryPoster
               );
-              const isFollowing = currentUser.followingIds.includes(creator.id);
-              const isSaved = currentUser.savedVideoIds.includes(baseVideoId);
+              const isFollowing = myFollowingIds.includes(creator.id);
+              const isSaved = mySavedVideoIds.includes(baseVideoId);
               const isOwnVideo = creator.id === currentUser.id;
               const bursts = burstHearts[video.id] || [];
               const creatorIsLive = activeLiveStreams.some((l) => l.creatorId === creator.id);
@@ -2761,6 +2836,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                               setUnavailableIds((prev) =>
                                 prev[video.id] ? { ...prev, [video.id]: false } : prev
                               );
+                              if (qualitySrc && !qualitySrc.startsWith('blob:')) {
+                                void cacheVideoForOfflinePlayback(qualitySrc);
+                              }
                             }}
                             onCanPlayThrough={() => {
                               clearCardStallTimers(video.id);
@@ -2950,15 +3028,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       {/* Bottom Caption Readability Scrim */}
                       <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/55 to-transparent pointer-events-none" />
 
-                      {/* Small non-blocking buffering spinner only (never a full-screen Connection weak overlay) */}
-                      {isActualVideo && (isRetrying || bufferingIds[video.id]) && !isUnavailable && !isPaused && (
-                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
-                          <div className="h-10 w-10 rounded-full bg-black/55 backdrop-blur-sm border border-white/15 flex items-center justify-center">
-                            <Loader2 className="h-5 w-5 animate-spin text-[#A78BFA]" />
-                          </div>
-                        </div>
-                      )}
-
                       {/* Video Unavailable Overlay + Auto-Skip after 3s */}
                       {isActualVideo && isUnavailable && (
                         <div className="absolute inset-0 z-25 flex flex-col items-center justify-center gap-3 bg-zinc-950/90 backdrop-blur-sm px-6 text-center">
@@ -3044,7 +3113,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           }`}
                         />
                         <span className="text-xs font-semibold text-white tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-                          {video.likesCount.toLocaleString()}
+                          {(video.likesCount ?? 0).toLocaleString()}
                         </span>
                       </button>
 
@@ -3057,7 +3126,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       >
                         <MessageCircle className="h-[29px] w-[29px] stroke-[2] text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]" />
                         <span className="text-xs font-semibold text-white tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-                          {video.comments.length}
+                          {Array.isArray(video.comments) ? video.comments.length : 0}
                         </span>
                       </button>
 
@@ -3070,7 +3139,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       >
                         <Send className="h-[28px] w-[28px] stroke-[2] text-white -rotate-12 drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]" />
                         <span className="text-xs font-semibold text-white tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-                          {video.sharesCount}
+                          {video.sharesCount ?? 0}
                         </span>
                       </button>
 
@@ -3253,7 +3322,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       {/* Line 2: Caption & Inline Hashtags */}
                       <p className="text-[13px] text-zinc-100 leading-snug line-clamp-2 drop-shadow">
                         {video.caption}{' '}
-                        {video.hashtags.map((tag, tagIdx) => (
+                        {(Array.isArray(video.hashtags) ? video.hashtags : []).map((tag, tagIdx) => (
                           <button
                             key={`${tag}-${tagIdx}`}
                             type="button"

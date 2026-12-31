@@ -238,7 +238,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
   const isRoomFull = guests.length >= MAX_COHOST_GUESTS;
   const selfGuest = guests.find((g) => g.userId === currentUser.id) || null;
   const isSelfGuest = Boolean(selfGuest);
-  const isFollowingCreator = currentUser.followingIds.includes(creator.id);
+  const isFollowingCreator = (Array.isArray(currentUser.followingIds) ? currentUser.followingIds : []).includes(creator.id);
 
   const [commentText, setCommentText] = useState('');
   const [showLiveEmojiPicker, setShowLiveEmojiPicker] = useState(false);

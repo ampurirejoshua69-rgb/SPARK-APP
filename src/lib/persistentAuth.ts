@@ -129,14 +129,69 @@ function parseSupabaseSessionTokens(rawJson: string | null): {
   }
 }
 
+function normalizeCachedUser(raw: Partial<User> & { id: string }): User {
+  const cleanName = (typeof raw.name === 'string' && raw.name.trim() ? raw.name : 'SPARK User').trim();
+  const handleBase =
+    cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 14) || 'sparkuser';
+  const cleanHandle =
+    typeof raw.handle === 'string' && raw.handle.trim() ? raw.handle.trim() : `@${handleBase}`;
+  return {
+    ...raw,
+    id: raw.id,
+    name: cleanName,
+    handle: cleanHandle,
+    phone: typeof raw.phone === 'string' ? raw.phone : '',
+    role: raw.role === 'hirer' ? 'hirer' : 'creator',
+    country: typeof raw.country === 'string' && raw.country ? raw.country : 'Uganda',
+    avatar: typeof raw.avatar === 'string' ? raw.avatar : '',
+    bio: typeof raw.bio === 'string' ? raw.bio : '',
+    skills: Array.isArray(raw.skills) ? raw.skills.filter((s): s is string => typeof s === 'string') : [],
+    rating: typeof raw.rating === 'number' && Number.isFinite(raw.rating) ? raw.rating : 0,
+    reviewsCount:
+      typeof raw.reviewsCount === 'number' && Number.isFinite(raw.reviewsCount) ? raw.reviewsCount : 0,
+    followersCount:
+      typeof raw.followersCount === 'number' && Number.isFinite(raw.followersCount)
+        ? raw.followersCount
+        : 0,
+    followingIds: Array.isArray(raw.followingIds)
+      ? raw.followingIds.filter((id): id is string => typeof id === 'string')
+      : [],
+    savedVideoIds: Array.isArray(raw.savedVideoIds)
+      ? raw.savedVideoIds.filter((id): id is string => typeof id === 'string')
+      : [],
+    blockedUserIds: Array.isArray(raw.blockedUserIds)
+      ? raw.blockedUserIds.filter((id): id is string => typeof id === 'string')
+      : [],
+    coins: typeof raw.coins === 'number' && Number.isFinite(raw.coins) ? raw.coins : 0,
+    earnedCoins:
+      typeof raw.earnedCoins === 'number' && Number.isFinite(raw.earnedCoins) ? raw.earnedCoins : 0,
+    totalCoinsGifted:
+      typeof raw.totalCoinsGifted === 'number' && Number.isFinite(raw.totalCoinsGifted)
+        ? raw.totalCoinsGifted
+        : 0,
+    diamonds: typeof raw.diamonds === 'number' && Number.isFinite(raw.diamonds) ? raw.diamonds : 0,
+    totalGiftsReceived:
+      typeof raw.totalGiftsReceived === 'number' && Number.isFinite(raw.totalGiftsReceived)
+        ? raw.totalGiftsReceived
+        : 0,
+    online: Boolean(raw.online ?? true),
+    lastSeen: typeof raw.lastSeen === 'string' && raw.lastSeen ? raw.lastSeen : 'Online',
+    isVerified: Boolean(raw.isVerified),
+    isBanned: Boolean(raw.isBanned),
+  };
+}
+
 export function parseCachedUserJson(raw: string | null): User | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as User;
+    const parsed = JSON.parse(raw) as Partial<User> | null;
     if (!parsed || typeof parsed.id !== 'string' || !parsed.id || parsed.id === 'user-demo') {
       return null;
     }
-    return parsed;
+    return normalizeCachedUser({ ...parsed, id: parsed.id });
   } catch {
     return null;
   }

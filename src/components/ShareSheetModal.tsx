@@ -173,7 +173,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
     video.isBoosted
       ? 'This creator boosted this video to reach more viewers across SPARK.'
       : `Trending in ${video.category} across ${creator.country} on SPARK.`,
-    currentUser.followingIds.includes(creator.id)
+    (Array.isArray(currentUser.followingIds) ? currentUser.followingIds : []).includes(creator.id)
       ? `You follow ${creator.name} (${creator.handle}).`
       : `Discover creators in ${video.category} similar to videos you liked.`,
     `Audio: "${video.soundName}"`,

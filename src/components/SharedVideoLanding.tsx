@@ -533,7 +533,7 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
               >
                 <Heart className="h-7 w-7 drop-shadow" />
                 <span className="text-xs font-bold tabular-nums">
-                  {video.likesCount.toLocaleString()}
+                  {(video.likesCount ?? 0).toLocaleString()}
                 </span>
               </button>
               <button
@@ -542,7 +542,9 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
                 className="flex flex-col items-center gap-0.5 text-white"
               >
                 <MessageCircle className="h-7 w-7 drop-shadow" />
-                <span className="text-xs font-bold tabular-nums">{video.comments.length}</span>
+                <span className="text-xs font-bold tabular-nums">
+                  {Array.isArray(video.comments) ? video.comments.length : 0}
+                </span>
               </button>
               <button
                 type="button"
