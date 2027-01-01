@@ -7,6 +7,9 @@
   --color-spark: #7C3AED;
   --color-spark-dark: #6D28D9;
   --color-spark-light: #A78BFA;
+  --spark-verified-color: #1D9BF0;
+  --spark-verified-high-color: #F59E0B;
+  --spark-verified-check: currentColor;
 }
 
 @layer base {

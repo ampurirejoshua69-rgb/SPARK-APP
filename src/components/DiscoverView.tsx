@@ -261,6 +261,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               <VerifiedBadge
                 followersCount={creator.followersCount}
                 isVerified={creator.isVerified}
+                badgeColor={creator.verificationBadgeColor}
                 size="sm"
               />
               {hasRealRating && (
@@ -484,6 +485,11 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                           <VerifiedBadge
                             followersCount={creator.followersCount}
                             isVerified={creator.isVerified}
+                            badgeColor={
+                              'verificationBadgeColor' in creator
+                                ? creator.verificationBadgeColor
+                                : undefined
+                            }
                             size="sm"
                           />
                         </div>
@@ -708,6 +714,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                           <VerifiedBadge
                             followersCount={creator.followersCount}
                             isVerified={creator.isVerified}
+                            badgeColor={creator.verificationBadgeColor}
                             size="sm"
                           />
                         )}
@@ -803,6 +810,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                               <VerifiedBadge
                                 followersCount={creator.followersCount}
                                 isVerified={creator.isVerified}
+                                badgeColor={creator.verificationBadgeColor}
                                 size="sm"
                               />
                             )}

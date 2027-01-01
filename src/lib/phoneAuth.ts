@@ -1,3 +1,9 @@
+import {
+  findWorldCountry,
+  getCountryConfig,
+  getDialCodeForCountry,
+} from './currency';
+
 export const SYNTHETIC_PHONE_EMAIL_DOMAIN = 'phone.spark.app';
 
 export const UGANDA_PHONE_ERROR =
@@ -30,10 +36,61 @@ export function phoneToSyntheticEmail(normalizedPhone: string): string {
   return `${digits}@${SYNTHETIC_PHONE_EMAIL_DOMAIN}`;
 }
 
-export function normalizeUgandaPhone(
-  rawInput: string
+export function getPhonePlaceholderForCountry(country?: string): string {
+  const matched = findWorldCountry(country);
+  const name = matched?.name || (country || '').trim();
+  const cleanDial = (matched?.dialCode || getDialCodeForCountry(country) || '').replace(/-/g, '');
+  if (name.toLowerCase() === 'uganda' || cleanDial === '+256') {
+    return '+256 770 123 456';
+  }
+  if (cleanDial === '+1') {
+    return '+1 555 234 5678';
+  }
+  if (cleanDial === '+44') {
+    return '+44 7700 900123';
+  }
+  const cfg = getCountryConfig(name || country);
+  if (cfg.phonePlaceholder && cfg.phonePlaceholder.trim().startsWith('+')) {
+    return cfg.phonePlaceholder;
+  }
+  if (cleanDial) {
+    return `${cleanDial} 700 123 456`;
+  }
+  return '+1 555 234 5678';
+}
+
+export function getAcceptedPhoneHint(country?: string): string {
+  const matched = findWorldCountry(country);
+  const name = matched?.name || (country || '').trim();
+  const cleanDial = (matched?.dialCode || getDialCodeForCountry(country) || '').replace(/-/g, '');
+  if (name.toLowerCase() === 'uganda' || cleanDial === '+256') {
+    return 'Accepted: 07XXXXXXXX, 2567XXXXXXXX, or +2567XXXXXXXX';
+  }
+  if (cleanDial) {
+    return `Accepted: ${name || 'Local'} number (${cleanDial}...) or full +... number`;
+  }
+  return 'Accepted: International format starting with + and country code';
+}
+
+function buildPhoneErrorMessage(country?: string): string {
+  const matched = findWorldCountry(country);
+  const name = matched?.name || (country || '').trim();
+  const cleanDial = (matched?.dialCode || getDialCodeForCountry(country) || '').replace(/-/g, '');
+  if (name.toLowerCase() === 'uganda' || cleanDial === '+256') {
+    return UGANDA_PHONE_ERROR;
+  }
+  const example = getPhonePlaceholderForCountry(country);
+  if (name) {
+    return `Enter a valid ${name} phone number (e.g. ${example}).`;
+  }
+  return `Enter a valid phone number with country code (e.g. ${example}).`;
+}
+
+export function normalizePhoneForCountry(
+  rawInput: string,
+  country?: string
 ): { ok: true; phone: string; syntheticEmail: string } | { ok: false; error: string } {
-  const compact = String(rawInput || '')
+  let compact = String(rawInput || '')
     .trim()
     .replace(/[\s\-().]+/g, '');
 
@@ -41,15 +98,78 @@ export function normalizeUgandaPhone(
     return { ok: false, error: 'Enter your phone number.' };
   }
 
+  if (compact.startsWith('00')) {
+    compact = `+${compact.slice(2)}`;
+  }
+
+  if (!/^\+?\d+$/.test(compact)) {
+    return { ok: false, error: buildPhoneErrorMessage(country) };
+  }
+
+  const matched = findWorldCountry(country);
+  const resolvedCountryName = matched?.name || (country || '').trim();
+  const dialDigits = (matched?.dialCode || getDialCodeForCountry(country) || '').replace(/\D/g, '');
+  const isUgandaSelected =
+    resolvedCountryName.toLowerCase() === 'uganda' ||
+    (!resolvedCountryName && !compact.startsWith('+') && /^0?7\d{8}$/.test(compact));
+
   let normalized = '';
-  if (/^07\d{8}$/.test(compact)) {
-    normalized = `+256${compact.slice(1)}`;
-  } else if (/^2567\d{8}$/.test(compact)) {
-    normalized = `+${compact}`;
-  } else if (/^\+2567\d{8}$/.test(compact)) {
-    normalized = compact;
+
+  if (compact.startsWith('+')) {
+    const digits = compact.slice(1);
+    if (digits.startsWith('256')) {
+      const ugBody = digits.startsWith('25607') && digits.length === 13
+        ? `256${digits.slice(4)}`
+        : digits;
+      if (/^2567\d{8}$/.test(ugBody)) {
+        normalized = `+${ugBody}`;
+      } else {
+        return { ok: false, error: UGANDA_PHONE_ERROR };
+      }
+    } else {
+      // Standard E.164 international phone numbers are 7 to 15 digits
+      if (digits.length < 7 || digits.length > 15) {
+        return { ok: false, error: buildPhoneErrorMessage(country) };
+      }
+      if (dialDigits && digits.startsWith(dialDigits)) {
+        const localPart = digits.slice(dialDigits.length);
+        if (localPart.length < 5) {
+          return { ok: false, error: buildPhoneErrorMessage(country) };
+        }
+      }
+      normalized = `+${digits}`;
+    }
+  } else if (isUgandaSelected) {
+    if (/^07\d{8}$/.test(compact)) {
+      normalized = `+256${compact.slice(1)}`;
+    } else if (/^7\d{8}$/.test(compact)) {
+      normalized = `+256${compact}`;
+    } else if (/^2567\d{8}$/.test(compact)) {
+      normalized = `+${compact}`;
+    } else {
+      return { ok: false, error: UGANDA_PHONE_ERROR };
+    }
+  } else if (dialDigits) {
+    if (
+      compact.startsWith(dialDigits) &&
+      compact.length >= dialDigits.length + 5 &&
+      compact.length <= 15 &&
+      !(dialDigits === '1' && compact.length === 10)
+    ) {
+      normalized = `+${compact}`;
+    } else {
+      const national = compact.replace(/^0+/, '');
+      const fullDigits = `${dialDigits}${national}`;
+      if (national.length < 5 || fullDigits.length < 7 || fullDigits.length > 15) {
+        return { ok: false, error: buildPhoneErrorMessage(country) };
+      }
+      normalized = `+${fullDigits}`;
+    }
   } else {
-    return { ok: false, error: UGANDA_PHONE_ERROR };
+    if (compact.length < 7 || compact.length > 15) {
+      return { ok: false, error: buildPhoneErrorMessage(country) };
+    }
+    normalized = `+${compact}`;
   }
 
   return {
@@ -57,6 +177,12 @@ export function normalizeUgandaPhone(
     phone: normalized,
     syntheticEmail: phoneToSyntheticEmail(normalized),
   };
+}
+
+export function normalizeUgandaPhone(
+  rawInput: string
+): { ok: true; phone: string; syntheticEmail: string } | { ok: false; error: string } {
+  return normalizePhoneForCountry(rawInput, 'Uganda');
 }
 
 export type ResolvedAuthIdentifier =
@@ -76,7 +202,10 @@ export type ResolvedAuthIdentifier =
       error: string;
     };
 
-export function resolveLoginIdentifier(rawInput: string): ResolvedAuthIdentifier {
+export function resolveLoginIdentifier(
+  rawInput: string,
+  country?: string
+): ResolvedAuthIdentifier {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) {
     return { ok: false, error: 'Enter your phone number or email address.' };
@@ -93,7 +222,7 @@ export function resolveLoginIdentifier(rawInput: string): ResolvedAuthIdentifier
     };
   }
 
-  const phoneRes = normalizeUgandaPhone(trimmed);
+  const phoneRes = normalizePhoneForCountry(trimmed, country);
   if (!phoneRes.ok) {
     return { ok: false, error: phoneRes.error };
   }
@@ -132,15 +261,6 @@ export function mapSupabaseAuthErrorMessage(
 
   const isOffline =
     typeof navigator !== 'undefined' && navigator.onLine === false;
-
-  if (
-    isOffline ||
-    /failed to fetch|networkerror|fetch failed|load failed|err_network|timeout|timed out/i.test(
-      msg
-    )
-  ) {
-    return 'Could not complete that right now. Please try again.';
-  }
 
   if (
     code === 'user_already_exists' ||
@@ -195,6 +315,16 @@ export function mapSupabaseAuthErrorMessage(
     /rate limit|too many requests|for security purposes/i.test(msg)
   ) {
     return 'Too many attempts. Please wait a moment and try again.';
+  }
+
+  if (
+    /failed to fetch|networkerror|fetch failed|load failed|err_network|timeout|timed out/i.test(
+      msg
+    ) ||
+    status === 0 ||
+    (isOffline && !code && !status && !msg)
+  ) {
+    return 'Could not complete that right now. Please check your connection and try again.';
   }
 
   if (msg) {

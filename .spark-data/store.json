@@ -6,6 +6,46 @@
     "tapToPlayVideos": false,
     "users": [
       {
+        "id": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "name": "@JOSHUA AMPURIRE",
+        "handle": "@joshuaampurire",
+        "phone": "+234740833838",
+        "role": "hirer",
+        "country": "Nigeria",
+        "avatar": "https://ismwxijvappncrjxruro.supabase.co/storage/v1/object/public/videos/8845c327-408d-4a07-8262-f25e4b2941c9/covers/1798827719094-hcrmq.jpg",
+        "bio": "Looking to discover and do BUSINESS with talented creators on SPARK.",
+        "skills": [
+          "Talent Scouting"
+        ],
+        "rating": 0,
+        "reviewsCount": 0,
+        "verifiedJobsCount": 0,
+        "followersCount": 1,
+        "followingIds": [
+          "creator-zara"
+        ],
+        "savedVideoIds": [],
+        "blockedUserIds": [],
+        "coins": 100,
+        "diamonds": 0,
+        "realEarningsUgx": 0,
+        "totalGiftsReceived": 0,
+        "online": true,
+        "lastSeen": "Online",
+        "isVerified": false,
+        "businessDescription": "",
+        "businessLocation": "Nigeria",
+        "businessPhotos": [],
+        "services": [],
+        "e2ePublicKey": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "vbdmw6qQOOX6ISWXcBTfv3fTKPdv3MEL_HRK2j2XCOc",
+          "y": "AZ4KqaotNxgv5bUd66KX8K_6JTYMvxXbJX5l5n6C96Q",
+          "ext": true
+        }
+      },
+      {
         "id": "user-1797152712826-c567",
         "name": "Test Buyer B",
         "handle": "@testbuyerb",
@@ -417,28 +457,6 @@
         "completionsCount": 5410,
         "likedByUserIds": [],
         "isVideoFile": false
-      },
-      {
-        "id": "vid-test-perm-1797244511032",
-        "creatorId": "user-demo",
-        "title": "perm test",
-        "caption": "perm test",
-        "hashtags": [
-          "#spark"
-        ],
-        "category": "Dance",
-        "mediaUrl": "https://res.cloudinary.com/test.mp4",
-        "isVideoFile": true,
-        "likesCount": 0,
-        "viewsCount": 0,
-        "likedByMe": false,
-        "sharesCount": 0,
-        "comments": [],
-        "createdAt": "Recently",
-        "soundName": "No music",
-        "soundVolume": 85,
-        "originalVolume": 100,
-        "soundStartSec": 0
       }
     ],
     "stories": [],
@@ -1340,6 +1358,91 @@
         "userId": "user-demo",
         "targetId": "vid-1797974093245",
         "createdAt": 1797974093245
+      },
+      {
+        "id": "evt-1798828310998-135c",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798828310998
+      },
+      {
+        "id": "evt-1798828322488-8e13",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798828322488
+      },
+      {
+        "id": "evt-1798828332674-9bf4",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798828332674
+      },
+      {
+        "id": "evt-1798828366154-c25d",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798828366154
+      },
+      {
+        "id": "evt-1798828376711-8693",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798828376711
+      },
+      {
+        "id": "evt-1798828378847-58c5",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798828378847
+      },
+      {
+        "id": "evt-1798830524749-1ce2",
+        "eventType": "session",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "targetId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798830524750
+      },
+      {
+        "id": "evt-1798830572500-ecce",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798830572500
+      },
+      {
+        "id": "evt-1798834737493-f0d3",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798834737493
+      },
+      {
+        "id": "evt-1798834759538-875b",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798834759538
+      },
+      {
+        "id": "evt-1798834772216-558e",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798834772216
+      },
+      {
+        "id": "evt-1798834779092-f0bb",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798834779092
+      },
+      {
+        "id": "evt-1798834796028-a420",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798834796029
+      },
+      {
+        "id": "evt-1798834799604-4433",
+        "eventType": "upload_fail",
+        "userId": "8845c327-408d-4a07-8262-f25e4b2941c9",
+        "createdAt": 1798834799604
       }
     ],
     "uploadedSounds": []

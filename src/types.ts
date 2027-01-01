@@ -73,6 +73,9 @@ export interface User {
   rating: number;
   reviewsCount: number;
   followersCount: number;
+  followingCount?: number;
+  totalLikes?: number;
+  isFollowingByMe?: boolean;
   followingIds: string[];
   savedVideoIds: string[];
   coins: number;
@@ -84,6 +87,7 @@ export interface User {
   online: boolean;
   lastSeen: string;
   isVerified?: boolean;
+  verificationBadgeColor?: string;
   isBanned?: boolean;
   blockedUserIds?: string[];
   businessDescription?: string;
@@ -104,6 +108,7 @@ export interface CommentItem {
   userAvatar: string;
   followersCount?: number;
   isVerified?: boolean;
+  verificationBadgeColor?: string;
   text: string;
   createdAt: string;
   createdAtIso?: string;
@@ -239,6 +244,7 @@ export interface VideoPost {
   likedByMe: boolean;
   likedByUserIds?: string[];
   sharesCount: number;
+  commentCount?: number;
   comments: CommentItem[];
   createdAt: string;
   soundName: string;
@@ -586,6 +592,7 @@ export type NotificationType =
   | 'follower'
   | 'message'
   | 'new_post'
+  | 'repost'
   | 'enquiry'
   | 'gift'
   | 'live'

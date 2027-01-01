@@ -132,6 +132,7 @@ export const EnquiryModal: React.FC<EnquiryModalProps> = ({
                 <VerifiedBadge
                   followersCount={creator.followersCount}
                   isVerified={creator.isVerified}
+                  badgeColor={creator.verificationBadgeColor}
                   size="sm"
                 />
               </p>

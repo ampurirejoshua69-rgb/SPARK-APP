@@ -387,6 +387,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
         subtitle: u.handle || `@${u.name.toLowerCase().replace(/\s+/g, '')}`,
         followersCount: u.followersCount,
         isVerified: u.isVerified,
+        verificationBadgeColor: u.verificationBadgeColor,
       }));
   }, [inviteSearchQuery, liveGuestRows, stream.creatorId, users]);
 
@@ -1830,6 +1831,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                   <VerifiedBadge
                     followersCount={creator.followersCount}
                     isVerified={creator.isVerified}
+                    badgeColor={creator.verificationBadgeColor}
                     size="sm"
                   />
                   {!isHost && onToggleFollow && (
@@ -2205,6 +2207,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                           pinnedUser?.followersCount ?? stream.pinnedComment.followersCount ?? 0
                         }
                         isVerified={pinnedUser?.isVerified ?? stream.pinnedComment.isVerified}
+                        badgeColor={pinnedUser?.verificationBadgeColor}
                         size="sm"
                       />
                       <span>: {stream.pinnedComment.text}</span>
@@ -2366,6 +2369,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                     <VerifiedBadge
                       followersCount={creator.followersCount}
                       isVerified={creator.isVerified}
+                      badgeColor={creator.verificationBadgeColor}
                       size="sm"
                     />
                   </div>
@@ -2501,6 +2505,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                         <VerifiedBadge
                           followersCount={guestUser?.followersCount ?? 0}
                           isVerified={guestUser?.isVerified}
+                          badgeColor={guestUser?.verificationBadgeColor}
                           size="sm"
                         />
                       </div>
@@ -2592,6 +2597,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                           <VerifiedBadge
                             followersCount={matchedUser?.followersCount ?? c.followersCount ?? 0}
                             isVerified={matchedUser?.isVerified ?? c.isVerified}
+                            badgeColor={matchedUser?.verificationBadgeColor}
                             size="sm"
                           />
                           {resolvedRole === 'host' && (
@@ -3388,6 +3394,7 @@ export const LiveStreamView: React.FC<LiveStreamViewProps> = ({
                                 <VerifiedBadge
                                   followersCount={cand.followersCount}
                                   isVerified={cand.isVerified}
+                                  badgeColor={cand.verificationBadgeColor}
                                   size="sm"
                                 />
                               </div>

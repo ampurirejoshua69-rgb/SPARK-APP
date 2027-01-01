@@ -22,13 +22,16 @@ import {
   applyDialCodeToPhone,
   COUNTRY_CONFIGS,
   findWorldCountry,
+  getCountryConfig,
   getCountryFlag,
   getDialCodeForCountry,
   WORLD_COUNTRIES,
 } from '../lib/currency';
 import {
   PASSWORD_MIN_LENGTH,
-  normalizeUgandaPhone,
+  getAcceptedPhoneHint,
+  getPhonePlaceholderForCountry,
+  normalizePhoneForCountry,
 } from '../lib/phoneAuth';
 import {
   isSupabaseConfigured,
@@ -146,11 +149,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
   const filteredCountries = useMemo(() => {
     const q = country.trim().toLowerCase();
     if (!q || !countryFilterActive) return WORLD_COUNTRIES;
+    const aliased = findWorldCountry(q);
     return WORLD_COUNTRIES.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         c.dialCode.toLowerCase().includes(q) ||
-        c.iso2.toLowerCase() === q
+        c.iso2.toLowerCase() === q ||
+        (aliased ? c.iso2 === aliased.iso2 : false)
     );
   }, [country, countryFilterActive]);
 
@@ -218,28 +223,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
       return;
     }
 
-    const isUganda = country.trim().toLowerCase() === 'uganda';
-    const ugCheck = normalizeUgandaPhone(telephone);
-    if (isUganda) {
-      if (!ugCheck.ok) {
-        setError(ugCheck.error);
-        showErrorToast(ugCheck.error);
-        return;
-      }
-      setTelephone(ugCheck.phone);
-      setSignupPhone(ugCheck.phone);
-    } else {
-      const dialCodeDigits = getDialCodeForCountry(country).replace(/[^\d]/g, '');
-      const phoneDigits = telephone.replace(/[^\d]/g, '');
-      if (
-        phoneDigits.length < 7 ||
-        (dialCodeDigits && phoneDigits.length <= dialCodeDigits.length + 3)
-      ) {
-        setError('Please enter a valid telephone number.');
-        return;
-      }
-      setSignupPhone(ugCheck.ok ? ugCheck.phone : telephone.trim());
+    const phoneRes = normalizePhoneForCountry(telephone, country);
+    if (!phoneRes.ok) {
+      setError(phoneRes.error);
+      showErrorToast(phoneRes.error);
+      return;
     }
+    setTelephone(phoneRes.phone);
+    setSignupPhone(phoneRes.phone);
 
     setSignupStep(2);
   };
@@ -322,11 +313,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
     setCameraOpen(false);
   };
 
+  const resolvedCountryName = findWorldCountry(country)?.name || country.trim() || 'Uganda';
+
   const persistSignupDraftIfPresent = (normalizedPhoneOverride?: string) => {
     markPendingSignupPushPrompt();
     savePendingSignupDraft({
       name: name.trim(),
-      country: country.trim() || 'Uganda',
+      country: resolvedCountryName,
       phone: (normalizedPhoneOverride || telephone).trim(),
       role,
       avatarDataUrl:
@@ -341,7 +334,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
     if (submitting) return;
     setError(null);
 
-    const phoneRes = normalizeUgandaPhone(signupPhone);
+    const phoneRes = normalizePhoneForCountry(signupPhone, country);
     if (!phoneRes.ok) {
       setError(phoneRes.error);
       showErrorToast(phoneRes.error);
@@ -370,7 +363,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
         password: signupPassword,
         name: name.trim(),
         phone: phoneRes.phone,
-        country: country.trim() || 'Uganda',
+        country: resolvedCountryName,
         role,
         identifierKind: 'phone',
       });
@@ -435,7 +428,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
     }
   };
 
-  const countryConfig = COUNTRY_CONFIGS[country];
+  const countryConfig = COUNTRY_CONFIGS[resolvedCountryName] || getCountryConfig(country);
+  const step1PhonePlaceholder = getPhonePlaceholderForCountry(country);
+  const isUgandaSelected = resolvedCountryName.toLowerCase() === 'uganda';
+  const step2PhonePlaceholder = isUgandaSelected
+    ? '0770123456 or +256770123456'
+    : step1PhonePlaceholder;
+  const step2PhoneHint = getAcceptedPhoneHint(country);
 
   return (
     <div className="min-h-dvh w-full bg-black text-white flex flex-col lg:grid lg:grid-cols-2">
@@ -465,17 +464,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
               <p className="text-xs text-zinc-400 mt-1">Live Gift Split</p>
             </div>
             <div>
-              <p className="font-mono text-2xl font-bold text-[#A78BFA] tabular-nums">0 UGX</p>
+              <p className="font-mono text-2xl font-bold text-[#A78BFA] tabular-nums">0 {countryConfig.currency}</p>
               <p className="text-xs text-zinc-400 mt-1">BUSINESS &amp; Chat Fee</p>
             </div>
             <div>
-              <p className="font-mono text-2xl font-bold text-white tabular-nums">MoMo</p>
+              <p className="font-mono text-2xl font-bold text-white tabular-nums">
+                {countryConfig.paymentMethods[0] || 'Card'}
+              </p>
               <p className="text-xs text-zinc-400 mt-1">Instant Coins</p>
             </div>
           </div>
         </div>
 
-        <p className="text-xs text-zinc-500">SPARK · Kampala &amp; East Africa</p>
+        <p className="text-xs text-zinc-500">SPARK · Global Creator Community</p>
       </div>
 
       {/* Form Panel */}
@@ -626,8 +627,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
                   <input
                     type="tel"
                     value={telephone}
-                    onChange={(e) => setTelephone(e.target.value)}
-                    placeholder={`${getDialCodeForCountry(country).replace(/-/g, '') || '+256'} 770 123 456`}
+                    onChange={(e) => {
+                      setTelephone(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder={step1PhonePlaceholder}
                     autoComplete="tel"
                     className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
                   />
@@ -792,13 +796,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = () => {
                       setSignupPhone(e.target.value);
                       if (error) setError(null);
                     }}
-                    placeholder="0770123456 or +256770123456"
+                    placeholder={step2PhonePlaceholder}
                     autoComplete="tel"
                     className="w-full min-h-[48px] bg-zinc-900 border border-zinc-800 rounded-xl pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-[#7C3AED]"
                   />
                 </div>
                 <p className="text-[11px] text-zinc-500 mt-1">
-                  Accepted: 07XXXXXXXX, 2567XXXXXXXX, or +2567XXXXXXXX
+                  {step2PhoneHint}
                 </p>
               </div>
 

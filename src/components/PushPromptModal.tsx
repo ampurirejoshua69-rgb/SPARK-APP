@@ -70,8 +70,8 @@ export const PushPromptModal: React.FC<PushPromptModalProps> = ({
             Allow Spark to send you notifications
           </h2>
           <p className="text-sm text-zinc-400 leading-relaxed">
-            Get alerts when someone likes or comments on your video, replies to you,
-            follows you, sends a message, sends a gift, or goes live.
+            Get alerts when creators you follow post or repost videos, or when someone
+            likes, comments, replies, follows you, sends a message, or goes live.
           </p>
         </div>
 

@@ -177,9 +177,176 @@ export async function probeLocalVideoMetadata(
   }
 }
 
+const CLOUDINARY_CHUNK_BYTES = 6 * 1024 * 1024; // 6 MB chunks for fast, reliable long video uploads
+const CLOUDINARY_STALL_TIMEOUT_MS = 28_000;
+
+function parseCloudinarySuccessPayload(
+  parsed: Record<string, unknown>
+): CloudinaryDirectUploadResult | null {
+  const secureUrl = typeof parsed.secure_url === 'string' ? parsed.secure_url.trim() : '';
+  const publicId = typeof parsed.public_id === 'string' ? parsed.public_id.trim() : '';
+  if (!secureUrl || !publicId) return null;
+  const thumbnailUrl = getCloudinaryVideoPosterUrl(secureUrl) || undefined;
+  return {
+    secureUrl,
+    publicId,
+    thumbnailUrl,
+    duration:
+      typeof parsed.duration === 'number' && Number.isFinite(parsed.duration)
+        ? parsed.duration
+        : undefined,
+    width:
+      typeof parsed.width === 'number' && Number.isFinite(parsed.width)
+        ? parsed.width
+        : undefined,
+    height:
+      typeof parsed.height === 'number' && Number.isFinite(parsed.height)
+        ? parsed.height
+        : undefined,
+    bytes:
+      typeof parsed.bytes === 'number' && Number.isFinite(parsed.bytes)
+        ? parsed.bytes
+        : undefined,
+    format: typeof parsed.format === 'string' ? parsed.format : undefined,
+  };
+}
+
+function sendCloudinaryFormChunk(params: {
+  endpoint: string;
+  chunkBlob: Blob;
+  fileName: string;
+  uploadPreset: string;
+  folder: string;
+  headers?: Record<string, string>;
+  onProgress?: (loaded: number, total: number) => void;
+  signal?: AbortSignal;
+}): Promise<
+  | { ok: true; status: number; payload: Record<string, unknown> }
+  | { ok: false; aborted?: boolean; retryable: boolean; rawError: unknown }
+> {
+  return new Promise((resolve) => {
+    const formData = new FormData();
+    formData.append('file', params.chunkBlob, params.fileName);
+    formData.append('upload_preset', params.uploadPreset);
+    formData.append('folder', params.folder);
+
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    let stallTimer: number | null = null;
+
+    const clearStall = () => {
+      if (stallTimer !== null) {
+        window.clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    };
+
+    const bumpStall = () => {
+      clearStall();
+      stallTimer = window.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        params.signal?.removeEventListener('abort', onAbort);
+        try {
+          xhr.abort();
+        } catch {
+          // Ignore abort failure
+        }
+        resolve({
+          ok: false,
+          retryable: true,
+          rawError: new Error('Upload stalled due to network inactivity.'),
+        });
+      }, CLOUDINARY_STALL_TIMEOUT_MS);
+    };
+
+    const onAbort = () => {
+      clearStall();
+      if (settled) return;
+      settled = true;
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore
+      }
+      resolve({ ok: false, aborted: true, retryable: false, rawError: new Error('Uploading...') });
+    };
+
+    if (params.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    params.signal?.addEventListener('abort', onAbort, { once: true });
+
+    xhr.open('POST', params.endpoint, true);
+    if (params.headers) {
+      Object.entries(params.headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+    }
+
+    bumpStall();
+
+    xhr.upload.onprogress = (ev) => {
+      bumpStall();
+      if (ev.lengthComputable && ev.total > 0) {
+        params.onProgress?.(ev.loaded, ev.total);
+      }
+    };
+
+    xhr.onload = () => {
+      clearStall();
+      params.signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve({ ok: true, status: xhr.status, payload: parsed });
+        return;
+      }
+      const rawErrObj = {
+        status: xhr.status,
+        error: parsed.error || { message: xhr.statusText || `HTTP ${xhr.status}` },
+      };
+      const retryable = xhr.status === 0 || xhr.status === 408 || xhr.status === 429 || xhr.status >= 500;
+      resolve({ ok: false, retryable, rawError: rawErrObj });
+    };
+
+    xhr.onerror = () => {
+      clearStall();
+      params.signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, retryable: true, rawError: new Error('Network error') });
+    };
+
+    xhr.ontimeout = () => {
+      clearStall();
+      params.signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, retryable: true, rawError: new Error('Request timed out') });
+    };
+
+    xhr.onabort = () => {
+      clearStall();
+      params.signal?.removeEventListener('abort', onAbort);
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, aborted: true, retryable: false, rawError: new Error('Uploading...') });
+    };
+
+    xhr.send(formData);
+  });
+}
+
 /**
  * Uploads an MP4 video directly from the browser to Cloudinary using an UNSIGNED upload preset.
- * Never uses or exposes CLOUDINARY_API_KEY or CLOUDINARY_API_SECRET in frontend code.
+ * Uses 6 MB Content-Range chunked uploads with per-chunk retry & stall detection for larger videos
+ * so long videos finish quickly and never get stuck mid-flight.
  */
 export async function uploadVideoDirectlyToCloudinary(
   fileOrBlob: File | Blob,
@@ -210,120 +377,119 @@ export async function uploadVideoDirectlyToCloudinary(
   }
 
   const endpoint = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/video/upload`;
-  const formData = new FormData();
-  formData.append('file', fileOrBlob);
-  formData.append('upload_preset', cfg.uploadPreset);
-  if (options?.folder) {
-    formData.append('folder', options.folder);
-  } else {
-    formData.append('folder', 'spark/videos');
+  const folder = options?.folder || 'spark/videos';
+  const fileName = fileOrBlob instanceof File && fileOrBlob.name ? fileOrBlob.name : `spark-${Date.now()}.mp4`;
+  const totalBytes = fileOrBlob.size;
+
+  // Use chunked Content-Range upload for videos larger than 6 MB
+  if (totalBytes > CLOUDINARY_CHUNK_BYTES) {
+    const uniqueUploadId = `spark-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    const totalChunks = Math.ceil(totalBytes / CLOUDINARY_CHUNK_BYTES);
+    let lastPayload: Record<string, unknown> = {};
+
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      if (options?.signal?.aborted) {
+        return { ok: false, aborted: true, error: 'Uploading...' };
+      }
+      const start = chunkIndex * CLOUDINARY_CHUNK_BYTES;
+      const end = Math.min(totalBytes - 1, start + CLOUDINARY_CHUNK_BYTES - 1);
+      const chunkBlob = fileOrBlob.slice(start, end + 1, fileOrBlob.type || 'video/mp4');
+      const rangeHeader = `bytes ${start}-${end}/${totalBytes}`;
+
+      let chunkDone = false;
+      let lastChunkErr: unknown = null;
+
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const res = await sendCloudinaryFormChunk({
+          endpoint,
+          chunkBlob,
+          fileName,
+          uploadPreset: cfg.uploadPreset,
+          folder,
+          headers: {
+            'X-Unique-Upload-Id': uniqueUploadId,
+            'Content-Range': rangeHeader,
+          },
+          onProgress: (loaded, chunkTotal) => {
+            const chunkSize = end - start + 1;
+            const overallLoaded = start + (loaded / Math.max(1, chunkTotal)) * chunkSize;
+            const pct = Math.max(1, Math.min(99, Math.round((overallLoaded / totalBytes) * 100)));
+            options?.onProgress?.(pct);
+          },
+          signal: options?.signal,
+        });
+
+        if (res.ok) {
+          lastPayload = res.payload;
+          chunkDone = true;
+          break;
+        }
+        if (res.aborted) {
+          return { ok: false, aborted: true, error: 'Uploading...' };
+        }
+        lastChunkErr = res.rawError;
+        if (!res.retryable || attempt >= 3) {
+          break;
+        }
+        await new Promise((r) => window.setTimeout(r, attempt * 800));
+      }
+
+      if (!chunkDone) {
+        console.warn('[SPARK Media] Chunked upload failed:', lastChunkErr);
+        return {
+          ok: false,
+          error: classifyVideoServiceError(lastChunkErr),
+        };
+      }
+
+      const pctDone = Math.min(99, Math.round(((end + 1) / totalBytes) * 100));
+      options?.onProgress?.(pctDone);
+    }
+
+    const parsed = parseCloudinarySuccessPayload(lastPayload);
+    if (!parsed) {
+      console.warn('[SPARK Media] Missing permanent media URL or ID after chunked upload.');
+      return { ok: false, error: 'Uploading...' };
+    }
+    options?.onProgress?.(100);
+    return { ok: true, data: parsed };
   }
 
-  return await new Promise((resolve) => {
-    const xhr = new XMLHttpRequest();
-    const onAbort = () => {
-      try {
-        xhr.abort();
-      } catch {
-        // Ignore
+  // Fast single upload with stall detection & retry for clips <= 6 MB
+  let lastSingleErr: unknown = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const res = await sendCloudinaryFormChunk({
+      endpoint,
+      chunkBlob: fileOrBlob,
+      fileName,
+      uploadPreset: cfg.uploadPreset,
+      folder,
+      onProgress: (loaded, total) => {
+        options?.onProgress?.(Math.max(1, Math.min(99, Math.round((loaded / total) * 100))));
+      },
+      signal: options?.signal,
+    });
+    if (res.ok) {
+      const parsed = parseCloudinarySuccessPayload(res.payload);
+      if (!parsed) {
+        return { ok: false, error: 'Uploading...' };
       }
-    };
-    options?.signal?.addEventListener('abort', onAbort, { once: true });
+      options?.onProgress?.(100);
+      return { ok: true, data: parsed };
+    }
+    if (res.aborted) {
+      return { ok: false, aborted: true, error: 'Uploading...' };
+    }
+    lastSingleErr = res.rawError;
+    if (!res.retryable || attempt >= 2) break;
+    await new Promise((r) => window.setTimeout(r, 700));
+  }
 
-    xhr.open('POST', endpoint, true);
-
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable && ev.total > 0) {
-        options?.onProgress?.(Math.max(1, Math.min(99, Math.round((ev.loaded / ev.total) * 100))));
-      }
-    };
-
-    xhr.onload = () => {
-      options?.signal?.removeEventListener('abort', onAbort);
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
-      } catch {
-        parsed = {};
-      }
-
-      if (xhr.status >= 200 && xhr.status < 300) {
-        const secureUrl = typeof parsed.secure_url === 'string' ? parsed.secure_url.trim() : '';
-        const publicId = typeof parsed.public_id === 'string' ? parsed.public_id.trim() : '';
-        if (!secureUrl || !publicId) {
-          console.warn('[SPARK Media] Missing permanent media URL or ID from background transfer.');
-          resolve({
-            ok: false,
-            error: 'Uploading...',
-          });
-          return;
-        }
-        options?.onProgress?.(100);
-        const thumbnailUrl = getCloudinaryVideoPosterUrl(secureUrl) || undefined;
-        resolve({
-          ok: true,
-          data: {
-            secureUrl,
-            publicId,
-            thumbnailUrl,
-            duration:
-              typeof parsed.duration === 'number' && Number.isFinite(parsed.duration)
-                ? parsed.duration
-                : undefined,
-            width:
-              typeof parsed.width === 'number' && Number.isFinite(parsed.width)
-                ? parsed.width
-                : undefined,
-            height:
-              typeof parsed.height === 'number' && Number.isFinite(parsed.height)
-                ? parsed.height
-                : undefined,
-            bytes:
-              typeof parsed.bytes === 'number' && Number.isFinite(parsed.bytes)
-                ? parsed.bytes
-                : undefined,
-            format: typeof parsed.format === 'string' ? parsed.format : undefined,
-          },
-        });
-        return;
-      }
-
-      const rawErrObj = {
-        status: xhr.status,
-        error: parsed.error || { message: xhr.statusText || `HTTP ${xhr.status}` },
-      };
-      console.warn('[SPARK Media] Background transfer status error:', rawErrObj);
-      resolve({
-        ok: false,
-        error: classifyVideoServiceError(rawErrObj),
-      });
-    };
-
-    xhr.onerror = () => {
-      options?.signal?.removeEventListener('abort', onAbort);
-      console.warn('[SPARK Media] Background transfer network error.');
-      resolve({
-        ok: false,
-        error: 'Uploading...',
-      });
-    };
-
-    xhr.ontimeout = () => {
-      options?.signal?.removeEventListener('abort', onAbort);
-      console.warn('[SPARK Media] Background transfer timed out.');
-      resolve({
-        ok: false,
-        error: 'Uploading...',
-      });
-    };
-
-    xhr.onabort = () => {
-      options?.signal?.removeEventListener('abort', onAbort);
-      resolve({ ok: false, aborted: true, error: 'Uploading...' });
-    };
-
-    xhr.send(formData);
-  });
+  console.warn('[SPARK Media] Direct upload status error:', lastSingleErr);
+  return {
+    ok: false,
+    error: classifyVideoServiceError(lastSingleErr),
+  };
 }
 
 /**

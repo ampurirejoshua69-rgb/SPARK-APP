@@ -1,5 +1,6 @@
 import { SPARK_DOWNLOAD_LOGO } from '../data/seedData';
 import { VideoPost } from '../types';
+import { isNativeCapacitor } from './nativePlatform';
 
 export const SPARK_ENDING_SOUND_URL = '/spark_ending_sound.mp3';
 
@@ -1025,31 +1026,34 @@ export async function downloadBrandedSparkVideo(
     message: 'Preparing download 5%...',
   });
 
-  // Primary path: Server-side FFmpeg pipeline produces a native MP4 with
+  // Primary path (Web with Express server): Server-side FFmpeg pipeline produces a native MP4 with
   // permanent bottom-right watermark (logo + creator name + @account) and 1.5s full-screen logo splash + sound.
-  try {
-    const serverExport = await exportViaServerFfmpeg(
-      video,
-      filename,
-      formattedHandle,
-      displayName,
-      onProgress
-    );
-    if (serverExport) {
-      triggerBrowserFileSave(serverExport.blob, serverExport.filename);
-      onProgress?.({
-        progress: 100,
-        stage: 'complete',
-        message: 'Download Complete',
-      });
-      return {
-        ok: true,
-        filename: serverExport.filename,
-        bakedWatermarkAndOutro: true,
-      };
+  // On native Capacitor APK, skip the non-existent /api probe so download starts immediately.
+  if (!isNativeCapacitor()) {
+    try {
+      const serverExport = await exportViaServerFfmpeg(
+        video,
+        filename,
+        formattedHandle,
+        displayName,
+        onProgress
+      );
+      if (serverExport) {
+        triggerBrowserFileSave(serverExport.blob, serverExport.filename);
+        onProgress?.({
+          progress: 100,
+          stage: 'complete',
+          message: 'Download Complete',
+        });
+        return {
+          ok: true,
+          filename: serverExport.filename,
+          bakedWatermarkAndOutro: true,
+        };
+      }
+    } catch {
+      // Fall back to client-side Canvas + MediaRecorder pipeline if server export is unavailable
     }
-  } catch {
-    // Fall back to client-side Canvas + MediaRecorder pipeline if server export is unavailable
   }
 
   try {

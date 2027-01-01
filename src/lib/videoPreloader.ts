@@ -8,8 +8,8 @@ import {
 } from './liteMode';
 
 export const OFFLINE_VIDEO_CACHE_NAME = 'spark-offline-videos-v1';
-const MAX_OFFLINE_CACHED_VIDEOS = 12;
-const MAX_OFFLINE_VIDEO_BYTES = 8 * 1024 * 1024; // 8 MB cap per cached clip
+const MAX_OFFLINE_CACHED_VIDEOS = 16;
+const MAX_OFFLINE_VIDEO_BYTES = 12 * 1024 * 1024; // 12 MB cap per cached clip
 
 const warmedCoverUrls = new Set<string>();
 const warmedMediaUrls = new Set<string>();
@@ -66,7 +66,15 @@ export async function cacheVideoForOfflinePlayback(url?: string | null): Promise
   try {
     const cache = await caches.open(OFFLINE_VIDEO_CACHE_NAME);
     const existing = await cache.match(url);
-    if (existing) return;
+    if (existing) {
+      if (!cachedBlobUrlMap.has(url)) {
+        const existingBlob = await existing.blob();
+        if (existingBlob && existingBlob.size > 0) {
+          cachedBlobUrlMap.set(url, URL.createObjectURL(existingBlob));
+        }
+      }
+      return;
+    }
 
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 18_000);
@@ -114,6 +122,11 @@ export async function cacheVideoForOfflinePlayback(url?: string | null): Promise
   } finally {
     offlineCachingInFlight.delete(url);
   }
+}
+
+export function isVideoCachedOrCaching(url?: string | null): boolean {
+  if (!url) return false;
+  return cachedBlobUrlMap.has(url) || offlineCachingInFlight.has(url);
 }
 
 function warmCoverImage(url?: string): void {
@@ -186,8 +199,10 @@ export function isSlowNetworkConnection(): boolean {
 /**
  * TikTok-style preloading:
  * - Always warms upcoming covers.
- * - Even on slow/poor networks, warms a compact 360p clip head chunk (or full clip in background)
- *   for the immediate next video so swiping starts instantly when connectivity drops.
+ * - Matches exact playback quality tier so preloaded range requests are 100% cache hits.
+ * - On good networks, warms the next 2–3 videos in parallel with fast-start head chunks (up to 650 KB)
+ *   for instant swiping across both short and long videos.
+ * - On slow/poor networks, warms a compact 360p clip head chunk for the immediate next video.
  */
 export function warmFeedVideosBatch(
   videos: VideoPost[],
@@ -200,7 +215,7 @@ export function warmFeedVideosBatch(
   const net = getNetworkConnectionInfo();
   if (!net.online) return;
 
-  const constrainNetwork = dataSaver || net.isSlow || net.effectiveType !== '4g';
+  const constrainNetwork = Boolean(dataSaver || net.isSlow || net.saveData);
 
   const currentVideo = videos[Math.max(0, startIndex)];
   const nextVideo = videos[Math.max(0, startIndex + 1)];
@@ -213,33 +228,46 @@ export function warmFeedVideosBatch(
     warmCoverImage(getLiteImageUrl(nextVideo.mediaUrl, constrainNetwork));
   }
 
-  const coverEnd = Math.min(videos.length, startIndex + Math.min(3, count));
+  const coverEnd = Math.min(videos.length, startIndex + Math.max(2, Math.min(4, count)));
   videos
     .slice(Math.max(0, startIndex), coverEnd)
     .forEach((v) => warmCoverImage(getLiteImageUrl(v.coverUrl, constrainNetwork)));
 
-  if (
-    !nextVideo ||
-    !nextVideo.isVideoFile ||
-    !nextVideo.mediaUrl ||
-    isImageMediaUrl(nextVideo.mediaUrl)
-  ) {
-    return;
-  }
+  const preferredQuality = getPreferredVideoQuality(Boolean(dataSaver), net);
+  const prefetchVideosCount = constrainNetwork ? 1 : Math.min(3, Math.max(2, count - 1));
 
-  const preferredQuality = constrainNetwork
-    ? '360p'
-    : getPreferredVideoQuality(dataSaver, net);
-  const nextUrl = getVideoSourceForQuality(nextVideo, preferredQuality);
-  if (
-    !nextUrl ||
-    warmedMediaUrls.has(nextUrl) ||
-    inFlightMediaUrls.has(nextUrl) ||
-    brokenMediaUrls.has(nextUrl)
-  ) {
-    return;
-  }
+  for (let offset = 1; offset <= prefetchVideosCount; offset++) {
+    const targetVideo = videos[startIndex + offset];
+    if (
+      !targetVideo ||
+      !targetVideo.isVideoFile ||
+      !targetVideo.mediaUrl ||
+      isImageMediaUrl(targetVideo.mediaUrl)
+    ) {
+      continue;
+    }
 
-  const chunkBytes = constrainNetwork ? 131_071 : 262_143;
-  void warmVideoHeadChunk(nextUrl, chunkBytes);
+    const targetUrl = getVideoSourceForQuality(targetVideo, preferredQuality);
+    if (
+      !targetUrl ||
+      warmedMediaUrls.has(targetUrl) ||
+      inFlightMediaUrls.has(targetUrl) ||
+      brokenMediaUrls.has(targetUrl)
+    ) {
+      continue;
+    }
+
+    if (offset === 1 && !constrainNetwork) {
+      // Full Cache API -> blob URL gives 0ms instant swipe playback even when the server sends no-cache headers
+      void cacheVideoForOfflinePlayback(targetUrl);
+      continue;
+    }
+
+    const chunkBytes = constrainNetwork
+      ? 163_839
+      : offset === 1
+      ? 655_359
+      : 327_679;
+    void warmVideoHeadChunk(targetUrl, chunkBytes);
+  }
 }

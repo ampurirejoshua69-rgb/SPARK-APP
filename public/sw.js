@@ -102,15 +102,33 @@ self.addEventListener('push', (event) => {
       : 'SPARK';
   const body =
     typeof payload.body === 'string' ? payload.body.trim() : '';
+  const icon =
+    typeof payload.icon === 'string' && payload.icon.trim()
+      ? payload.icon.trim()
+      : NOTIFICATION_ICON;
+  const badge =
+    typeof payload.badge === 'string' && payload.badge.trim()
+      ? payload.badge.trim()
+      : '/pwa-192x192.png';
+  const tag =
+    typeof payload.tag === 'string' && payload.tag.trim()
+      ? payload.tag.trim()
+      : `spark-${Date.now()}`;
   const url = safeTargetPath(payload.url || (payload.data && payload.data.url));
+  const notifOptions = {
+    body,
+    icon,
+    badge,
+    tag,
+    renotify: true,
+    data: { url },
+  };
+  if (typeof payload.image === 'string' && payload.image.trim()) {
+    notifOptions.image = payload.image.trim();
+  }
 
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      icon: NOTIFICATION_ICON,
-      badge: NOTIFICATION_ICON,
-      data: { url },
-    })
+    self.registration.showNotification(title, notifOptions)
   );
 });
 

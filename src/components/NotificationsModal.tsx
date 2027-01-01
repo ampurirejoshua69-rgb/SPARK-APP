@@ -11,6 +11,7 @@ import {
   MessageCircle,
   MessageSquare,
   Radio,
+  Repeat2,
   Sparkles,
   UserPlus,
   Video,
@@ -59,6 +60,11 @@ export const badgeIconForType = (type: NotificationType) => {
       return {
         bg: 'bg-indigo-500',
         icon: <Video className="h-2.5 w-2.5 text-white" />,
+      };
+    case 'repost':
+      return {
+        bg: 'bg-amber-500',
+        icon: <Repeat2 className="h-2.5 w-2.5 text-white" />,
       };
     case 'message':
       return {
@@ -118,6 +124,7 @@ export const isNotificationAllowedByPrefs = (
     case 'live':
       return prefs.live !== false;
     case 'new_post':
+    case 'repost':
       return prefs.followers !== false;
     case 'payment':
       return prefs.payments !== false;
@@ -165,6 +172,8 @@ export function formatNotificationActionText(
       return 'sent you a message';
     case 'new_post':
       return 'who you follow posted a new video.';
+    case 'repost':
+      return 'reposted a video.';
     case 'live':
       return 'is live now.';
     case 'gift':

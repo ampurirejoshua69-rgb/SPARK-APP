@@ -17,6 +17,14 @@ import {
 } from 'lucide-react';
 import { SPARK_LOGO, TRENDING_SOUNDS } from '../data/seedData';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { ensureHttpsMediaUrl } from '../lib/cloudinary';
+import {
+  getCloudinaryH264FallbackUrl,
+  getCloudinaryQualityVideoUrl,
+  getNetworkConnectionInfo,
+  getPreferredVideoQuality,
+  getVideoSourceForQuality,
+} from '../lib/liteMode';
 import {
   buildVideoShareData,
   copyTextToClipboard,
@@ -51,12 +59,16 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
   const [loading, setLoading] = useState(!localMatch);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [fallbackSrc, setFallbackSrc] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
   const userExplicitMuteRef = useRef(false);
+  const manualPauseRef = useRef(false);
+  const retryCountRef = useRef(0);
+  const resumeSeekRef = useRef<number>(0);
   const mutedRef = useRef(false);
   mutedRef.current = muted;
   const { isInstalled, isIOS, install, isInstallable } = usePWAInstall();
@@ -254,6 +266,7 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
       return;
     }
     if (el.paused || el.ended) {
+      manualPauseRef.current = false;
       if (el.ended) {
         el.currentTime = typeof video.trimStartSec === 'number' && video.trimStartSec > 0 ? video.trimStartSec : 0;
       }
@@ -262,13 +275,48 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
         setMuted(false);
         soundEngine.setMuted(false);
       }
-      el.play().catch(() => {});
+      el.play().catch(() => {
+        el.muted = true;
+        setMuted(true);
+        soundEngine.setMuted(true);
+        el.play().catch(() => {});
+      });
       setPaused(false);
       syncLandingMusic(video, el, userExplicitMuteRef.current);
     } else {
+      manualPauseRef.current = true;
       el.pause();
       soundEngine.pause();
       setPaused(true);
+    }
+  };
+
+  const recoverLandingVideo = () => {
+    if (!video) return;
+    const el = videoRef.current;
+    if (el && el.currentTime > 0.25) {
+      resumeSeekRef.current = el.currentTime;
+    }
+    const candidates = [
+      getCloudinaryQualityVideoUrl(video.mediaUrl, '360p'),
+      getCloudinaryH264FallbackUrl(video.mediaUrl),
+      video.fallbackMediaUrl ? ensureHttpsMediaUrl(video.fallbackMediaUrl) : null,
+      video.mediaUrl ? ensureHttpsMediaUrl(video.mediaUrl) : null,
+    ].filter((u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx);
+    const nextCandidate = candidates[retryCountRef.current];
+    if (nextCandidate) {
+      retryCountRef.current += 1;
+      setFallbackSrc(nextCandidate);
+      return;
+    }
+    if (el && retryCountRef.current <= candidates.length) {
+      retryCountRef.current += 1;
+      try {
+        el.load();
+        el.play().catch(() => {});
+      } catch {
+        // Ignore
+      }
     }
   };
 
@@ -394,22 +442,52 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
               {video.isVideoFile ? (
                 <video
                   ref={videoRef}
-                  src={video.mediaUrl}
+                  src={
+                    fallbackSrc ||
+                    getVideoSourceForQuality(
+                      video,
+                      getPreferredVideoQuality(false, getNetworkConnectionInfo())
+                    )
+                  }
                   poster={video.coverUrl}
                   autoPlay
                   playsInline
+                  preload="auto"
                   muted={muted}
                   onLoadedMetadata={(e) => {
                     e.currentTarget.playbackRate = video.playbackRate || 1;
                     e.currentTarget.volume = Math.max(0, Math.min(1, (video.originalVolume ?? 100) / 100));
+                    if (resumeSeekRef.current > 0) {
+                      const seekTo = resumeSeekRef.current;
+                      resumeSeekRef.current = 0;
+                      try {
+                        e.currentTarget.currentTime = seekTo;
+                      } catch {
+                        // Ignore seek restore error
+                      }
+                    }
                   }}
                   onPlay={(e) => {
                     if (!paused) {
                       syncLandingMusic(video, e.currentTarget, e.currentTarget.muted || mutedRef.current);
                     }
                   }}
-                  onPause={() => {
+                  onPause={(e) => {
                     soundEngine.pause();
+                    if (!manualPauseRef.current && !paused && !e.currentTarget.ended) {
+                      const el = e.currentTarget;
+                      window.setTimeout(() => {
+                        if (!manualPauseRef.current && el.paused && !el.ended) {
+                          el.muted = true;
+                          setMuted(true);
+                          soundEngine.setMuted(true);
+                          el.play().catch(() => {});
+                        }
+                      }, 80);
+                    }
+                  }}
+                  onError={() => {
+                    recoverLandingVideo();
                   }}
                   onSeeked={(e) => {
                     const trimStart = typeof video.trimStartSec === 'number' && video.trimStartSec > 0 ? video.trimStartSec : 0;
@@ -418,6 +496,7 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
                   }}
                   onEnded={() => {
                     if (progressBarRef.current) progressBarRef.current.style.width = '100%';
+                    manualPauseRef.current = true;
                     setPaused(true);
                     soundEngine.stop();
                   }}
@@ -587,6 +666,7 @@ export const SharedVideoLanding: React.FC<SharedVideoLandingProps> = ({
                     <VerifiedBadge
                       followersCount={creator?.followersCount || 0}
                       isVerified={creator?.isVerified}
+                      badgeColor={creator?.verificationBadgeColor}
                       size="sm"
                     />
                   </div>

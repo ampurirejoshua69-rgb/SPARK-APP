@@ -360,17 +360,50 @@ function buildClientStateForUser(
     return clean;
   });
   const viewer = userId ? users.find((u) => u.id === userId) || null : null;
+  const viewerFollowingSet = new Set(viewer?.followingIds || []);
   const blockedSet = new Set(viewer?.blockedUserIds || []);
+
+  const videoLikesByCreator = new Map<string, number>();
+  for (const v of db.state.videos) {
+    const exactLikeCount = Array.isArray(v.likedByUserIds) ? v.likedByUserIds.length : Math.max(0, v.likesCount || 0);
+    videoLikesByCreator.set(v.creatorId, (videoLikesByCreator.get(v.creatorId) || 0) + exactLikeCount);
+  }
+
+  const enrichedUsers = users.map((u) => {
+    const followersCount = db.state.users.reduce(
+      (count, other) => count + (Array.isArray(other.followingIds) && other.followingIds.includes(u.id) ? 1 : 0),
+      0
+    );
+    const followingCount = Array.isArray(u.followingIds) ? u.followingIds.length : 0;
+    const totalLikes = videoLikesByCreator.get(u.id) || 0;
+    const isFollowingByMe = userId ? viewerFollowingSet.has(u.id) : false;
+    return {
+      ...u,
+      followersCount,
+      followingCount,
+      totalLikes,
+      isFollowingByMe,
+    };
+  });
 
   const videos = db.state.videos
     .filter((v) => !blockedSet.has(v.creatorId))
     .map((v) => {
-      const likedIds = v.likedByUserIds || [];
+      const likedIds = Array.isArray(v.likedByUserIds) ? v.likedByUserIds : [];
+      const exactLikeCount = likedIds.length;
+      const exactCommentCount = Array.isArray(v.comments)
+        ? v.comments.filter((c) => !c.isDeleted).length
+        : 0;
       return {
         ...v,
+        likesCount: exactLikeCount,
+        commentCount: exactCommentCount,
         likedByMe: userId ? likedIds.includes(userId) : false,
       };
     });
+
+  // Replace users array used in returned state below
+  users.splice(0, users.length, ...enrichedUsers);
 
   const stories = db.state.stories.filter(
     (s) => s.expiresAt > now && !blockedSet.has(s.creatorId)
@@ -3019,6 +3052,48 @@ async function startServer() {
     });
   });
 
+  const getOptionalUserId = (req: Request): string | null => {
+    const token = getBearerToken(req);
+    const payload = verifyToken(token);
+    return payload && payload.kind === 'user' ? payload.sub : null;
+  };
+
+  app.get('/api/videos', (req, res) => {
+    const viewerId = getOptionalUserId(req);
+    const creatorId = typeof req.query.creatorId === 'string' ? req.query.creatorId.trim() : '';
+    const items = db.state.videos
+      .filter((v) => (!creatorId ? true : v.creatorId === creatorId))
+      .map((v) => {
+        const likedIds = Array.isArray(v.likedByUserIds) ? v.likedByUserIds : [];
+        const likeCount = likedIds.length;
+        const commentCount = Array.isArray(v.comments)
+          ? v.comments.filter((c) => !c.isDeleted).length
+          : 0;
+        const isLikedByMe = viewerId ? likedIds.includes(viewerId) : false;
+        return {
+          ...v,
+          likesCount: likeCount,
+          commentCount,
+          likedByMe: isLikedByMe,
+          like_count: likeCount,
+          comment_count: commentCount,
+          is_liked_by_me: isLikedByMe,
+        };
+      });
+    res.json({ videos: items });
+  });
+
+  app.get('/api/videos/:id/comments', (req, res) => {
+    const vid = db.state.videos.find((v) => v.id === req.params.id);
+    if (!vid) {
+      res.status(404).json({ error: 'Video not found.' });
+      return;
+    }
+    const comments = Array.isArray(vid.comments) ? vid.comments : [];
+    const commentCount = comments.filter((c) => !c.isDeleted).length;
+    res.json({ comments, comment_count: commentCount, commentCount });
+  });
+
   app.post('/api/videos/:id/like', requireUser, (req: AuthedRequest, res) => {
     const userId = req.authUser!.sub;
     const vid = db.state.videos.find((v) => v.id === req.params.id);
@@ -3032,12 +3107,11 @@ async function startServer() {
     const willLike = !likedIds.has(userId);
     if (willLike) {
       likedIds.add(userId);
-      vid.likesCount += 1;
     } else {
       likedIds.delete(userId);
-      vid.likesCount = Math.max(0, vid.likesCount - 1);
     }
     vid.likedByUserIds = Array.from(likedIds);
+    vid.likesCount = vid.likedByUserIds.length;
 
     let newNotif: NotificationItem | null = null;
     if (willLike && liker && vid.creatorId !== userId) {
@@ -3065,6 +3139,8 @@ async function startServer() {
     res.json({
       likesCount: vid.likesCount,
       likedByMe: willLike,
+      like_count: vid.likesCount,
+      is_liked_by_me: willLike,
     });
   });
 
@@ -3176,9 +3252,10 @@ async function startServer() {
       sendToUsers([vid.creatorId], 'notification:new', notif);
     }
 
+    const commentCount = vid.comments.filter((c) => !c.isDeleted).length;
     saveStore(db);
-    broadcastAll('comment:added', { videoId: vid.id, comment });
-    res.json({ comment });
+    broadcastAll('comment:added', { videoId: vid.id, comment, commentCount });
+    res.json({ comment, commentCount, comment_count: commentCount });
   });
 
   app.delete(
@@ -3363,6 +3440,45 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/users/:id/profile', (req, res) => {
+    const targetId = req.params.id;
+    const viewerId = getOptionalUserId(req);
+    const target = db.state.users.find((u) => u.id === targetId);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+    const viewer = viewerId ? db.state.users.find((u) => u.id === viewerId) || null : null;
+    const followersCount = db.state.users.reduce(
+      (count, u) => count + (Array.isArray(u.followingIds) && u.followingIds.includes(targetId) ? 1 : 0),
+      0
+    );
+    const followingCount = Array.isArray(target.followingIds) ? target.followingIds.length : 0;
+    const totalLikes = db.state.videos
+      .filter((v) => v.creatorId === targetId)
+      .reduce((sum, v) => sum + (Array.isArray(v.likedByUserIds) ? v.likedByUserIds.length : 0), 0);
+    const isFollowingByMe = viewer ? (viewer.followingIds || []).includes(targetId) : false;
+
+    const clean = sanitizeUser(target);
+    if (!viewerId || viewerId !== targetId) {
+      delete clean.email;
+    }
+    res.json({
+      profile: {
+        ...clean,
+        followersCount,
+        followingCount,
+        totalLikes,
+        isFollowingByMe,
+        followers_count: followersCount,
+        following_count: followingCount,
+        total_likes: totalLikes,
+        is_following_by_me: isFollowingByMe,
+        verification_badge_color: clean.verificationBadgeColor || null,
+      },
+    });
+  });
+
   app.post('/api/users/:id/follow', requireUser, (req: AuthedRequest, res) => {
     const meId = req.authUser!.sub;
     const targetId = req.params.id;
@@ -3379,13 +3495,16 @@ async function startServer() {
     const following = me.followingIds.includes(targetId);
     me.followingIds = following
       ? me.followingIds.filter((id) => id !== targetId)
-      : [...me.followingIds, targetId];
-    target.followersCount = following
-      ? Math.max(0, target.followersCount - 1)
-      : target.followersCount + 1;
+      : Array.from(new Set([...me.followingIds, targetId]));
+    const nextFollowing = !following;
+    target.followersCount = db.state.users.reduce(
+      (count, u) => count + (Array.isArray(u.followingIds) && u.followingIds.includes(targetId) ? 1 : 0),
+      0
+    );
+    const myFollowingCount = me.followingIds.length;
 
     let notif: NotificationItem | null = null;
-    if (!following) {
+    if (nextFollowing) {
       notif = {
         id: `notif-${Date.now()}`,
         type: 'follower',
@@ -3405,6 +3524,9 @@ async function startServer() {
     res.json({
       followingIds: me.followingIds,
       targetFollowersCount: target.followersCount,
+      followers_count: target.followersCount,
+      following_count: myFollowingCount,
+      is_following_by_me: nextFollowing,
     });
   });
 

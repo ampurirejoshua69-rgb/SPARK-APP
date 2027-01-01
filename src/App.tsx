@@ -95,6 +95,7 @@ import {
   fetchActiveStatusVideosFromSupabase,
   fetchAllProfilesFromSupabase,
   fetchBlockedUserIdsFromSupabase,
+  fetchCreatorSocialStatsFromSupabase,
   fetchMyFollowingIdsFromSupabase,
   fetchNotificationPreferencesFromSupabase,
   fetchNotificationsFromSupabase,
@@ -139,6 +140,7 @@ import {
   toggleFollowUserInSupabase,
   toggleStatusVideoLikeInSupabase,
   toggleVideoCommentLikeInSupabase,
+  toggleVideoLikeInSupabase,
   unblockUserInSupabase,
   updateSupabaseBusinessMessageStatus,
   uploadMediaToSupabaseStorageWithError,
@@ -146,6 +148,16 @@ import {
   upsertMessageReactionInSupabase,
   validateVideoFileForUpload,
 } from './lib/supabase';
+import {
+  clearAllPendingSocialOps,
+  clearPendingCommentOp,
+  clearPendingFollowOp,
+  clearPendingLikeOp,
+  readPendingSocialOps,
+  upsertPendingCommentOp,
+  upsertPendingFollowOp,
+  upsertPendingLikeOp,
+} from './lib/pendingSocialOps';
 import {
   clearCachedSessionUser,
   evaluateLaunchAuthState,
@@ -255,8 +267,15 @@ import {
 import {
   enablePushNotifications,
   getPushPermission,
+  getResolvedPushPermission,
   PushPermissionState,
 } from './lib/push';
+import {
+  consumePendingNativeNotificationTarget,
+  dispatchTikTokSystemNotification,
+  getNativeNotificationPermission,
+  subscribeNativeNotificationTaps,
+} from './lib/tiktokNotifications';
 
 const MAX_INLINE_MEDIA_BYTES = 12 * 1024 * 1024;
 const LAST_ACCOUNT_HINT_KEY = 'spark_last_real_account_v1';
@@ -517,6 +536,7 @@ export default function App() {
     initialPersistentSnapRef.current.hasSignedUp
   );
   const usersRef = useRef<User[]>([]);
+  const videosRef = useRef<VideoPost[]>([]);
   const videosCountRef = useRef<number>(0);
   const backgroundUploadsRef = useRef<BackgroundUploadJob[]>([]);
   const dataSaverRef = useRef<boolean>(false);
@@ -530,8 +550,9 @@ export default function App() {
   activeThreadIdRef.current = activeThreadId;
   activeTabRef.current = activeTab;
   currentUserIdRef.current = state.currentUserId;
-  usersRef.current = state.users;
-  videosCountRef.current = state.videos.length;
+  usersRef.current = Array.isArray(state.users) ? state.users : [];
+  videosRef.current = Array.isArray(state.videos) ? state.videos : [];
+  videosCountRef.current = videosRef.current.length;
   backgroundUploadsRef.current = backgroundUploads;
 
   useEffect(() => {
@@ -546,7 +567,7 @@ export default function App() {
   useEffect(() => {
     if (authHydrating && !state.currentUserId) return;
     saveAppState(state);
-    if (state.videos.length > 0) {
+    if (Array.isArray(state.videos) && state.videos.length > 0) {
       saveCachedFeedSnapshot(state.videos);
     }
   }, [state, authHydrating]);
@@ -615,7 +636,7 @@ export default function App() {
   // Ensure any deep-linked shared video (/video/[id]) is hydrated if not yet in feed
   useEffect(() => {
     if (!deepLinkedVideoId) return;
-    if (state.videos.some((v) => v.id === deepLinkedVideoId)) return;
+    if (Array.isArray(state.videos) && state.videos.some((v) => v?.id === deepLinkedVideoId)) return;
     let cancelled = false;
     fetch(`/api/public/videos/${encodeURIComponent(deepLinkedVideoId)}`, { cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
@@ -623,16 +644,20 @@ export default function App() {
         if (cancelled || !data?.video) return;
         const fetchedVideo = data.video;
         const fetchedCreator = data.creator || null;
-        setState((prev) => ({
-          ...prev,
-          users:
-            fetchedCreator && !prev.users.some((u) => u.id === fetchedCreator.id)
-              ? [fetchedCreator, ...prev.users]
-              : prev.users,
-          videos: prev.videos.some((v) => v.id === fetchedVideo.id)
-            ? prev.videos
-            : [fetchedVideo, ...prev.videos],
-        }));
+        setState((prev) => {
+          const prevUsers = Array.isArray(prev.users) ? prev.users : [];
+          const prevVideos = Array.isArray(prev.videos) ? prev.videos : [];
+          return {
+            ...prev,
+            users:
+              fetchedCreator && !prevUsers.some((u) => u?.id === fetchedCreator.id)
+                ? [fetchedCreator, ...prevUsers]
+                : prevUsers,
+            videos: prevVideos.some((v) => v?.id === fetchedVideo.id)
+              ? prevVideos
+              : [fetchedVideo, ...prevVideos],
+          };
+        });
       })
       .catch(() => {});
     return () => {
@@ -836,7 +861,7 @@ export default function App() {
       const timeoutPromise = new Promise<{ wallet: null; error: string }>((resolve) => {
         timeoutId = window.setTimeout(() => {
           resolve({ wallet: null, error: 'Balance load timed out.' });
-        }, 7000);
+        }, 15000);
       });
       const { wallet, error } = await Promise.race([
         fetchUserWalletFromSupabase(uid),
@@ -887,6 +912,119 @@ export default function App() {
     }
   }, [refreshUserWallet]);
 
+  const flushInFlightRef = useRef(false);
+  const flushPendingSocialOpsRef = useRef<(uid?: string | null) => Promise<void>>(async () => {});
+
+  const flushPendingSocialOps = useCallback(async (uidOverride?: string | null) => {
+    const uid = uidOverride || currentUserIdRef.current;
+    if (!isSupabaseConfigured || !uid || uid === 'user-demo' || isLikelyOffline()) return;
+    if (flushInFlightRef.current) return;
+    const pending = readPendingSocialOps();
+    const likeOps = Object.values(pending.likes);
+    const followOps = Object.values(pending.follows);
+    const commentOps = pending.comments.filter((c) => c.userId === uid);
+    if (likeOps.length === 0 && followOps.length === 0 && commentOps.length === 0) return;
+
+    flushInFlightRef.current = true;
+    try {
+      for (const likeOp of likeOps) {
+        const res = await toggleVideoLikeInSupabase(likeOp.videoId, {
+          desiredLiked: likeOp.liked,
+          fallbackLikesCount: likeOp.likesCount,
+          creatorId: likeOp.creatorId,
+          category: likeOp.category,
+          hashtags: likeOp.hashtags,
+          soundId: likeOp.soundId,
+        });
+        if (res.ok) {
+          clearPendingLikeOp(likeOp.videoId);
+          setState((prev) => {
+            const nextVideos = prev.videos.map((v) =>
+              v.id === likeOp.videoId
+                ? {
+                    ...v,
+                    likedByMe: typeof res.liked === 'boolean' ? res.liked : likeOp.liked,
+                    likesCount:
+                      typeof res.likesCount === 'number'
+                        ? Math.max(res.likesCount, res.liked ? 1 : 0)
+                        : v.likesCount,
+                  }
+                : v
+            );
+            saveCachedFeedSnapshot(nextVideos);
+            return { ...prev, videos: nextVideos };
+          });
+        }
+      }
+
+      for (const followOp of followOps) {
+        const res = await toggleFollowUserInSupabase(followOp.targetUserId, followOp.following);
+        if (res.ok) {
+          clearPendingFollowOp(followOp.targetUserId);
+          setState((prev) => ({
+            ...prev,
+            users: prev.users.map((u) => {
+              if (u.id === uid) {
+                const curFollowing = Array.isArray(u.followingIds) ? u.followingIds : [];
+                return {
+                  ...u,
+                  followingIds: res.following
+                    ? Array.from(new Set([...curFollowing, followOp.targetUserId]))
+                    : curFollowing.filter((id) => id !== followOp.targetUserId),
+                };
+              }
+              if (u.id === followOp.targetUserId) {
+                return {
+                  ...u,
+                  followersCount:
+                    typeof res.followersCount === 'number' ? res.followersCount : u.followersCount,
+                  isVerified:
+                    typeof res.isVerified === 'boolean' ? res.isVerified : u.isVerified,
+                };
+              }
+              return u;
+            }),
+          }));
+        }
+      }
+
+      for (const commentOp of commentOps) {
+        const res = await createVideoCommentInSupabase({
+          id: commentOp.id,
+          videoId: commentOp.videoId,
+          userId: commentOp.userId,
+          userName: commentOp.userName,
+          userHandle: commentOp.userHandle,
+          userAvatar: commentOp.userAvatar,
+          text: commentOp.text,
+          parentId: commentOp.parentId,
+          replyToUserId: commentOp.replyToUserId,
+          replyToUsername: commentOp.replyToUsername,
+        });
+        if (res.ok && res.comment) {
+          clearPendingCommentOp(commentOp.id);
+          const savedComment = res.comment;
+          setState((prev) => ({
+            ...prev,
+            videos: prev.videos.map((v) => {
+              if (v.id !== commentOp.videoId) return v;
+              const existingComments = Array.isArray(v.comments) ? v.comments : [];
+              const hasId = existingComments.some((c) => c.id === savedComment.id);
+              const nextComments = hasId
+                ? existingComments.map((c) => (c.id === savedComment.id ? savedComment : c))
+                : [...existingComments, savedComment];
+              return { ...v, comments: nextComments };
+            }),
+          }));
+        }
+      }
+    } finally {
+      flushInFlightRef.current = false;
+    }
+  }, []);
+
+  flushPendingSocialOpsRef.current = flushPendingSocialOps;
+
   const loadRemoteVideosFromSupabase = useCallback(async (userId?: string | null) => {
     if (!isSupabaseConfigured) return;
     if (videoSyncRetryTimerRef.current !== null) {
@@ -894,6 +1032,7 @@ export default function App() {
       videoSyncRetryTimerRef.current = null;
     }
 
+    const viewerId = userId ?? currentUserIdRef.current;
     const hasCachedVideos = () =>
       videosCountRef.current > 0 || loadCachedFeedSnapshot().length > 0;
 
@@ -912,9 +1051,9 @@ export default function App() {
           });
           const result = await Promise.race([
             Promise.all([
-              fetchVideosFromSupabaseWithStatus(60),
-              userId
-                ? fetchUserVideosFromSupabase(userId, 100)
+              fetchVideosFromSupabaseWithStatus(60, undefined, viewerId),
+              viewerId
+                ? fetchUserVideosFromSupabase(viewerId, 100)
                 : Promise.resolve({ videos: [], error: null }),
             ]),
             timeoutPromise,
@@ -956,17 +1095,49 @@ export default function App() {
         const videoIds = mergedRemote.map((rv) => rv.id).filter(Boolean);
         let commentsByVideoId: Record<string, CommentItem[]> | null = null;
         try {
-          const batchRes = await fetchVideoCommentsBatchFromSupabase(videoIds, userId);
+          const batchRes = await fetchVideoCommentsBatchFromSupabase(videoIds, viewerId);
           commentsByVideoId = batchRes.error ? null : batchRes.byVideoId;
         } catch {
           commentsByVideoId = null;
         }
+        const pendingOps = readPendingSocialOps();
+        const mergeVideoComments = (vid: string, baseComments: CommentItem[]): CommentItem[] => {
+          const queued = pendingOps.comments.filter((c) => c.videoId === vid);
+          if (queued.length === 0) return baseComments;
+          const seenIds = new Set(baseComments.map((c) => c.id));
+          const merged = [...baseComments];
+          for (const q of queued) {
+            if (!seenIds.has(q.id)) {
+              seenIds.add(q.id);
+              merged.push(q.optimisticComment);
+            }
+          }
+          return merged;
+        };
+
         setState((prev) => {
           const remoteById = new Map(mergedRemote.map((rv) => [rv.id, rv]));
-          const updatedExisting = prev.videos.map((ev) => {
+          const prevVideos = Array.isArray(prev.videos) ? prev.videos : [];
+          const updatedExisting = prevVideos.map((ev) => {
             const rv = remoteById.get(ev.id);
             if (!rv) return ev;
             remoteById.delete(ev.id);
+            const pendingLike = pendingOps.likes[ev.id];
+            const resolvedLiked = pendingLike
+              ? pendingLike.liked
+              : Boolean(rv.likedByMe);
+            const resolvedLikesCount = pendingLike
+              ? Math.max(0, pendingLike.likesCount)
+              : Math.max(0, rv.likesCount || 0);
+            const baseComments = commentsByVideoId ? commentsByVideoId[ev.id] || [] : ev.comments;
+            const mergedComments = mergeVideoComments(ev.id, baseComments);
+            const dbCommentCount = commentsByVideoId
+              ? mergedComments.filter((c) => !c.isDeleted).length
+              : typeof rv.commentCount === 'number'
+              ? rv.commentCount
+              : typeof ev.commentCount === 'number'
+              ? ev.commentCount
+              : mergedComments.filter((c) => !c.isDeleted).length;
             return {
               ...ev,
               title: rv.title || ev.title,
@@ -974,15 +1145,36 @@ export default function App() {
               coverUrl: rv.coverUrl || ev.coverUrl,
               creatorId: rv.creatorId || ev.creatorId,
               createdAt: rv.createdAt || ev.createdAt,
-              likesCount: Math.max(ev.likesCount || 0, rv.likesCount || 0),
+              likedByMe: resolvedLiked,
+              likesCount: resolvedLikesCount,
               viewsCount: Math.max(ev.viewsCount || 0, rv.viewsCount || 0),
-              comments: commentsByVideoId ? commentsByVideoId[ev.id] || [] : ev.comments,
+              comments: mergedComments,
+              commentCount: Math.max(0, dbCommentCount),
             };
           });
-          const freshRemote = Array.from(remoteById.values()).map((rv) => ({
-            ...rv,
-            comments: commentsByVideoId ? commentsByVideoId[rv.id] || [] : rv.comments,
-          }));
+          const freshRemote = Array.from(remoteById.values()).map((rv) => {
+            const pendingLike = pendingOps.likes[rv.id];
+            const resolvedLiked = pendingLike
+              ? pendingLike.liked
+              : Boolean(rv.likedByMe);
+            const resolvedLikesCount = pendingLike
+              ? Math.max(0, pendingLike.likesCount)
+              : Math.max(0, rv.likesCount || 0);
+            const baseComments = commentsByVideoId ? commentsByVideoId[rv.id] || [] : rv.comments;
+            const mergedComments = mergeVideoComments(rv.id, baseComments);
+            const dbCommentCount = commentsByVideoId
+              ? mergedComments.filter((c) => !c.isDeleted).length
+              : typeof rv.commentCount === 'number'
+              ? rv.commentCount
+              : mergedComments.filter((c) => !c.isDeleted).length;
+            return {
+              ...rv,
+              likedByMe: resolvedLiked,
+              likesCount: resolvedLikesCount,
+              comments: mergedComments,
+              commentCount: Math.max(0, dbCommentCount),
+            };
+          });
           const nextVideos = [...freshRemote, ...updatedExisting];
           saveCachedFeedSnapshot(nextVideos);
           return {
@@ -1027,7 +1219,13 @@ export default function App() {
       setState((prev) => ({
         ...prev,
         videos: prev.videos.map((v) =>
-          v.id === videoId ? { ...v, comments: res.comments } : v
+          v.id === videoId
+            ? {
+                ...v,
+                comments: res.comments,
+                commentCount: res.comments.filter((c) => !c.isDeleted).length,
+              }
+            : v
         ),
       }));
       return { ok: true };
@@ -1078,6 +1276,15 @@ export default function App() {
     }
 
     if (profilesRes.profiles.length > 0 || (uid && !followingRes.error)) {
+      const pendingFollows = readPendingSocialOps().follows;
+      const applyPendingFollowOverrides = (baseIds: string[]) => {
+        const nextSet = new Set(baseIds);
+        for (const op of Object.values(pendingFollows)) {
+          if (op.following) nextSet.add(op.targetUserId);
+          else nextSet.delete(op.targetUserId);
+        }
+        return Array.from(nextSet);
+      };
       setState((prev) => {
         const profileMap = new Map(profilesRes.profiles.map((p) => [p.id!, p]));
         const nextUsers = prev.users.map((u) => {
@@ -1094,6 +1301,10 @@ export default function App() {
           } else if (u.role === 'hirer' && isGooglePhotoUrl(u.avatar)) {
             nextAvatar = '';
           }
+          const resolvedFollowingIds =
+            uid && u.id === uid && !followingRes.error
+              ? applyPendingFollowOverrides(followingRes.followingIds)
+              : u.followingIds;
           const patched: User = {
             ...u,
             ...(remote
@@ -1104,18 +1315,38 @@ export default function App() {
                   country: remote.country || u.country,
                   followersCount:
                     typeof remote.followersCount === 'number'
-                      ? remote.followersCount
+                      ? Math.max(0, remote.followersCount)
                       : u.followersCount,
+                  ...(typeof remote.followingCount === 'number'
+                    ? { followingCount: remote.followingCount }
+                    : {}),
+                  ...(typeof remote.totalLikes === 'number'
+                    ? { totalLikes: remote.totalLikes }
+                    : {}),
                   isVerified:
                     typeof remote.isVerified === 'boolean'
                       ? remote.isVerified
                       : u.isVerified,
+                  ...(remote.verificationBadgeColor
+                    ? { verificationBadgeColor: remote.verificationBadgeColor }
+                    : {}),
                 }
               : {
                   avatar: nextAvatar,
                 }),
             ...(uid && u.id === uid && !followingRes.error
-              ? { followingIds: followingRes.followingIds }
+              ? {
+                  followingIds: resolvedFollowingIds,
+                  followingCount:
+                    typeof remote?.followingCount === 'number'
+                      ? remote.followingCount
+                      : resolvedFollowingIds.length,
+                }
+              : {}),
+            ...(uid && !followingRes.error && u.id !== uid
+              ? {
+                  isFollowingByMe: applyPendingFollowOverrides(followingRes.followingIds).includes(u.id),
+                }
               : {}),
           };
           return patched;
@@ -1126,6 +1357,10 @@ export default function App() {
           const displayName = remote.name || 'SPARK User';
           const handleSlug =
             displayName.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 14) || 'user';
+          const resolvedFollowingIds =
+            uid && remote.id === uid && !followingRes.error
+              ? applyPendingFollowOverrides(followingRes.followingIds)
+              : [];
           nextUsers.push({
             id: remote.id,
             name: displayName,
@@ -1140,8 +1375,24 @@ export default function App() {
             rating: 0,
             reviewsCount: 0,
             verifiedJobsCount: 0,
-            followersCount: remote.followersCount ?? 0,
-            followingIds: uid && remote.id === uid && !followingRes.error ? followingRes.followingIds : [],
+            followersCount: Math.max(0, remote.followersCount ?? 0),
+            ...(typeof remote.followingCount === 'number'
+              ? { followingCount: remote.followingCount }
+              : uid && remote.id === uid && !followingRes.error
+              ? { followingCount: resolvedFollowingIds.length }
+              : {}),
+            ...(typeof remote.totalLikes === 'number' ? { totalLikes: remote.totalLikes } : {}),
+            ...(uid && !followingRes.error && remote.id !== uid
+              ? {
+                  isFollowingByMe: applyPendingFollowOverrides(followingRes.followingIds).includes(
+                    remote.id
+                  ),
+                }
+              : {}),
+            ...(remote.verificationBadgeColor
+              ? { verificationBadgeColor: remote.verificationBadgeColor }
+              : {}),
+            followingIds: resolvedFollowingIds,
             savedVideoIds: [],
             coins: 0,
             earnedCoins: 0,
@@ -1175,6 +1426,17 @@ export default function App() {
       console.error('[SPARK Notifications Sync]', res.error);
       return;
     }
+    const meNow = usersRef.current.find((u) => u.id === uid);
+    const blockedIds = meNow?.blockedUserIds || [];
+    const recentUnreadToPush = res.notifications
+      .filter((n) => {
+        if (!n?.id || n.read || n.actorId === uid) return false;
+        if (n.actorId && blockedIds.includes(n.actorId)) return false;
+        const ts = n.createdAt ? Date.parse(n.createdAt) : 0;
+        return ts > 0 && Date.now() - ts < 15 * 60 * 1000;
+      })
+      .slice(0, 2);
+
     setState((prev) => {
       const mergedById = new Map<string, NotificationItem>();
       for (const n of res.notifications) {
@@ -1195,21 +1457,36 @@ export default function App() {
       });
       return { ...prev, notifications: list };
     });
+
+    for (const fresh of recentUnreadToPush) {
+      void dispatchTikTokSystemNotification(fresh, {
+        users: usersRef.current,
+        followingIds: meNow?.followingIds || [],
+        videos: videosRef.current,
+        notificationPrefs: meNow?.notificationPrefs,
+      });
+    }
   }, []);
 
   // Re-fetch the signed-in user's videos, Supabase coin wallet, real follower counts, active statuses, and notifications
   useEffect(() => {
     if (!state.currentUserId || state.currentUserId === 'user-demo') return;
     const uid = state.currentUserId;
-    void loadRemoteVideosFromSupabase(uid);
+    void flushPendingSocialOpsRef.current(uid).then(() => {
+      void loadRemoteVideosFromSupabase(uid);
+      void loadSupabaseProfilesAndFollows(uid);
+    });
     void refreshUserWallet(uid);
-    void loadSupabaseProfilesAndFollows(uid);
     void loadSupabaseStatuses(uid);
     void loadSupabaseNotifications(uid);
 
     const unsubNotifications = subscribeToNotificationsRealtime(uid, {
       onInsert: (incoming) => {
         if (!incoming?.id || incoming.actorId === uid) return;
+        const meNow = usersRef.current.find((u) => u.id === uid);
+        if (incoming.actorId && meNow?.blockedUserIds?.includes(incoming.actorId)) {
+          return;
+        }
         setState((prev) => {
           const me = prev.users.find((u) => u.id === uid);
           if (incoming.actorId && me?.blockedUserIds?.includes(incoming.actorId)) {
@@ -1222,6 +1499,12 @@ export default function App() {
             ...prev,
             notifications: [incoming, ...prev.notifications],
           };
+        });
+        void dispatchTikTokSystemNotification(incoming, {
+          users: usersRef.current,
+          followingIds: meNow?.followingIds || [],
+          videos: videosRef.current,
+          notificationPrefs: meNow?.notificationPrefs,
         });
       },
       onUpdate: (updated) => {
@@ -1250,13 +1533,23 @@ export default function App() {
                   typeof remote.followersCount === 'number'
                     ? remote.followersCount
                     : u.followersCount,
+                ...(typeof remote.followingCount === 'number'
+                  ? { followingCount: remote.followingCount }
+                  : {}),
+                ...(typeof remote.totalLikes === 'number'
+                  ? { totalLikes: remote.totalLikes }
+                  : {}),
                 isVerified:
                   typeof remote.isVerified === 'boolean' ? remote.isVerified : u.isVerified,
+                ...(remote.verificationBadgeColor
+                  ? { verificationBadgeColor: remote.verificationBadgeColor }
+                  : {}),
               }
             : u
         ),
       }));
     });
+
     const unsubStatuses = subscribeToStatusVideosRealtime(() => {
       void loadSupabaseStatuses(currentUserIdRef.current);
     });
@@ -1282,6 +1575,49 @@ export default function App() {
     loadSupabaseStatuses,
     loadSupabaseNotifications,
   ]);
+
+  // Always pull fresh DB social counts whenever viewing a creator modal or own profile
+  useEffect(() => {
+    const viewerId = state.currentUserId || null;
+    const refreshTargetId = profileModalUserId || (activeTab === 'profile' ? viewerId : null);
+    if (!isSupabaseConfigured || !refreshTargetId) return;
+    let cancelled = false;
+    void fetchCreatorSocialStatsFromSupabase(refreshTargetId, viewerId).then((stats) => {
+      if (cancelled || !stats) return;
+      setState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) => {
+          if (u.id === refreshTargetId) {
+            return {
+              ...u,
+              followersCount: stats.followersCount,
+              followingCount: stats.followingCount,
+              totalLikes: stats.totalLikes,
+              isVerified:
+                typeof stats.isVerified === 'boolean' ? stats.isVerified : u.isVerified,
+              ...(stats.verificationBadgeColor
+                ? { verificationBadgeColor: stats.verificationBadgeColor }
+                : {}),
+              ...(viewerId && viewerId !== refreshTargetId
+                ? { isFollowingByMe: stats.isFollowingByMe }
+                : {}),
+            };
+          }
+          if (viewerId && u.id === viewerId && refreshTargetId !== viewerId) {
+            const curFollowing = Array.isArray(u.followingIds) ? u.followingIds : [];
+            const nextFollowingIds = stats.isFollowingByMe
+              ? Array.from(new Set([...curFollowing, refreshTargetId]))
+              : curFollowing.filter((id) => id !== refreshTargetId);
+            return { ...u, followingIds: nextFollowingIds };
+          }
+          return u;
+        }),
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [profileModalUserId, activeTab, state.currentUserId]);
 
   // Bootstrap multi-user server state, Supabase Auth session & Supabase `videos` on mount
   useEffect(() => {
@@ -1486,7 +1822,10 @@ export default function App() {
       setNetworkInfo(getNetworkConnectionInfo());
       setVideosError(null);
       videoSyncRetryAttemptRef.current = 0;
-      void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
+      void flushPendingSocialOpsRef.current(currentUserIdRef.current).then(() => {
+        void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
+        void loadSupabaseProfilesAndFollows(currentUserIdRef.current);
+      });
       if (hasSignedUpPersistentRef.current) {
         sessionRefreshAttemptRef.current = 0;
         void runBackgroundSessionSync(persistentRefreshTokenRef.current);
@@ -1499,6 +1838,7 @@ export default function App() {
     const handleVisibilityRefresh = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         setNetworkInfo(getNetworkConnectionInfo());
+        void flushPendingSocialOpsRef.current(currentUserIdRef.current);
         if (videosCountRef.current === 0 || videoSyncRetryTimerRef.current !== null) {
           void loadRemoteVideosFromSupabaseRef.current(currentUserIdRef.current);
         }
@@ -1512,6 +1852,7 @@ export default function App() {
       const nextNet = getNetworkConnectionInfo();
       setNetworkInfo(nextNet);
       if (nextNet.online) {
+        void flushPendingSocialOpsRef.current(currentUserIdRef.current);
         resumeWaitingUploadsRef();
       }
     });
@@ -2844,6 +3185,7 @@ export default function App() {
           : mapped;
         return {
           ...prev,
+          videos: Array.isArray(prev.videos) ? prev.videos : [],
           currentUserId: resolvedUser.id,
           users: existing
             ? prevUsers.map((u) => (u?.id === existing.id ? resolvedUser : u))
@@ -2851,7 +3193,10 @@ export default function App() {
         };
       });
       void refreshUserWallet(session.user.id);
-      void loadSupabaseProfilesAndFollows(session.user.id);
+      void flushPendingSocialOpsRef.current(session.user.id).then(() => {
+        void loadSupabaseProfilesAndFollows(session.user.id);
+        void loadRemoteVideosFromSupabaseRef.current(session.user.id);
+      });
       if (!isSignupPushPromptDismissed(session.user.id)) {
         const createdAtMs = session.user.created_at ? Date.parse(session.user.created_at) : 0;
         const isFreshSignup =
@@ -2878,6 +3223,7 @@ export default function App() {
     void signOutSupabaseAuth();
     void api.logout().catch(() => {});
     clearCachedSessionUser();
+    clearAllPendingSocialOps();
     setAuthToken(null);
     setAdminToken(null);
     setShowAdminDashboard(false);
@@ -3161,20 +3507,95 @@ export default function App() {
     if (!currentUser) return;
     const targetVideo = state.videos.find((v) => v.id === videoId);
     const wasLiked = Boolean(targetVideo?.likedByMe);
-    setState((prev) => ({
-      ...prev,
-      videos: prev.videos.map((v) =>
+    const prevCount = Math.max(0, targetVideo?.likesCount ?? 0);
+    const nextLiked = !wasLiked;
+    const nextLikesCount = wasLiked ? Math.max(0, prevCount - 1) : prevCount + 1;
+
+    setState((prev) => {
+      const nextVideos = prev.videos.map((v) =>
         v.id === videoId
           ? {
               ...v,
-              likedByMe: !v.likedByMe,
-              likesCount: v.likedByMe ? Math.max(0, v.likesCount - 1) : v.likesCount + 1,
+              likedByMe: nextLiked,
+              likesCount: nextLikesCount,
             }
           : v
-      ),
-    }));
+      );
+      saveCachedFeedSnapshot(nextVideos);
+      return {
+        ...prev,
+        videos: nextVideos,
+      };
+    });
+
+    upsertPendingLikeOp({
+      videoId,
+      liked: nextLiked,
+      likesCount: nextLikesCount,
+      updatedAt: Date.now(),
+      creatorId: targetVideo?.creatorId,
+      category: targetVideo?.category,
+      hashtags: targetVideo?.hashtags,
+      soundId: targetVideo?.soundId,
+    });
+
     api.post(`/api/videos/${videoId}/like`).catch(() => {});
-    if (targetVideo && !wasLiked && targetVideo.creatorId !== currentUser.id) {
+
+    void (async () => {
+      const res = await toggleVideoLikeInSupabase(videoId, {
+        desiredLiked: nextLiked,
+        fallbackLikesCount: nextLikesCount,
+        creatorId: targetVideo?.creatorId,
+        category: targetVideo?.category,
+        hashtags: targetVideo?.hashtags,
+        soundId: targetVideo?.soundId,
+      });
+      if (res.ok) {
+        clearPendingLikeOp(videoId);
+        const authoritativeLiked = typeof res.liked === 'boolean' ? res.liked : nextLiked;
+        const authoritativeCount =
+          typeof res.likesCount === 'number'
+            ? Math.max(0, res.likesCount)
+            : nextLikesCount;
+        setState((prev) => {
+          const nextVideos = prev.videos.map((v) =>
+            v.id === videoId
+              ? {
+                  ...v,
+                  likedByMe: authoritativeLiked,
+                  likesCount: authoritativeCount,
+                }
+              : v
+          );
+          saveCachedFeedSnapshot(nextVideos);
+          return {
+            ...prev,
+            videos: nextVideos,
+          };
+        });
+      } else if (!res.transient) {
+        clearPendingLikeOp(videoId);
+        setState((prev) => {
+          const nextVideos = prev.videos.map((v) =>
+            v.id === videoId
+              ? {
+                  ...v,
+                  likedByMe: wasLiked,
+                  likesCount: prevCount,
+                }
+              : v
+          );
+          saveCachedFeedSnapshot(nextVideos);
+          return {
+            ...prev,
+            videos: nextVideos,
+          };
+        });
+        reportConnectionWeak('Save like', res.error || 'Could not save like right now.');
+      }
+    })();
+
+    if (targetVideo && nextLiked && targetVideo.creatorId !== currentUser.id) {
       const actor = getActorIdentity();
       void createNotificationInSupabase({
         userId: targetVideo.creatorId,
@@ -3211,7 +3632,65 @@ export default function App() {
     }
     const targetVideo = state.videos.find((v) => v.id === videoId);
     const actor = getActorIdentity();
+    const commentId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `cmt-${crypto.randomUUID()}`
+        : `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const optimisticComment: CommentItem = {
+      id: commentId,
+      userId: currentUser.id,
+      userName: actor.actorName,
+      userHandle: currentUser.handle,
+      userAvatar: actor.actorAvatar,
+      text: cleanText,
+      createdAt: 'Just now',
+      createdAtIso: new Date().toISOString(),
+      parentId: replyOptions?.parentId || null,
+      replyToUserId: replyOptions?.replyToUserId || null,
+      replyToUsername: replyOptions?.replyToUsername || null,
+      likesCount: 0,
+      likedByMe: false,
+      isDeleted: false,
+    };
+
+    // Show the comment immediately in local state & cache snapshot so posting feels instant
+    setState((prev) => {
+      const nextVideos = prev.videos.map((v) => {
+        const comments = Array.isArray(v.comments) ? v.comments : [];
+        if (v.id !== videoId || comments.some((c) => c.id === commentId)) return v;
+        const nextComments = [...comments, optimisticComment];
+        return {
+          ...v,
+          comments: nextComments,
+          commentCount: nextComments.filter((c) => !c.isDeleted).length,
+        };
+      });
+      saveCachedFeedSnapshot(nextVideos);
+      return { ...prev, videos: nextVideos };
+    });
+
+    const pendingPayload = {
+      id: commentId,
+      videoId,
+      userId: currentUser.id,
+      userName: actor.actorName,
+      userHandle: currentUser.handle,
+      userAvatar: actor.actorAvatar,
+      text: cleanText,
+      parentId: replyOptions?.parentId || null,
+      replyToUserId: replyOptions?.replyToUserId || null,
+      replyToUsername: replyOptions?.replyToUsername || null,
+      updatedAt: Date.now(),
+      optimisticComment,
+    };
+    upsertPendingCommentOp(pendingPayload);
+
+    if (isLikelyOffline()) {
+      return { ok: true };
+    }
+
     const res = await createVideoCommentInSupabase({
+      id: commentId,
       videoId,
       userId: currentUser.id,
       userName: actor.actorName,
@@ -3223,20 +3702,42 @@ export default function App() {
       replyToUsername: replyOptions?.replyToUsername || null,
     });
     if (!res.ok || !res.comment) {
+      if (res.transient !== false) {
+        // Keep optimistic comment queued cleanly for automatic background sync
+        return { ok: true };
+      }
+      clearPendingCommentOp(commentId);
+      setState((prev) => ({
+        ...prev,
+        videos: prev.videos.map((v) =>
+          v.id === videoId
+            ? { ...v, comments: (v.comments || []).filter((c) => c.id !== commentId) }
+            : v
+        ),
+      }));
       reportConnectionWeak('Save comment', res.error);
-      return { ok: false };
+      return { ok: false, error: res.error };
     }
 
+    clearPendingCommentOp(commentId);
     const savedComment = res.comment;
-    setState((prev) => ({
-      ...prev,
-      videos: prev.videos.map((v) => {
+    setState((prev) => {
+      const nextVideos = prev.videos.map((v) => {
+        if (v.id !== videoId) return v;
         const comments = Array.isArray(v.comments) ? v.comments : [];
-        return v.id === videoId && !comments.some((c) => c.id === savedComment.id)
-          ? { ...v, comments: [...comments, savedComment] }
-          : v;
-      }),
-    }));
+        const hasId = comments.some((c) => c.id === savedComment.id);
+        const nextComments = hasId
+          ? comments.map((c) => (c.id === savedComment.id ? savedComment : c))
+          : [...comments, savedComment];
+        return {
+          ...v,
+          comments: nextComments,
+          commentCount: nextComments.filter((c) => !c.isDeleted).length,
+        };
+      });
+      saveCachedFeedSnapshot(nextVideos);
+      return { ...prev, videos: nextVideos };
+    });
 
     if (replyOptions) {
       if (replyOptions.replyToUserId && replyOptions.replyToUserId !== currentUser.id) {
@@ -3374,26 +3875,30 @@ export default function App() {
       videos: prev.videos.map((v) => {
         if (v.id !== videoId) return v;
         if (res.softDeleted) {
+          const nextComments = (Array.isArray(v.comments) ? v.comments : []).map((c) =>
+            c.id === commentId
+              ? {
+                  ...c,
+                  isDeleted: true,
+                  userName: 'Deleted',
+                  userAvatar: '',
+                  text: 'Comment deleted',
+                }
+              : c
+          );
           return {
             ...v,
-            comments: (Array.isArray(v.comments) ? v.comments : []).map((c) =>
-              c.id === commentId
-                ? {
-                    ...c,
-                    isDeleted: true,
-                    userName: 'Deleted',
-                    userAvatar: '',
-                    text: 'Comment deleted',
-                  }
-                : c
-            ),
+            comments: nextComments,
+            commentCount: nextComments.filter((c) => !c.isDeleted).length,
           };
         }
+        const nextComments = (Array.isArray(v.comments) ? v.comments : []).filter(
+          (c) => c.id !== commentId
+        );
         return {
           ...v,
-          comments: (Array.isArray(v.comments) ? v.comments : []).filter(
-            (c) => c.id !== commentId
-          ),
+          comments: nextComments,
+          commentCount: nextComments.filter((c) => !c.isDeleted).length,
         };
       }),
     }));
@@ -3637,9 +4142,58 @@ export default function App() {
 
   const handleRepostVideo = (videoId: string) => {
     if (!currentUser) return;
+    const targetVideo = state.videos.find((v) => v.id === videoId);
+    const wasReposted = Boolean(targetVideo?.repostedByIds?.includes(currentUser.id));
+
+    setState((prev) => {
+      const nextVideos = prev.videos.map((v) => {
+        if (v.id !== videoId) return v;
+        const curIds = Array.isArray(v.repostedByIds) ? v.repostedByIds : [];
+        const nextIds = wasReposted
+          ? curIds.filter((id) => id !== currentUser.id)
+          : Array.from(new Set([...curIds, currentUser.id]));
+        return { ...v, repostedByIds: nextIds };
+      });
+      saveCachedFeedSnapshot(nextVideos);
+      return { ...prev, videos: nextVideos };
+    });
+
+    if (targetVideo && !wasReposted) {
+      const actor = getActorIdentity();
+      const rawTitle = (targetVideo.caption || targetVideo.title || '').replace(/\s+/g, ' ').trim();
+      const snippet = rawTitle.length > 72 ? `${rawTitle.slice(0, 69).trimEnd()}…` : rawTitle;
+      const repostBody = snippet ? `Reposted a video about "${snippet}"` : 'Reposted a video';
+
+      if (targetVideo.creatorId && targetVideo.creatorId !== currentUser.id) {
+        void createNotificationInSupabase({
+          userId: targetVideo.creatorId,
+          actorId: actor.actorId,
+          actorName: actor.actorName,
+          actorAvatar: actor.actorAvatar,
+          type: 'repost',
+          title: actor.actorName,
+          body: repostBody,
+          entityType: 'video',
+          entityId: videoId,
+        });
+      }
+
+      void notifyFollowersInSupabase({
+        actorId: actor.actorId,
+        actorName: actor.actorName,
+        actorAvatar: actor.actorAvatar,
+        type: 'repost',
+        title: actor.actorName,
+        body: repostBody,
+        entityType: 'video',
+        entityId: videoId,
+      });
+    }
+
     api
       .post<{ video: VideoPost }>(`/api/videos/${videoId}/repost`)
       .then((res) => {
+        if (!res?.video) return;
         setState((prev) => ({
           ...prev,
           videos: prev.videos.map((v) =>
@@ -3964,6 +4518,7 @@ export default function App() {
     const wasFollowing = Boolean(
       (Array.isArray(meNow?.followingIds) ? meNow.followingIds : []).includes(creatorId)
     );
+    const nextFollowing = !wasFollowing;
 
     setState((prev) => {
       const me = prev.users.find((u) => u.id === currentUser.id);
@@ -3997,11 +4552,22 @@ export default function App() {
       };
     });
 
+    upsertPendingFollowOp({
+      targetUserId: creatorId,
+      following: nextFollowing,
+      updatedAt: Date.now(),
+    });
+
     void (async () => {
-      const res = await toggleFollowUserInSupabase(creatorId);
+      const res = await toggleFollowUserInSupabase(creatorId, nextFollowing);
       if (!res.ok) {
+        if (res.transient) {
+          // Keep optimistic follow queued for automatic sync when connection recovers
+          return;
+        }
+        clearPendingFollowOp(creatorId);
         reportConnectionWeak('Toggle follow', res.error);
-        // Revert optimistic toggle when Supabase rejects
+        // Revert optimistic toggle only on explicit non-transient rejection
         setState((prev) => ({
           ...prev,
           users: prev.users.map((u) => {
@@ -4029,16 +4595,22 @@ export default function App() {
         return;
       }
 
+      clearPendingFollowOp(creatorId);
       setState((prev) => ({
         ...prev,
         users: prev.users.map((u) => {
           if (u.id === currentUser.id) {
             const curFollowing = Array.isArray(u.followingIds) ? u.followingIds : [];
+            const nextFollowingIds = res.following
+              ? Array.from(new Set([...curFollowing, creatorId]))
+              : curFollowing.filter((id) => id !== creatorId);
             return {
               ...u,
-              followingIds: res.following
-                ? Array.from(new Set([...curFollowing, creatorId]))
-                : curFollowing.filter((id) => id !== creatorId),
+              followingIds: nextFollowingIds,
+              followingCount:
+                typeof res.followingCount === 'number'
+                  ? res.followingCount
+                  : nextFollowingIds.length,
             };
           }
           if (u.id === creatorId) {
@@ -4046,6 +4618,7 @@ export default function App() {
               ...u,
               followersCount:
                 typeof res.followersCount === 'number' ? res.followersCount : u.followersCount,
+              isFollowingByMe: Boolean(res.following),
               isVerified:
                 typeof res.isVerified === 'boolean' ? res.isVerified : u.isVerified,
             };
@@ -4773,7 +5346,7 @@ export default function App() {
 
       if (enabled) {
         const pushRes = await enablePushNotificationsForUser(currentUser.id);
-        setPushPermission(getPushPermission());
+        setPushPermission(await getResolvedPushPermission());
         if (!pushRes.ok) {
           console.error('[SPARK Push Enable]', pushRes.error);
           return { ok: true };
@@ -4781,7 +5354,7 @@ export default function App() {
         return { ok: true };
       } else {
         const pushRes = await disablePushNotificationsForUser(currentUser.id);
-        setPushPermission(getPushPermission());
+        setPushPermission(await getResolvedPushPermission());
         if (!pushRes.ok) {
           console.error('[SPARK Push Disable]', pushRes.error);
           return { ok: true };
@@ -4817,7 +5390,7 @@ export default function App() {
       const pushRes = nextMaster
         ? await enablePushNotificationsForUser(currentUser.id)
         : await disablePushNotificationsForUser(currentUser.id);
-      setPushPermission(getPushPermission());
+      setPushPermission(await getResolvedPushPermission());
       if (!pushRes.ok) {
         console.error('[SPARK Push Toggle]', pushRes.error);
         return { ok: true };
@@ -4866,7 +5439,7 @@ export default function App() {
       const entityId = String(payload.entity_id || '').trim();
       const actorId = String(payload.actor_id || '').trim();
 
-      if (!videoId && entityId && (entityType === 'video' || type === 'like' || type === 'comment' || type === 'new_post')) {
+      if (!videoId && entityId && (entityType === 'video' || type === 'like' || type === 'comment' || type === 'new_post' || type === 'repost')) {
         videoId = entityId;
         openComments =
           openComments ||
@@ -4951,7 +5524,7 @@ export default function App() {
     setPushEnabling(true);
     try {
       const res = await enablePushNotifications(supabase, currentUser.id);
-      setPushPermission(getPushPermission());
+      setPushPermission(await getResolvedPushPermission());
       if (res.ok) {
         const existingPrefs: NotificationPreferences = currentUser.notificationPrefs || {
           masterEnabled: true,
@@ -4989,10 +5562,28 @@ export default function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const syncPermission = () => setPushPermission(getPushPermission());
+    const syncPermission = () => {
+      void getResolvedPushPermission().then((perm) => setPushPermission(perm));
+    };
+    syncPermission();
     window.addEventListener('focus', syncPermission);
     return () => window.removeEventListener('focus', syncPermission);
   }, []);
+
+  useEffect(() => {
+    if (!isNativeCapacitor() || authHydrating || !currentUser || currentUser.id === 'user-demo') return;
+    if (isSignupPushPromptDismissed(currentUser.id)) return;
+    let cancelled = false;
+    void getNativeNotificationPermission().then((perm) => {
+      if (cancelled) return;
+      if (perm === 'prompt') {
+        setShowPushPrompt(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authHydrating, currentUser?.id]);
 
   const pushDeepLinkHandledRef = useRef(false);
   useEffect(() => {
@@ -5029,13 +5620,42 @@ export default function App() {
   }, [currentUser, navigateFromPushData]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleCustomPushNavigate = (event: Event) => {
+      const custom = event as CustomEvent<{ url?: string }>;
+      if (custom?.detail?.url) {
+        navigateFromPushData({ url: custom.detail.url });
+      }
+    };
+    window.addEventListener('spark:push-navigate', handleCustomPushNavigate);
+
+    let removeNativeListener = () => {};
+    if (isNativeCapacitor()) {
+      void consumePendingNativeNotificationTarget().then((pendingUrl) => {
+        if (pendingUrl) {
+          navigateFromPushData({ url: pendingUrl });
+        }
+      });
+      void subscribeNativeNotificationTaps((payload) => {
+        navigateFromPushData(payload);
+      }).then((unsub) => {
+        removeNativeListener = unsub;
+      });
+      return () => {
+        window.removeEventListener('spark:push-navigate', handleCustomPushNavigate);
+        removeNativeListener();
+      };
+    }
+
     if (
-      isNativeCapacitor() ||
       typeof navigator === 'undefined' ||
       !('serviceWorker' in navigator) ||
       typeof navigator.serviceWorker?.addEventListener !== 'function'
     ) {
-      return;
+      return () => {
+        window.removeEventListener('spark:push-navigate', handleCustomPushNavigate);
+      };
     }
     const handleSwMessage = (event: MessageEvent) => {
       const msg = event.data as { type?: string; payload?: Record<string, unknown> } | null;
@@ -5051,9 +5671,12 @@ export default function App() {
     try {
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
     } catch {
-      return;
+      return () => {
+        window.removeEventListener('spark:push-navigate', handleCustomPushNavigate);
+      };
     }
     return () => {
+      window.removeEventListener('spark:push-navigate', handleCustomPushNavigate);
       try {
         navigator.serviceWorker?.removeEventListener?.('message', handleSwMessage);
       } catch {
@@ -5409,7 +6032,7 @@ export default function App() {
         return { ok: false, stage: 'validation', error: msg, videoId: stableVideoId };
       }
 
-      console.error('[SPARK Background Upload Queued For Retry]', msg);
+      console.warn('[SPARK Background Upload Queued For Retry]', msg);
       handleAnalyticsEvent('upload_fail');
       return queueWaitingForNetwork(
         extra?.resumeFile || resumeCheckpoint?.resumeFile || payload.sourceFile,
@@ -5602,11 +6225,11 @@ export default function App() {
           videoWidth: knownWidth,
           videoHeight: knownHeight,
           signal: abortController.signal,
-          onProgress: (pct) => {
-            const clamped = Math.max(8, Math.min(96, Math.round(pct)));
+          onProgress: (pct, stageLabel) => {
+            const clamped = Math.max(latestProgress, Math.min(96, Math.round(pct)));
             updateJob({
               progress: clamped,
-              stageLabel: clamped >= 100 ? 'Posted' : 'Uploading...',
+              stageLabel: clamped >= 100 ? 'Posted' : stageLabel || 'Uploading...',
             });
           },
         });
@@ -5768,13 +6391,16 @@ export default function App() {
       }
 
       const uploadActor = getActorIdentity();
+      const rawPostDesc = (finalVideo.caption || finalVideo.title || '').replace(/\s+/g, ' ').trim();
+      const postSnippet =
+        rawPostDesc.length > 72 ? `${rawPostDesc.slice(0, 69).trimEnd()}…` : rawPostDesc;
       void notifyFollowersInSupabase({
         actorId: uploaderUserId,
         actorName: uploadActor.actorName,
         actorAvatar: uploadActor.actorAvatar,
         type: 'new_post',
-        title: 'New Video',
-        body: `${uploadActor.actorName} who you follow posted a new video.`,
+        title: uploadActor.actorName,
+        body: postSnippet ? `Posted a new video: "${postSnippet}"` : 'Added a new video you might like',
         entityType: 'video',
         entityId: finalVideo.id,
       }).then((r) => {
@@ -7316,6 +7942,7 @@ export default function App() {
               <VerifiedBadge
                 followersCount={currentUser.followersCount}
                 isVerified={currentUser.isVerified}
+                badgeColor={currentUser.verificationBadgeColor}
                 size="sm"
               />
             </div>

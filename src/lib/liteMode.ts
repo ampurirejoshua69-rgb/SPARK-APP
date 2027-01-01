@@ -66,6 +66,7 @@ export function getNetworkConnectionInfo(): NetworkConnectionInfo {
     effectiveType === 'slow-2g' ||
     effectiveType === '2g' ||
     effectiveType === '3g' ||
+    (downlinkMbps !== undefined && downlinkMbps > 0 && downlinkMbps < 1.1) ||
     !online;
 
   return {
@@ -132,14 +133,13 @@ export function getPreferredVideoQuality(
   if (
     !netInfo.online ||
     netInfo.effectiveType === 'slow-2g' ||
-    netInfo.effectiveType === '2g'
+    netInfo.effectiveType === '2g' ||
+    netInfo.isSlow ||
+    liteMode
   ) {
     return '360p';
   }
-  if (liteMode) {
-    return '360p';
-  }
-  // Never request original 1080p in feed; cap at optimized w_480 delivery.
+  // Good network (4G/Wi-Fi/unknown): deliver crisp fast-start w_480 stream
   return '480p';
 }
 
@@ -178,6 +178,31 @@ export function getCloudinaryQualityVideoUrl(
 
   // Default optimized delivery (including if 'original' is passed) -> never load 1080p in feed.
   return getCloudinary480pFallbackUrl(safeUrl);
+}
+
+/**
+ * Forces universal H.264/AAC MP4 delivery from Cloudinary in case `f_auto` serves
+ * WebM/AV1/HEVC that an Android WebView or mobile browser fails to decode mid-stream.
+ */
+export function getCloudinaryH264FallbackUrl(url?: string | null): string | null {
+  if (!url || !isCloudinaryUrl(url) || !/\/video\/upload\//i.test(url)) return null;
+  const safeUrl = ensureHttpsMediaUrl(url);
+  if (/\/video\/upload\/[^/]*vc_h264/i.test(safeUrl)) return safeUrl;
+  let replaced: string;
+  if (/\/video\/upload\/[^/]*f_auto,q_auto:eco,w_(360|480),c_limit/i.test(safeUrl)) {
+    replaced = safeUrl.replace(
+      /\/video\/upload\/[^/]*f_auto,q_auto:eco,w_(360|480),c_limit/i,
+      '/video/upload/f_mp4,vc_h264,q_auto:eco,w_360,c_limit'
+    );
+  } else {
+    replaced = safeUrl.replace(
+      /\/video\/upload\//i,
+      '/video/upload/f_mp4,vc_h264,q_auto:eco,w_360,c_limit/'
+    );
+  }
+  const [base, query] = replaced.split('?');
+  const mp4Base = base.replace(/\.(webm|mov|mkv|avi|3gp|m4v|mp4)$/i, '.mp4');
+  return query ? `${mp4Base}?${query}` : mp4Base;
 }
 
 export function getCloudinaryAudioOnlyUrl(url?: string | null): string | null {

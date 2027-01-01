@@ -25,6 +25,18 @@ class SparkErrorBoundary extends React.Component<
     };
   }
 
+  private hasAutoHealed = false;
+
+  private clearCorruptFeedCache = () => {
+    try {
+      // Clear only cached feed/UI snapshots; preserve auth session in Capacitor Preferences & Supabase
+      window.localStorage.removeItem('spark_cached_feed_v1');
+      window.localStorage.removeItem('spark_app_state_v1');
+    } catch {
+      // Ignore storage errors cleanly
+    }
+  };
+
   private handleManualRetry = () => {
     this.setState((prev) => ({
       hasError: false,
@@ -34,23 +46,18 @@ class SparkErrorBoundary extends React.Component<
   };
 
   private handleResetCacheAndRetry = () => {
-    try {
-      // Clear only cached feed/UI snapshots; preserve auth session in Capacitor Preferences & Supabase
-      window.localStorage.removeItem('spark_cached_feed_v1');
-      window.localStorage.removeItem('spark_app_state_v1');
-    } catch {
-      // Ignore storage errors cleanly
-    }
+    this.clearCorruptFeedCache();
     this.handleManualRetry();
   };
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    const msg = String(error?.message || error || 'Unknown error');
     console.error('[SPARK Render Error]', error, info.componentStack);
     try {
       window.localStorage.setItem(
         LAST_CRASH_STORAGE_KEY,
         JSON.stringify({
-          message: String(error?.message || error || 'Unknown error').slice(0, 400),
+          message: msg.slice(0, 400),
           stack: String(error?.stack || '').slice(0, 800),
           componentStack: String(info?.componentStack || '').slice(0, 600),
           at: new Date().toISOString(),
@@ -58,6 +65,17 @@ class SparkErrorBoundary extends React.Component<
       );
     } catch {
       // Ignore storage errors cleanly
+    }
+
+    if (
+      !this.hasAutoHealed &&
+      /reading '(videos|users|map|filter|some|find)'/i.test(msg)
+    ) {
+      this.hasAutoHealed = true;
+      this.clearCorruptFeedCache();
+      window.setTimeout(() => {
+        this.handleManualRetry();
+      }, 60);
     }
   }
 

@@ -61,12 +61,13 @@ export function showNetworkStatusToast(_message: string): void {
 export function reportConnectionWeak(
   context: string,
   rawError?: unknown,
-  _options?: { silent?: boolean; message?: string }
+  options?: { silent?: boolean; message?: string }
 ): void {
+  const logger = options?.silent ? console.warn : console.error;
   if (rawError !== undefined) {
-    console.error(`[SPARK] ${context}:`, rawError);
+    logger(`[SPARK] ${context}:`, rawError);
   } else {
-    console.error(`[SPARK] ${context}`);
+    logger(`[SPARK] ${context}`);
   }
 }
 

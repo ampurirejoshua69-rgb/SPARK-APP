@@ -555,11 +555,20 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   );
   const myCreatedVideos = uniqueProfileVideos.filter((v) => v.creatorId === currentUser.id);
   const totalViews = myCreatedVideos.reduce((s, v) => s + (v.viewsCount || 0), 0);
-  const totalLikes = myCreatedVideos.reduce((s, v) => s + (v.likesCount ?? 0), 0);
+  const totalLikes =
+    typeof currentUser.totalLikes === 'number'
+      ? currentUser.totalLikes
+      : myCreatedVideos.reduce((s, v) => s + (v.likesCount ?? 0), 0);
   const totalWatchSec = myCreatedVideos.reduce((s, v) => s + (v.watchTimeSec || 0), 0);
   const totalCompletions = myCreatedVideos.reduce((s, v) => s + (v.completionsCount || 0), 0);
   const totalComments = myCreatedVideos.reduce(
-    (s, v) => s + (Array.isArray(v.comments) ? v.comments.length : 0),
+    (s, v) =>
+      s +
+      (typeof v.commentCount === 'number'
+        ? v.commentCount
+        : Array.isArray(v.comments)
+        ? v.comments.filter((c) => !c.isDeleted).length
+        : 0),
     0
   );
   const totalShares = myCreatedVideos.reduce((s, v) => s + (v.sharesCount || 0), 0);
@@ -910,6 +919,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <VerifiedBadge
                   followersCount={currentUser.followersCount}
                   isVerified={currentUser.isVerified}
+                  badgeColor={currentUser.verificationBadgeColor}
                   size="md"
                 />
               </div>
@@ -945,12 +955,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 className="inline-flex items-baseline rounded-lg px-1.5 py-0.5 -mx-1.5 hover:bg-zinc-900 transition-colors"
               >
                 <span className="font-mono text-base font-bold text-white tabular-nums">
-                  {allUsers.length > 0 ? followedUsersList.length : myFollowingIds.length}
+                  {typeof currentUser.followingCount === 'number'
+                    ? currentUser.followingCount.toLocaleString()
+                    : allUsers.length > 0
+                    ? followedUsersList.length
+                    : myFollowingIds.length}
                 </span>
                 <span className="text-zinc-300 underline decoration-zinc-700 underline-offset-4 ml-1.5">
                   Following
                 </span>
               </button>
+              <div>
+                <span className="font-mono text-base font-bold text-white tabular-nums">
+                  {totalLikes.toLocaleString()}
+                </span>
+                <span className="text-zinc-400 ml-1.5">Likes</span>
+              </div>
               <div className="flex items-center gap-1">
                 <Star className={`h-4 w-4 ${hasRealReviews ? 'text-amber-400 fill-amber-400' : 'text-zinc-600'}`} />
                 <span className="font-mono text-sm font-bold text-white tabular-nums">
@@ -3532,6 +3552,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                           <VerifiedBadge
                             followersCount={usr.followersCount}
                             isVerified={usr.isVerified}
+                            badgeColor={usr.verificationBadgeColor}
                             size="sm"
                           />
                         </div>

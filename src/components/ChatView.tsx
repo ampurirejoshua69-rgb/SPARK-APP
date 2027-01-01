@@ -782,6 +782,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           <VerifiedBadge
                             followersCount={participant.followersCount}
                             isVerified={participant.isVerified}
+                            badgeColor={participant.verificationBadgeColor}
                             size="sm"
                           />
                         </div>
@@ -1093,6 +1094,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       <VerifiedBadge
                         followersCount={activeParticipant.followersCount}
                         isVerified={activeParticipant.isVerified}
+                        badgeColor={activeParticipant.verificationBadgeColor}
                         size="sm"
                       />
                     </div>

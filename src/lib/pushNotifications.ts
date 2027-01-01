@@ -4,6 +4,7 @@ import {
 } from './supabase';
 import { VAPID_PUBLIC_KEY } from './push';
 import { isNativeCapacitor } from './nativePlatform';
+import { requestNativeNotificationPermission } from './tiktokNotifications';
 
 const PENDING_SIGNUP_PROMPT_KEY = 'spark_pending_push_prompt_v1';
 const DISMISSED_PROMPT_PREFIX = 'spark_push_prompt_dismissed_v1:';
@@ -41,14 +42,25 @@ export function isRunningInIframe(): boolean {
 }
 
 export function getPushEnvironmentStatus(): PushEnvironmentStatus {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined' || isNativeCapacitor()) {
+  if (isNativeCapacitor()) {
+    return {
+      supported: true,
+      isIframe: false,
+      isSecureContext: true,
+      hasVapidKey: true,
+      permission: 'default',
+      reason: null,
+    };
+  }
+
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return {
       supported: false,
       isIframe: false,
       isSecureContext: false,
       hasVapidKey: false,
       permission: 'unsupported',
-      reason: 'Web push notifications are only needed in a web browser.',
+      reason: 'Notifications are unavailable in this environment.',
     };
   }
 
@@ -160,6 +172,18 @@ export async function enablePushNotificationsForUser(
 ): Promise<PushActionResult> {
   if (!userId) {
     return { ok: false, error: 'Please sign in before enabling push notifications.' };
+  }
+
+  if (isNativeCapacitor()) {
+    const nativeRes = await requestNativeNotificationPermission();
+    if (!nativeRes.granted) {
+      return {
+        ok: false,
+        permission: 'denied',
+        error: 'Allow notifications for SPARK in Android settings to receive alerts.',
+      };
+    }
+    return { ok: true, permission: 'granted' };
   }
 
   const status = getPushEnvironmentStatus();

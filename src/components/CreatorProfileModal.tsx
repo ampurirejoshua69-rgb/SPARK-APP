@@ -165,6 +165,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
               <VerifiedBadge
                 followersCount={creator.followersCount}
                 isVerified={creator.isVerified}
+                badgeColor={creator.verificationBadgeColor}
                 size="sm"
               />
             </div>
@@ -309,6 +310,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                     <VerifiedBadge
                       followersCount={creator.followersCount}
                       isVerified={creator.isVerified}
+                      badgeColor={creator.verificationBadgeColor}
                       size="sm"
                     />
                   </div>
@@ -483,6 +485,7 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                   <VerifiedBadge
                     followersCount={creator.followersCount}
                     isVerified={creator.isVerified}
+                    badgeColor={creator.verificationBadgeColor}
                     size="md"
                   />
                 </div>
@@ -502,30 +505,32 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                 )}
 
                 {/* Real Stats Only */}
-                <div className="mt-4 grid grid-cols-3 gap-4 py-3 px-4 rounded-2xl bg-zinc-900/70 border border-zinc-800/80 w-full max-w-sm">
+                <div className="mt-4 grid grid-cols-4 gap-2 py-3 px-3 rounded-2xl bg-zinc-900/70 border border-zinc-800/80 w-full max-w-sm">
                   <div>
                     <p className="font-mono text-base font-bold text-white tabular-nums">
-                      {creator.followersCount.toLocaleString()}
+                      {(creator.followersCount ?? 0).toLocaleString()}
                     </p>
                     <p className="text-[11px] text-zinc-400">Followers</p>
                   </div>
                   <div>
-                    {hasRealReviews ? (
-                      <>
-                        <p className="font-mono text-base font-bold text-white tabular-nums flex items-center justify-center gap-1">
-                          {creator.rating.toFixed(1)}
-                          <Star className="h-3.5 w-3.5 text-amber-400 fill-amber-400" />
-                        </p>
-                        <p className="text-[11px] text-zinc-400 tabular-nums">
-                          {verifiedJobs > 0 ? `${verifiedJobs} Verified Jobs` : `${creator.reviewsCount} Reviews`}
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <p className="font-mono text-sm font-bold text-zinc-400">—</p>
-                        <p className="text-[10px] text-zinc-500">No verified jobs yet</p>
-                      </>
-                    )}
+                    <p className="font-mono text-base font-bold text-white tabular-nums">
+                      {(typeof creator.followingCount === 'number'
+                        ? creator.followingCount
+                        : Array.isArray(creator.followingIds)
+                        ? creator.followingIds.length
+                        : 0
+                      ).toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-zinc-400">Following</p>
+                  </div>
+                  <div>
+                    <p className="font-mono text-base font-bold text-white tabular-nums">
+                      {(typeof creator.totalLikes === 'number'
+                        ? creator.totalLikes
+                        : creatorVideos.reduce((sum, v) => sum + (v.likesCount ?? 0), 0)
+                      ).toLocaleString()}
+                    </p>
+                    <p className="text-[11px] text-zinc-400">Likes</p>
                   </div>
                   <div>
                     <p className="font-mono text-base font-bold text-white tabular-nums">
@@ -534,6 +539,15 @@ export const CreatorProfileModal: React.FC<CreatorProfileModalProps> = ({
                     <p className="text-[11px] text-zinc-400">Videos</p>
                   </div>
                 </div>
+                {hasRealReviews && (
+                  <p className="mt-2 text-xs text-zinc-400 flex items-center justify-center gap-1 tabular-nums">
+                    <Star className="h-3.5 w-3.5 text-amber-400 fill-amber-400" />
+                    <span className="font-semibold text-white">{creator.rating.toFixed(1)}</span>
+                    <span>
+                      {verifiedJobs > 0 ? `${verifiedJobs} Verified Jobs` : `${creator.reviewsCount} Reviews`}
+                    </span>
+                  </p>
+                )}
 
                 <p className="mt-4 text-sm text-zinc-300 leading-relaxed max-w-md">{creator.bio}</p>
 

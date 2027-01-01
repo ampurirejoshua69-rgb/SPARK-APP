@@ -74,7 +74,8 @@ function buildTargetUrl(record: NotificationRecord): {
     (entityType === 'video' ||
       type === 'like' ||
       type === 'comment' ||
-      type === 'new_post')
+      type === 'new_post' ||
+      type === 'repost')
   ) {
     const params = new URLSearchParams();
     params.set('video', entityId);
@@ -131,7 +132,9 @@ function formatTikTokStyleTitle(record: NotificationRecord): string {
     case 'message':
       return `${actor} sent you a message`;
     case 'new_post':
-      return `${actor} posted a new video`;
+      return rawBody && /posted|added/i.test(rawBody) ? actor : `${actor} posted a new video`;
+    case 'repost':
+      return actor;
     case 'live':
       return `${actor} is live now`;
     case 'gift':

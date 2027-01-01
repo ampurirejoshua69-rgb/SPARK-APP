@@ -46,6 +46,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(DeviceMediaPlugin.class);
+        registerPlugin(SparkNotificationsPlugin.class);
         super.onCreate(savedInstanceState);
         try {
             final Bridge bridge = getBridge();

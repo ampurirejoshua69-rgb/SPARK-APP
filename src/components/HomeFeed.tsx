@@ -34,7 +34,6 @@ import {
   UserX,
   Search,
   Users,
-  VideoOff,
 } from 'lucide-react';
 import { CATEGORIES, LIVE_CATEGORIES, TRENDING_SOUNDS } from '../data/seedData';
 import {
@@ -71,10 +70,10 @@ import {
   getCachedVideoBlobUrlSync,
   isSlowNetworkConnection,
   lookupCachedVideoUrl,
-  markMediaUrlBroken,
   warmFeedVideosBatch,
 } from '../lib/videoPreloader';
 import {
+  getCloudinaryH264FallbackUrl,
   getCloudinaryQualityVideoUrl,
   getLiteImageUrl,
   getNetworkConnectionInfo,
@@ -279,10 +278,10 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const [cardQualityMap, setCardQualityMap] = useState<Record<string, VideoQualityTier>>({});
   const [bufferingIds, setBufferingIds] = useState<Record<string, boolean>>({});
   const [retryingIds, setRetryingIds] = useState<Record<string, boolean>>({});
-  const [unavailableIds, setUnavailableIds] = useState<Record<string, boolean>>({});
   const [retrySrcMap, setRetrySrcMap] = useState<Record<string, string>>({});
   const [cachedSrcMap, setCachedSrcMap] = useState<Record<string, string>>({});
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
+  const [activeReadyId, setActiveReadyId] = useState<string | null>(null);
   const [burstHearts, setBurstHearts] = useState<Record<string, BurstHeart[]>>({});
   const [commentVideoId, setCommentVideoId] = useState<string | null>(null);
   const [commentDraft, setCommentDraft] = useState('');
@@ -355,9 +354,17 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const abortRetryTimersRef = useRef<Record<string, number>>({});
   const bufferingTimersRef = useRef<Record<string, number>>({});
   const stallDowngradeTimersRef = useRef<Record<string, number>>({});
-  const autoSkipTimersRef = useRef<Record<string, number>>({});
   const singleTapTimersRef = useRef<Record<string, number>>({});
   const manualPauseTsRef = useRef<Record<string, number>>({});
+  const recentUnmuteAttemptTsRef = useRef<Record<string, number>>({});
+  const inFlightPlayRef = useRef<Record<string, boolean>>({});
+  const committedSrcRef = useRef<Record<string, string>>({});
+  const lastPlaybackAdvanceRef = useRef<{
+    cardId: string;
+    src: string;
+    time: number;
+    stalledMs: number;
+  } | null>(null);
   const scrollSettleTimerRef = useRef<number | null>(null);
   const lastScrollTimeRef = useRef<number>(0);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -395,6 +402,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     if (!videoRefSettersRef.current[id]) {
       videoRefSettersRef.current[id] = (el: HTMLVideoElement | null) => {
         videoRefs.current[id] = el;
+        if (!el) {
+          delete committedSrcRef.current[id];
+        }
       };
     }
     return videoRefSettersRef.current[id];
@@ -814,6 +824,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     : 'original';
   const resolvedActiveSrc = resolvedActiveId
     ? retrySrcMap[resolvedActiveId] ||
+      cachedSrcMap[resolvedActiveId] ||
       (resolvedActiveVideo
         ? getVideoSourceForQuality(resolvedActiveVideo, resolvedActiveQuality)
         : '')
@@ -863,7 +874,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     scrollSettleTimerRef.current = window.setTimeout(() => {
       scrollSettleTimerRef.current = null;
       syncSettledActiveCard();
-    }, 90);
+    }, 40);
   };
 
   // Observe which video card is currently in view (keyed on stable video ID list)
@@ -913,7 +924,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     });
   }, []);
 
-  // Eagerly resolve locally cached videos for the active & next cards so they play immediately even offline
+  // Eagerly resolve locally cached videos ONLY before playback starts so background cache writes never hot-swap an active playing video
   useEffect(() => {
     const list = visibleVideosRef.current;
     if (list.length === 0) return;
@@ -925,6 +936,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     let cancelled = false;
     windowVideos.forEach((v) => {
       if (!v?.id || !v.isVideoFile || !v.mediaUrl || isImageMediaUrl(v.mediaUrl)) return;
+      const existingEl = videoRefs.current[v.id];
+      if (
+        committedSrcRef.current[v.id] ||
+        (existingEl && (!existingEl.paused || existingEl.currentTime > 0.15 || existingEl.readyState >= 2))
+      ) {
+        return;
+      }
       const tier = cardQualityMap[v.id] || getPreferredVideoQuality(dataSaver, networkInfo);
       const qSrc = getVideoSourceForQuality(v, tier);
       const c360 = getCloudinaryQualityVideoUrl(v.mediaUrl, '360p');
@@ -935,6 +953,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         raw !== qSrc ? lookupCachedVideoUrl(raw) : Promise.resolve(null),
       ]).then(([a, b, c]) => {
         if (cancelled) return;
+        const elNow = videoRefs.current[v.id];
+        if (
+          committedSrcRef.current[v.id] ||
+          (elNow && (!elNow.paused || elNow.currentTime > 0.15 || elNow.readyState >= 2))
+        ) {
+          return;
+        }
         const hit = a || b || c;
         if (hit) {
           setCachedSrcMap((prev) => (prev[v.id] === hit ? prev : { ...prev, [v.id]: hit }));
@@ -946,7 +971,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     };
   }, [resolvedActiveId, visibleVideoIdsKey, dataSaver, networkInfo, cardQualityMap]);
 
-  // Adaptive quality adjusts cleanly when network/Lite Mode changes while preserving smooth playback
+  // Adaptive quality adjusts cleanly before start or when struggling without interrupting healthy playback
   useEffect(() => {
     if (!resolvedActiveId) return;
     const preferred = getPreferredVideoQuality(dataSaver, networkInfo);
@@ -962,19 +987,15 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         original: 3,
       };
       const el = videoRefs.current[resolvedActiveId];
-      const hasStarted = Boolean(el && el.currentTime > 0.2);
-      // Upgrade if network improved to fast 4G and Lite Mode is off
+      const hasStarted = Boolean(el && (el.currentTime > 0.2 || !el.paused || el.readyState >= 2));
+      // Only upgrade quality BEFORE playback starts so smooth playback never reloads or pauses
       if (
+        !hasStarted &&
         !dataSaver &&
         networkInfo.online &&
         !networkInfo.isSlow &&
-        networkInfo.effectiveType === '4g' &&
-        (networkInfo.downlinkMbps ?? 2) >= 1.5 &&
         rank[preferred] > rank[current]
       ) {
-        if (hasStarted && el) {
-          pendingSeekTimeRef.current[resolvedActiveId] = el.currentTime;
-        }
         return { ...prev, [resolvedActiveId]: preferred };
       }
       // Step down if Lite Mode is enabled or network dropped to slow while video is struggling/not buffered
@@ -983,16 +1004,19 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         rank[preferred] < rank[current] &&
         (!hasStarted || (el && el.readyState < 3))
       ) {
-        if (hasStarted && el) {
+        if (el && el.currentTime > 0.2) {
           pendingSeekTimeRef.current[resolvedActiveId] = el.currentTime;
         }
+        delete committedSrcRef.current[resolvedActiveId];
         return { ...prev, [resolvedActiveId]: preferred };
       }
       return prev;
     });
   }, [resolvedActiveId, dataSaver, networkInfo]);
 
-  // Batch-warm initial spread & upcoming videos (in Lite Mode, warms ONLY next video thumbnail)
+  // TikTok-style two-phase preloading:
+  // Active video gets 100% of initial bandwidth; as soon as it is ready (or after a short fallback),
+  // immediately warm and cache the next 1-2 videos so swiping starts in milliseconds.
   useEffect(() => {
     const list = visibleVideosRef.current;
     if (feedTab === 'live' || list.length === 0) return;
@@ -1000,20 +1024,19 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       0,
       resolvedActiveId ? list.findIndex((v) => v.id === resolvedActiveId) : 0
     );
+    const activeCard = list[idx];
     const lowBandwidth = dataSaver || isSlowNetworkConnection();
-    warmFeedVideosBatch(list, idx, lowBandwidth ? 2 : 3, lowBandwidth);
-
-    // Also opportunistically cache the next video's compact 360p clip for offline TikTok-style playback
-    const nextVideo = list[idx + 1];
-    if (nextVideo?.isVideoFile && nextVideo.mediaUrl && !isImageMediaUrl(nextVideo.mediaUrl)) {
-      const nextCacheUrl =
-        getCloudinaryQualityVideoUrl(nextVideo.mediaUrl, '360p') ||
-        getVideoSourceForQuality(nextVideo, '360p');
-      if (nextCacheUrl && !nextCacheUrl.startsWith('blob:')) {
-        void cacheVideoForOfflinePlayback(nextCacheUrl);
-      }
-    }
-  }, [feedTab, visibleVideoIdsKey, resolvedActiveId, dataSaver]);
+    const isActiveReady =
+      Boolean(resolvedActiveId && activeReadyId === resolvedActiveId) ||
+      Boolean(activeCard && (!activeCard.isVideoFile || isImageMediaUrl(activeCard.mediaUrl)));
+    const delayMs = isActiveReady ? 0 : 1200;
+    const warmTimer = window.setTimeout(() => {
+      warmFeedVideosBatch(list, idx, lowBandwidth ? 1 : 3, lowBandwidth);
+    }, delayMs);
+    return () => {
+      window.clearTimeout(warmTimer);
+    };
+  }, [feedTab, visibleVideoIdsKey, resolvedActiveId, activeReadyId, dataSaver]);
 
   // Auto-append infinite feed cycles well before reaching bottom
   useEffect(() => {
@@ -1067,8 +1090,124 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     setBufferingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
   };
 
+  const attemptPlayVideo = (
+    cardId: string,
+    videoEl: HTMLVideoElement,
+    videoObj?: VideoPost
+  ) => {
+    const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
+    if (
+      activeNow !== cardId ||
+      isCardPaused(cardId) ||
+      Date.now() - (manualPauseTsRef.current[cardId] || 0) < 600 ||
+      modalBlockingRef.current ||
+      document.hidden
+    ) {
+      return;
+    }
+
+    const scheduleRecoveryPlay = (forceMute = false) => {
+      if (abortRetryTimersRef.current[cardId]) {
+        window.clearTimeout(abortRetryTimersRef.current[cardId]);
+      }
+      abortRetryTimersRef.current[cardId] = window.setTimeout(() => {
+        delete abortRetryTimersRef.current[cardId];
+        const elNow = videoRefs.current[cardId];
+        const currentActive = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
+        if (
+          !elNow ||
+          !elNow.paused ||
+          currentActive !== cardId ||
+          isCardPaused(cardId) ||
+          Date.now() - (manualPauseTsRef.current[cardId] || 0) < 600 ||
+          modalBlockingRef.current ||
+          document.hidden
+        ) {
+          return;
+        }
+        const shouldMute = forceMute || feedMutedRef.current;
+        if (elNow.muted && !shouldMute) {
+          recentUnmuteAttemptTsRef.current[cardId] = Date.now();
+        }
+        elNow.muted = shouldMute;
+        elNow.play().catch((retryErr) => {
+          if (retryErr?.name === 'AbortError') return;
+          elNow.muted = true;
+          feedMutedRef.current = true;
+          setFeedMuted(true);
+          soundEngine.setMuted(true);
+          elNow.play().catch(() => {});
+        });
+      }, 70);
+    };
+
+    const targetMuted = feedMutedRef.current;
+    if (videoEl.muted && !targetMuted) {
+      recentUnmuteAttemptTsRef.current[cardId] = Date.now();
+    }
+    videoEl.muted = targetMuted;
+
+    // Avoid firing overlapping play() promises (causes AbortError and spurious pauses on Android WebView)
+    if (!videoEl.paused || inFlightPlayRef.current[cardId]) {
+      return;
+    }
+
+    inFlightPlayRef.current[cardId] = true;
+    const playPromise = videoEl.play();
+    if (playPromise !== undefined) {
+      playPromise
+        .then(() => {
+          delete inFlightPlayRef.current[cardId];
+          setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+          const activeCheck = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
+          if (videoObj && activeCheck === cardId && !isCardPaused(cardId)) {
+            startOrSyncMusicForVideo(videoObj, videoEl, videoEl.muted || feedMutedRef.current);
+          }
+          onAnalyticsEventRef.current?.('playback_success', getBaseVideoId(cardId));
+        })
+        .catch((err) => {
+          delete inFlightPlayRef.current[cardId];
+          if (err?.name === 'AbortError') {
+            scheduleRecoveryPlay(false);
+            return;
+          }
+          if (!videoEl.muted) {
+            videoEl.muted = true;
+            feedMutedRef.current = true;
+            setFeedMuted(true);
+            soundEngine.setMuted(true);
+            inFlightPlayRef.current[cardId] = true;
+            videoEl
+              .play()
+              .then(() => {
+                delete inFlightPlayRef.current[cardId];
+                setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+                const activeCheck = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
+                if (videoObj && activeCheck === cardId && !isCardPaused(cardId)) {
+                  startOrSyncMusicForVideo(videoObj, videoEl, true);
+                }
+                onAnalyticsEventRef.current?.('playback_success', getBaseVideoId(cardId));
+              })
+              .catch(() => {
+                delete inFlightPlayRef.current[cardId];
+                scheduleRecoveryPlay(true);
+              });
+          } else {
+            scheduleRecoveryPlay(true);
+          }
+        });
+    } else {
+      delete inFlightPlayRef.current[cardId];
+    }
+  };
+
   const handleVideoBufferingOrStall = (cardId: string, videoObj: VideoPost) => {
-    if (activeVideoIdRef.current !== cardId || isCardPaused(cardId) || modalBlockingRef.current || document.hidden) {
+    if (
+      activeVideoIdRef.current !== cardId ||
+      isCardPaused(cardId) ||
+      modalBlockingRef.current ||
+      document.hidden
+    ) {
       return;
     }
     if (!bufferingTimersRef.current[cardId]) {
@@ -1105,22 +1244,27 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
             : curTier === '360p'
             ? '240p'
             : null;
-        if (nextLowerTier && (isCloudinaryUrl(videoObj.mediaUrl) || (nextLowerTier === '480p' && videoObj.fallbackMediaUrl))) {
-          if (elNow.currentTime > 0.2) {
+        if (
+          nextLowerTier &&
+          (isCloudinaryUrl(videoObj.mediaUrl) ||
+            (nextLowerTier === '480p' && videoObj.fallbackMediaUrl))
+        ) {
+          if (elNow.currentTime > 0.25) {
             pendingSeekTimeRef.current[cardId] = elNow.currentTime;
           }
+          delete committedSrcRef.current[cardId];
           setCardQualityMap((prev) => ({ ...prev, [cardId]: nextLowerTier }));
         } else if (elNow.paused && !modalBlockingRef.current && !document.hidden) {
-          elNow.muted = feedMutedRef.current;
-          elNow.play().catch(() => {
-            elNow.muted = true;
-            feedMutedRef.current = true;
-            setFeedMuted(true);
-            soundEngine.setMuted(true);
-            elNow.play().catch(() => {});
-          });
+          attemptPlayVideo(cardId, elNow, videoObj);
+        } else if (
+          elNow.readyState < 3 &&
+          (elNow.error || elNow.networkState === 3) &&
+          !isLikelyOffline()
+        ) {
+          // Only force-reload when the source actually errored; never abort an actively buffering MP4 download
+          triggerVideoRetry(cardId, videoObj, { fromWatchdog: true, forceMidPlayback: true });
         }
-      }, 3200);
+      }, 8000);
     }
   };
 
@@ -1130,84 +1274,87 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       window.clearTimeout(retryTimersRef.current[cardId]);
       delete retryTimersRef.current[cardId];
     }
-    if (autoSkipTimersRef.current[cardId]) {
-      window.clearTimeout(autoSkipTimersRef.current[cardId]);
-      delete autoSkipTimersRef.current[cardId];
-    }
-  };
-
-  const markCardUnavailableAndSkip = (cardId: string, rawUrl?: string) => {
-    clearCardRecoveryTimers(cardId);
-    // On poor/slow networks do not permanently blacklist the URL so it can recover when signal returns
-    if (rawUrl && !isSlowNetworkConnection() && !isLikelyOffline()) {
-      markMediaUrlBroken(rawUrl);
-    }
-    setRetryingIds((prev) => ({ ...prev, [cardId]: false }));
-    setUnavailableIds((prev) => ({ ...prev, [cardId]: true }));
-    onAnalyticsEventRef.current?.('playback_fail', getBaseVideoId(cardId));
-
-    // Auto-skip only when network appears healthy; on weak/offline stay on the card so cached media or manual swipe works
-    if (!isSlowNetworkConnection() && !isLikelyOffline()) {
-      autoSkipTimersRef.current[cardId] = window.setTimeout(() => {
-        delete autoSkipTimersRef.current[cardId];
-        if (activeVideoIdRef.current === cardId) {
-          scrollFeedBy(1);
-        }
-      }, 3000);
-    }
   };
 
   const triggerVideoRetry = (
     cardId: string,
     videoObj: VideoPost,
-    options?: { fromWatchdog?: boolean }
+    options?: { fromWatchdog?: boolean; forceMidPlayback?: boolean }
   ) => {
-    if (unavailableIds[cardId]) return;
     const rawUrl = videoObj.mediaUrl;
     if (!rawUrl || isImageMediaUrl(rawUrl)) return;
 
-    // Never tear down or reload a video that is already playing or has frames buffered.
     const existingEl = videoRefs.current[cardId];
-    if (existingEl && (!existingEl.paused || existingEl.currentTime > 0 || existingEl.readyState >= 2)) {
+    // Skip retry only if the video is genuinely playing with plenty of buffer and retry wasn't forced by error/freeze
+    if (
+      !options?.forceMidPlayback &&
+      existingEl &&
+      !existingEl.paused &&
+      existingEl.readyState >= 3 &&
+      !existingEl.error
+    ) {
       return;
+    }
+
+    // Preserve current timestamp so mid-video recovery continues from where it stopped
+    if (existingEl && existingEl.currentTime > 0.25) {
+      pendingSeekTimeRef.current[cardId] = existingEl.currentTime;
     }
 
     const activeTier =
       cardQualityMap[cardId] || getPreferredVideoQuality(dataSaver, getNetworkConnectionInfo());
     const optimizedCurrent = getVideoSourceForQuality(videoObj, activeTier);
     const optimized360Url = getCloudinaryQualityVideoUrl(rawUrl, '360p');
+    const h264FallbackUrl = getCloudinaryH264FallbackUrl(rawUrl);
 
-    // Always try local offline cache first so watched videos play immediately even with weak/no signal
-    void Promise.all([
-      lookupCachedVideoUrl(optimizedCurrent),
-      optimized360Url ? lookupCachedVideoUrl(optimized360Url) : Promise.resolve(null),
-      lookupCachedVideoUrl(ensureHttpsMediaUrl(rawUrl)),
-    ]).then(([cachedCurrent, cached360, cachedRaw]) => {
-      const hit = cachedCurrent || cached360 || cachedRaw;
-      if (hit) {
-        clearCardRecoveryTimers(cardId);
-        setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
-        setUnavailableIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
-        setCachedSrcMap((prev) => (prev[cardId] === hit ? prev : { ...prev, [cardId]: hit }));
-      }
-    });
+    const activePlayingSrc = existingEl?.currentSrc || existingEl?.src || '';
+    const failingOnBlob = activePlayingSrc.startsWith('blob:');
 
-    // If offline in browser, keep the card visible on its poster (or cached clip above) and do not auto-skip.
+    if (failingOnBlob) {
+      setCachedSrcMap((prev) => {
+        if (!prev[cardId]) return prev;
+        const next = { ...prev };
+        delete next[cardId];
+        return next;
+      });
+    } else {
+      // Try local offline cache when failing on remote URL
+      void Promise.all([
+        lookupCachedVideoUrl(optimizedCurrent),
+        optimized360Url ? lookupCachedVideoUrl(optimized360Url) : Promise.resolve(null),
+        lookupCachedVideoUrl(ensureHttpsMediaUrl(rawUrl)),
+      ]).then(([cachedCurrent, cached360, cachedRaw]) => {
+        const hit = cachedCurrent || cached360 || cachedRaw;
+        if (hit) {
+          clearCardRecoveryTimers(cardId);
+          setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+          setCachedSrcMap((prev) => (prev[cardId] === hit ? prev : { ...prev, [cardId]: hit }));
+        }
+      });
+    }
+
     if (isLikelyOffline()) {
       setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
       return;
     }
 
-    // If triggered by watchdog while the browser is still actively downloading, let it finish
-    // instead of resetting the download from byte 0 (saves data & avoids false errors on 2G/3G).
-    if (options?.fromWatchdog && existingEl && existingEl.networkState === 2) {
+    // If triggered automatically by initial buffering while actively downloading without error, wait once before resetting stream
+    if (
+      options?.fromWatchdog &&
+      !options?.forceMidPlayback &&
+      existingEl &&
+      existingEl.networkState === 2 &&
+      !existingEl.error
+    ) {
       return;
     }
 
     const attempt = (retryAttemptsRef.current[cardId] || 0) + 1;
-    const maxAttempts = isSlowNetworkConnection() ? 4 : 3;
+    const maxAttempts = isSlowNetworkConnection() ? 5 : 4;
     if (attempt > maxAttempts) {
-      markCardUnavailableAndSkip(cardId, rawUrl);
+      clearCardRecoveryTimers(cardId);
+      setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
+      onAnalyticsEventRef.current?.('playback_fail', getBaseVideoId(cardId));
       return;
     }
 
@@ -1217,10 +1364,17 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       window.clearTimeout(retryTimersRef.current[cardId]);
     }
 
-    const delayMs = attempt === 1 ? 1000 : attempt === 2 ? 1800 : 3000;
+    const delayMs = attempt === 1 ? 500 : attempt === 2 ? 1200 : 2200;
     retryTimersRef.current[cardId] = window.setTimeout(() => {
+      delete retryTimersRef.current[cardId];
       const elCheck = videoRefs.current[cardId];
-      if (elCheck && (!elCheck.paused || elCheck.currentTime > 0 || elCheck.readyState >= 2)) {
+      if (
+        !options?.forceMidPlayback &&
+        elCheck &&
+        !elCheck.paused &&
+        elCheck.readyState >= 3 &&
+        !elCheck.error
+      ) {
         setRetryingIds((prev) => (prev[cardId] ? { ...prev, [cardId]: false } : prev));
         return;
       }
@@ -1230,23 +1384,40 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         return;
       }
 
+      if (elCheck && elCheck.currentTime > 0.25) {
+        pendingSeekTimeRef.current[cardId] = elCheck.currentTime;
+      }
+      delete committedSrcRef.current[cardId];
+
       const rawSafeUrl = ensureHttpsMediaUrl(rawUrl);
       const fallbackUrl = videoObj.fallbackMediaUrl
         ? ensureHttpsMediaUrl(videoObj.fallbackMediaUrl)
         : null;
       const currentSrc =
-        cachedSrcMap[cardId] || retrySrcMap[cardId] || optimizedCurrent || rawSafeUrl;
+        retrySrcMap[cardId] || (!failingOnBlob ? cachedSrcMap[cardId] : '') || optimizedCurrent || rawSafeUrl;
       let nextSrc = currentSrc;
 
-      // Step cleanly across 360p Cloudinary -> fallbackMediaUrl -> direct HTTPS source before cache-busting
+      // Clean fallback ladder:
+      // 1) Compact 360p Cloudinary
+      // 2) Forced H.264/AAC MP4 (fixes WebM/AV1/HEVC codec stalls on Android WebView)
+      // 3) Secondary upload fallbackMediaUrl
+      // 4) Original HTTPS mediaUrl
+      // 5) Cache-busted retry URL
       if (optimized360Url && currentSrc !== optimized360Url && !currentSrc.includes('w_360')) {
         nextSrc = optimized360Url;
-      } else if (fallbackUrl && currentSrc !== fallbackUrl && attempt === 2) {
+      } else if (
+        h264FallbackUrl &&
+        currentSrc !== h264FallbackUrl &&
+        !currentSrc.includes('vc_h264')
+      ) {
+        nextSrc = h264FallbackUrl;
+      } else if (fallbackUrl && currentSrc !== fallbackUrl && attempt <= 3) {
         nextSrc = fallbackUrl;
-      } else if (rawSafeUrl && currentSrc !== rawSafeUrl && attempt === 3) {
+      } else if (rawSafeUrl && currentSrc !== rawSafeUrl && attempt <= 4) {
         nextSrc = rawSafeUrl;
       } else {
-        const baseForRetry = optimized360Url || fallbackUrl || optimizedCurrent || rawSafeUrl;
+        const baseForRetry =
+          h264FallbackUrl || optimized360Url || fallbackUrl || optimizedCurrent || rawSafeUrl;
         if (baseForRetry && !baseForRetry.startsWith('blob:') && !baseForRetry.startsWith('data:')) {
           const cleanBase = baseForRetry.replace(/([?&])_r=\d+(&?)/, (_, p1, p2) =>
             p2 ? p1 : ''
@@ -1264,17 +1435,12 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       }
 
       const el = videoRefs.current[cardId];
-      if (el && el.readyState < 2 && el.currentTime === 0) {
+      if (el && !isCardPaused(cardId) && !modalBlockingRef.current && !document.hidden) {
         try {
-          el.load();
-          el.muted = feedMutedRef.current;
-          el.play().catch(() => {
-            el.muted = true;
-            feedMutedRef.current = true;
-            setFeedMuted(true);
-            soundEngine.setMuted(true);
-            el.play().catch(() => {});
-          });
+          if (nextSrc === currentSrc) {
+            el.load();
+          }
+          attemptPlayVideo(cardId, el, videoObj);
         } catch {
           // Ignore transient retry error
         }
@@ -1282,39 +1448,106 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
     }, delayMs);
   };
 
-  // Watchdog: only recover if an active video stalls before loading initial frames for >18s
+  // Reset retry count when navigating to a card while online so a transient error recovers
+  useEffect(() => {
+    if (!resolvedActiveId || isLikelyOffline()) return;
+    retryAttemptsRef.current[resolvedActiveId] = 0;
+  }, [resolvedActiveId]);
+
+  // Continuous 2-second playback heartbeat watchdog:
+  // Catches unexpected WebView pauses, initial buffering stalls, and mid-video freezes while active.
   useEffect(() => {
     const currentId = resolvedActiveId;
     if (!currentId || feedTab === 'live' || isSplashVisible) return;
-    if (resolvedActivePaused || unavailableIds[currentId]) return;
-
-    const targetVideo = visibleVideosRef.current.find((v) => v.id === currentId);
-    if (!targetVideo || !targetVideo.isVideoFile || isImageMediaUrl(targetVideo.mediaUrl)) {
+    if (resolvedActivePaused || modalBlocking || outroVideoId === currentId) {
+      lastPlaybackAdvanceRef.current = null;
       return;
     }
 
-    const watchdog = window.setTimeout(() => {
+    const targetVideo = visibleVideosRef.current.find((v) => v.id === currentId);
+    if (!targetVideo || !targetVideo.isVideoFile || isImageMediaUrl(targetVideo.mediaUrl)) {
+      lastPlaybackAdvanceRef.current = null;
+      return;
+    }
+
+    const heartbeat = window.setInterval(() => {
+      if (modalBlockingRef.current || document.hidden || isCardPaused(currentId)) {
+        lastPlaybackAdvanceRef.current = null;
+        return;
+      }
       const el = videoRefs.current[currentId];
       if (!el) return;
-      if (el.readyState < 2 && el.currentTime === 0 && el.paused) {
-        triggerVideoRetry(currentId, targetVideo, { fromWatchdog: true });
+
+      // 1. If the browser/WebView silently paused a video that should be playing, resume immediately
+      if (el.paused) {
+        if (Date.now() - (manualPauseTsRef.current[currentId] || 0) >= 800) {
+          if (el.error) {
+            triggerVideoRetry(currentId, targetVideo, { fromWatchdog: true, forceMidPlayback: true });
+          } else {
+            attemptPlayVideo(currentId, el, targetVideo);
+          }
+        }
+        return;
       }
-    }, 18_000);
+
+      // 2. Track whether currentTime is actually advancing
+      const activeSrcNow = el.currentSrc || el.src || '';
+      const prev = lastPlaybackAdvanceRef.current;
+      const curTime = el.currentTime;
+      if (!prev || prev.cardId !== currentId || prev.src !== activeSrcNow) {
+        lastPlaybackAdvanceRef.current = {
+          cardId: currentId,
+          src: activeSrcNow,
+          time: curTime,
+          stalledMs: 0,
+        };
+        return;
+      }
+
+      if (Math.abs(curTime - prev.time) > 0.05) {
+        prev.time = curTime;
+        prev.stalledMs = 0;
+        clearCardStallTimers(currentId);
+        return;
+      }
+
+      prev.stalledMs += 2000;
+
+      // If actively downloading without error, let the buffer fill without seeking/aborting the HTTP range request
+      if (el.networkState === 2 && !el.error && prev.stalledMs < 14000) {
+        return;
+      }
+
+      // Only nudge play() gently if paused/stuck without an active download error
+      if (prev.stalledMs === 6000 && el.readyState >= 3 && !el.error) {
+        attemptPlayVideo(currentId, el, targetVideo);
+        return;
+      }
+
+      // Escalate to fallback stream / recovery only after a genuine freeze (14s while downloading, 10s otherwise)
+      const thresholdMs = el.networkState === 2 && !el.error ? 14000 : 10000;
+      if (prev.stalledMs >= thresholdMs) {
+        prev.stalledMs = 0;
+        triggerVideoRetry(currentId, targetVideo, {
+          fromWatchdog: true,
+          forceMidPlayback: true,
+        });
+      }
+    }, 2000);
 
     return () => {
-      window.clearTimeout(watchdog);
+      window.clearInterval(heartbeat);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolvedActiveId, resolvedActivePaused, feedTab, isSplashVisible, unavailableIds]);
+  }, [resolvedActiveId, resolvedActivePaused, feedTab, isSplashVisible, modalBlocking, outroVideoId]);
 
-  // Clean up retry/stall/auto-skip/scroll timers on unmount
+  // Clean up retry/stall/scroll timers on unmount
   useEffect(() => {
     return () => {
       Object.values(retryTimersRef.current).forEach((t) => window.clearTimeout(t));
       Object.values(abortRetryTimersRef.current).forEach((t) => window.clearTimeout(t));
       Object.values(bufferingTimersRef.current).forEach((t) => window.clearTimeout(t));
       Object.values(stallDowngradeTimersRef.current).forEach((t) => window.clearTimeout(t));
-      Object.values(autoSkipTimersRef.current).forEach((t) => window.clearTimeout(t));
       Object.values(singleTapTimersRef.current).forEach((t) => window.clearTimeout(t));
       if (scrollSettleTimerRef.current !== null) {
         window.clearTimeout(scrollSettleTimerRef.current);
@@ -1323,13 +1556,38 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   }, []);
 
   // Sync audio state across active video and background music; auto-unlock sound on first user gesture
-  // if browser autoplay policy temporarily required silent start.
+  // without allowing WebView autoplay policy to leave the video paused.
   useEffect(() => {
     soundEngine.setMuted(feedMuted);
     const currentId = resolvedActiveId;
     if (currentId) {
       const el = videoRefs.current[currentId];
-      if (el) el.muted = feedMuted;
+      if (el) {
+        if (el.muted && !feedMuted) {
+          recentUnmuteAttemptTsRef.current[currentId] = Date.now();
+        }
+        el.muted = feedMuted;
+        if (!feedMuted && !isCardPaused(currentId) && !modalBlockingRef.current && !document.hidden) {
+          window.setTimeout(() => {
+            const elNow = videoRefs.current[currentId];
+            if (
+              elNow &&
+              elNow.paused &&
+              activeVideoIdRef.current === currentId &&
+              !isCardPaused(currentId) &&
+              !modalBlockingRef.current &&
+              !document.hidden &&
+              Date.now() - (manualPauseTsRef.current[currentId] || 0) >= 600
+            ) {
+              elNow.muted = true;
+              feedMutedRef.current = true;
+              setFeedMuted(true);
+              soundEngine.setMuted(true);
+              elNow.play().catch(() => {});
+            }
+          }, 140);
+        }
+      }
     }
   }, [feedMuted, resolvedActiveId]);
 
@@ -1343,6 +1601,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       if (currentId) {
         const el = videoRefs.current[currentId];
         if (el) {
+          recentUnmuteAttemptTsRef.current[currentId] = Date.now();
           el.muted = false;
           if (!isCardPaused(currentId) && !modalBlockingRef.current && !document.hidden) {
             const ensurePlaying = () => {
@@ -1358,7 +1617,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
             if (el.paused) {
               ensurePlaying();
             } else {
-              window.setTimeout(ensurePlaying, 40);
+              window.setTimeout(ensurePlaying, 60);
+              window.setTimeout(ensurePlaying, 180);
             }
           }
         }
@@ -1378,7 +1638,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
   // Single centralized playback controller:
   // - Ensures ONLY ONE video plays at a time.
-  // - Never calls .play() or .load() on a video that is already playing.
+  // - Never disturbs or calls .play()/.load() on a video that is already playing.
   // - Never pauses the active video on unrelated re-renders.
   useEffect(() => {
     const currentId = resolvedActiveId;
@@ -1419,85 +1679,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       if (Math.abs(videoEl.volume - clampedVol) > 0.01) {
         videoEl.volume = clampedVol;
       }
-      videoEl.muted = feedMutedRef.current;
 
-      // Critical: if the active video is already playing, leave it undisturbed!
+      // Critical: if the active video is already playing, leave it undisturbed BEFORE mutating muted!
       if (!videoEl.paused) {
         return;
       }
 
-      const scheduleRecoveryPlay = () => {
-        if (abortRetryTimersRef.current[id]) {
-          window.clearTimeout(abortRetryTimersRef.current[id]);
-        }
-        abortRetryTimersRef.current[id] = window.setTimeout(() => {
-          delete abortRetryTimersRef.current[id];
-          const elNow = videoRefs.current[id];
-          const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
-          if (
-            !elNow ||
-            !elNow.paused ||
-            activeNow !== id ||
-            isCardPaused(id) ||
-            Date.now() - (manualPauseTsRef.current[id] || 0) < 800 ||
-            modalBlockingRef.current ||
-            document.hidden
-          ) {
-            return;
-          }
-          elNow.muted = feedMutedRef.current;
-          elNow.play().catch(() => {
-            elNow.muted = true;
-            feedMutedRef.current = true;
-            setFeedMuted(true);
-            soundEngine.setMuted(true);
-            elNow.play().catch(() => {});
-          });
-        }, 60);
-      };
-
-      const playPromise = videoEl.play();
-      if (playPromise !== undefined) {
-        playPromise
-          .then(() => {
-            setRetryingIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
-            setUnavailableIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
-            const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
-            if (targetVideo && activeNow === id && !isCardPaused(id)) {
-              startOrSyncMusicForVideo(targetVideo, videoEl, videoEl.muted || feedMutedRef.current);
-            }
-            onAnalyticsEventRef.current?.('playback_success', getBaseVideoId(id));
-          })
-          .catch((err) => {
-            // AbortError happens when paused/switched quickly while scrolling—schedule clean retry if still active!
-            if (err?.name === 'AbortError') {
-              scheduleRecoveryPlay();
-              return;
-            }
-            if (!videoEl.muted) {
-              videoEl.muted = true;
-              feedMutedRef.current = true;
-              setFeedMuted(true);
-              soundEngine.setMuted(true);
-              videoEl
-                .play()
-                .then(() => {
-                  setRetryingIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
-                  setUnavailableIds((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
-                  const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
-                  if (targetVideo && activeNow === id && !isCardPaused(id)) {
-                    startOrSyncMusicForVideo(targetVideo, videoEl, true);
-                  }
-                  onAnalyticsEventRef.current?.('playback_success', getBaseVideoId(id));
-                })
-                .catch(() => {
-                  scheduleRecoveryPlay();
-                });
-            } else {
-              scheduleRecoveryPlay();
-            }
-          });
-      }
+      attemptPlayVideo(id, videoEl, targetVideo);
     });
 
     if (!activeCard || feedTab === 'live') {
@@ -1511,8 +1699,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
       }
     } else {
       const activeVideoEl = videoRefs.current[activeCard.id] || null;
-      // For photo reels (no <video> element) or already-playing videos, start/sync music immediately.
-      // For still-loading <video> elements, onPlay / playPromise.then() starts music once play begins.
       if (!activeVideoEl || !activeVideoEl.paused) {
         startOrSyncMusicForVideo(activeCard, activeVideoEl, activeVideoEl?.muted ?? feedMutedRef.current);
       }
@@ -1688,7 +1874,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const toggleVideoPause = (videoId: string) => {
     const nextPaused = !isCardPaused(videoId);
     pausedIdsRef.current = { ...pausedIdsRef.current, [videoId]: nextPaused };
-    manualPauseTsRef.current[videoId] = Date.now();
+    manualPauseTsRef.current[videoId] = nextPaused ? Date.now() : 0;
 
     if (abortRetryTimersRef.current[videoId]) {
       window.clearTimeout(abortRetryTimersRef.current[videoId]);
@@ -1707,9 +1893,18 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         videoEl.pause();
       }
     } else if (videoEl) {
+      retryAttemptsRef.current[videoId] = 0;
+      if (videoEl.error || videoEl.networkState === 3) {
+        try {
+          videoEl.load();
+        } catch {
+          // Ignore reload error
+        }
+      }
       feedMutedRef.current = false;
       setFeedMuted(false);
       soundEngine.setMuted(false);
+      recentUnmuteAttemptTsRef.current[videoId] = Date.now();
       videoEl.muted = false;
       videoEl
         .play()
@@ -1720,9 +1915,14 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         })
         .catch(() => {
           videoEl.muted = true;
+          feedMutedRef.current = true;
           setFeedMuted(true);
           soundEngine.setMuted(true);
-          videoEl.play().catch(() => {});
+          videoEl.play().catch(() => {
+            if (targetVideo) {
+              triggerVideoRetry(videoId, targetVideo, { forceMidPlayback: true });
+            }
+          });
         });
     } else if (targetVideo && activeVideoIdRef.current === videoId) {
       feedMutedRef.current = false;
@@ -2171,6 +2371,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           <VerifiedBadge
                             followersCount={usr.followersCount}
                             isVerified={usr.isVerified}
+                            badgeColor={usr.verificationBadgeColor}
                             size="sm"
                           />
                         </div>
@@ -2297,6 +2498,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                 <VerifiedBadge
                                   followersCount={usr.followersCount}
                                   isVerified={usr.isVerified}
+                                  badgeColor={usr.verificationBadgeColor}
                                   size="sm"
                                 />
                               </div>
@@ -2569,6 +2771,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                               <VerifiedBadge
                                 followersCount={creator.followersCount}
                                 isVerified={creator.isVerified}
+                                badgeColor={creator.verificationBadgeColor}
                                 size="sm"
                               />
                             </div>
@@ -2693,15 +2896,15 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 index >= currentIndex - 1 && index <= currentIndex + (lowBandwidth ? 1 : 2);
               const shouldMountVideo = isActualVideo && isInMountWindow;
               const isPaused = pausedIds[video.id] ?? tapToPlayVideos;
-              const isRetrying = !!retryingIds[video.id];
-              const isUnavailable = !!unavailableIds[video.id];
               const activeQuality =
                 cardQualityMap[video.id] || getPreferredVideoQuality(dataSaver, networkInfo);
               const qualitySrc = getVideoSourceForQuality(video, activeQuality);
+              const committedSrc = committedSrcRef.current[video.id];
               const activeSrc =
+                retrySrcMap[video.id] ||
+                committedSrc ||
                 cachedSrcMap[video.id] ||
                 getCachedVideoBlobUrlSync(qualitySrc) ||
-                retrySrcMap[video.id] ||
                 qualitySrc;
               const needsCloudinaryPoster =
                 !video.coverUrl && isActualVideo && isCloudinaryUrl(video.mediaUrl);
@@ -2750,7 +2953,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       className="relative h-full w-full cursor-pointer select-none overflow-hidden bg-black flex items-center justify-center"
                     >
                       <div className={`${getCropFrameClass(video.cropAspect)} relative overflow-hidden flex items-center justify-center`}>
-                        {shouldMountVideo && !isUnavailable ? (
+                        {shouldMountVideo ? (
                           <video
                             ref={getVideoRefSetter(video.id)}
                             src={activeSrc}
@@ -2762,7 +2965,15 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             loop
                             muted={feedMuted}
                             playsInline
-                            preload={isActiveCard ? 'auto' : isNextCard ? 'metadata' : 'none'}
+                            preload={
+                              isActiveCard
+                                ? 'auto'
+                                : isNextCard && !lowBandwidth
+                                ? activeReadyId === resolvedActiveId
+                                  ? 'auto'
+                                  : 'metadata'
+                                : 'none'
+                            }
                             onLoadedMetadata={(e) => {
                               const seekRestore = pendingSeekTimeRef.current[video.id];
                               if (typeof seekRestore === 'number' && seekRestore > 0) {
@@ -2779,27 +2990,17 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                 !modalBlockingRef.current &&
                                 !document.hidden &&
                                 !isCardPaused(video.id) &&
-                                Date.now() - (manualPauseTsRef.current[video.id] || 0) >= 800 &&
+                                Date.now() - (manualPauseTsRef.current[video.id] || 0) >= 600 &&
                                 e.currentTarget.paused
                               ) {
-                                e.currentTarget.muted = feedMutedRef.current;
-                                e.currentTarget.play().catch((err) => {
-                                  if (err?.name === 'AbortError') return;
-                                  e.currentTarget.muted = true;
-                                  feedMutedRef.current = true;
-                                  setFeedMuted(true);
-                                  soundEngine.setMuted(true);
-                                  e.currentTarget.play().catch(() => {});
-                                });
+                                attemptPlayVideo(video.id, e.currentTarget, video);
                               }
                             }}
                             onLoadedData={(e) => {
+                              committedSrcRef.current[video.id] = activeSrc;
                               retryAttemptsRef.current[video.id] = 0;
                               clearCardRecoveryTimers(video.id);
                               setRetryingIds((prev) =>
-                                prev[video.id] ? { ...prev, [video.id]: false } : prev
-                              );
-                              setUnavailableIds((prev) =>
                                 prev[video.id] ? { ...prev, [video.id]: false } : prev
                               );
                               const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
@@ -2808,62 +3009,57 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                 !modalBlockingRef.current &&
                                 !document.hidden &&
                                 !isCardPaused(video.id) &&
-                                Date.now() - (manualPauseTsRef.current[video.id] || 0) >= 800 &&
+                                Date.now() - (manualPauseTsRef.current[video.id] || 0) >= 600 &&
                                 e.currentTarget.paused
                               ) {
-                                e.currentTarget.muted = feedMutedRef.current;
-                                e.currentTarget.play().catch((err) => {
-                                  if (err?.name === 'AbortError') return;
-                                  e.currentTarget.muted = true;
-                                  feedMutedRef.current = true;
-                                  setFeedMuted(true);
-                                  soundEngine.setMuted(true);
-                                  e.currentTarget.play().catch(() => {});
-                                });
+                                attemptPlayVideo(video.id, e.currentTarget, video);
                               }
                             }}
                             onCanPlay={(e) => {
+                              committedSrcRef.current[video.id] = activeSrc;
                               retryAttemptsRef.current[video.id] = 0;
                               clearCardRecoveryTimers(video.id);
                               onVideoReady?.();
                               setRetryingIds((prev) =>
                                 prev[video.id] ? { ...prev, [video.id]: false } : prev
                               );
-                              setUnavailableIds((prev) =>
-                                prev[video.id] ? { ...prev, [video.id]: false } : prev
-                              );
                               const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
+                              if (activeNow === video.id) {
+                                setActiveReadyId((prev) => (prev === video.id ? prev : video.id));
+                              }
                               if (
                                 activeNow === video.id &&
                                 !modalBlockingRef.current &&
                                 !document.hidden &&
                                 !isCardPaused(video.id) &&
-                                Date.now() - (manualPauseTsRef.current[video.id] || 0) >= 800 &&
+                                Date.now() - (manualPauseTsRef.current[video.id] || 0) >= 600 &&
                                 e.currentTarget.paused
                               ) {
-                                e.currentTarget.muted = feedMutedRef.current;
-                                e.currentTarget.play().catch((err) => {
-                                  if (err?.name === 'AbortError') return;
-                                  e.currentTarget.muted = true;
-                                  feedMutedRef.current = true;
-                                  setFeedMuted(true);
-                                  soundEngine.setMuted(true);
-                                  e.currentTarget.play().catch(() => {});
-                                });
+                                attemptPlayVideo(video.id, e.currentTarget, video);
                               }
                             }}
                             onPlaying={() => {
+                              committedSrcRef.current[video.id] = activeSrc;
                               retryAttemptsRef.current[video.id] = 0;
                               clearCardRecoveryTimers(video.id);
                               onVideoReady?.();
                               setRetryingIds((prev) =>
                                 prev[video.id] ? { ...prev, [video.id]: false } : prev
                               );
-                              setUnavailableIds((prev) =>
-                                prev[video.id] ? { ...prev, [video.id]: false } : prev
-                              );
-                              if (qualitySrc && !qualitySrc.startsWith('blob:')) {
-                                void cacheVideoForOfflinePlayback(qualitySrc);
+                              if (isActiveCard) {
+                                setActiveReadyId((prev) => (prev === video.id ? prev : video.id));
+                                // Immediately cache the NEXT clip at its exact playback URL once this video is playing
+                                if (!dataSaver && !isSlowNetworkConnection()) {
+                                  const nextVid = visibleVideosRef.current[currentIndex + 1];
+                                  if (nextVid?.isVideoFile && nextVid.mediaUrl && !isImageMediaUrl(nextVid.mediaUrl)) {
+                                    const nextQuality =
+                                      cardQualityMap[nextVid.id] || getPreferredVideoQuality(dataSaver, networkInfo);
+                                    const nextCacheUrl = getVideoSourceForQuality(nextVid, nextQuality);
+                                    if (nextCacheUrl && !nextCacheUrl.startsWith('blob:')) {
+                                      void cacheVideoForOfflinePlayback(nextCacheUrl);
+                                    }
+                                  }
+                                }
                               }
                             }}
                             onCanPlayThrough={() => {
@@ -2876,6 +3072,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                               handleVideoBufferingOrStall(video.id, video);
                             }}
                             onPlay={(e) => {
+                              committedSrcRef.current[video.id] = activeSrc;
                               clearCardStallTimers(video.id);
                               const activeNow = activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
                               if (activeNow === video.id && !isCardPaused(video.id)) {
@@ -2892,8 +3089,16 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                   soundEngine.pause();
                                   return;
                                 }
-                                // Browser paused spontaneously while user did NOT pause—resume immediately!
+                                // Browser/WebView paused spontaneously while user did NOT pause—resume cleanly!
                                 if (!modalBlockingRef.current && !document.hidden && !el.ended) {
+                                  const pausedAfterUnmute =
+                                    Date.now() - (recentUnmuteAttemptTsRef.current[video.id] || 0) < 700;
+                                  if (pausedAfterUnmute) {
+                                    el.muted = true;
+                                    feedMutedRef.current = true;
+                                    setFeedMuted(true);
+                                    soundEngine.setMuted(true);
+                                  }
                                   if (abortRetryTimersRef.current[video.id]) {
                                     window.clearTimeout(abortRetryTimersRef.current[video.id]);
                                   }
@@ -2906,7 +3111,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                       curEl.paused &&
                                       stillActive === video.id &&
                                       !isCardPaused(video.id) &&
-                                      Date.now() - (manualPauseTsRef.current[video.id] || 0) >= 800 &&
+                                      Date.now() - (manualPauseTsRef.current[video.id] || 0) >= 600 &&
                                       !modalBlockingRef.current &&
                                       !document.hidden
                                     ) {
@@ -2919,7 +3124,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                         curEl.play().catch(() => {});
                                       });
                                     }
-                                  }, 30);
+                                  }, 40);
                                 }
                               }
                             }}
@@ -2933,7 +3138,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                               const activeNow =
                                 activeVideoIdRef.current || visibleVideosRef.current[0]?.id;
                               if (activeNow === video.id) {
-                                triggerVideoRetry(video.id, video);
+                                triggerVideoRetry(video.id, video, { forceMidPlayback: true });
                               }
                             }}
                             onEnded={(e) => {
@@ -2964,6 +3169,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
                               const prevTime = lastVideoTimeRef.current[video.id] ?? 0;
                               lastVideoTimeRef.current[video.id] = el.currentTime;
+                              if (el.currentTime > prevTime + 0.02) {
+                                clearCardStallTimers(video.id);
+                              }
                               if (isActiveCard && prevTime > el.currentTime + 0.5) {
                                 soundEngine.syncToVideoTime(
                                   Math.max(0, el.currentTime - trimStart),
@@ -3054,32 +3262,6 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       {/* Bottom Caption Readability Scrim */}
                       <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/55 to-transparent pointer-events-none" />
 
-                      {/* Video Unavailable Overlay + Auto-Skip after 3s */}
-                      {isActualVideo && isUnavailable && (
-                        <div className="absolute inset-0 z-25 flex flex-col items-center justify-center gap-3 bg-zinc-950/90 backdrop-blur-sm px-6 text-center">
-                          <div className="h-14 w-14 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center">
-                            <VideoOff className="h-7 w-7 text-zinc-400" />
-                          </div>
-                          <div>
-                            <p className="text-sm font-bold text-white">Video unavailable</p>
-                            <p className="text-xs text-zinc-400 mt-0.5">
-                              Skipping to next video...
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              clearCardRecoveryTimers(video.id);
-                              scrollFeedBy(1);
-                            }}
-                            className="px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-bold text-white"
-                          >
-                            Next Video
-                          </button>
-                        </div>
-                      )}
-
                       {/* Manual Pause Indicator */}
                       {isPaused && (
                         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none">
@@ -3152,7 +3334,11 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       >
                         <MessageCircle className="h-[29px] w-[29px] stroke-[2] text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]" />
                         <span className="text-xs font-semibold text-white tabular-nums drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-                          {Array.isArray(video.comments) ? video.comments.length : 0}
+                          {typeof video.commentCount === 'number'
+                            ? video.commentCount
+                            : Array.isArray(video.comments)
+                            ? video.comments.filter((c) => !c.isDeleted).length
+                            : 0}
                         </span>
                       </button>
 
@@ -3306,6 +3492,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                                 <VerifiedBadge
                                   followersCount={creator.followersCount}
                                   isVerified={creator.isVerified}
+                                  badgeColor={creator.verificationBadgeColor}
                                   size="sm"
                                 />
                               </button>
@@ -3541,6 +3728,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     <VerifiedBadge
                       followersCount={commentUser?.followersCount ?? c.followersCount ?? 0}
                       isVerified={commentUser?.isVerified ?? c.isVerified}
+                      badgeColor={commentUser?.verificationBadgeColor ?? c.verificationBadgeColor}
                       size="sm"
                     />
                   )}
@@ -3885,6 +4073,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                           <VerifiedBadge
                             followersCount={creator.followersCount}
                             isVerified={creator.isVerified}
+                            badgeColor={creator.verificationBadgeColor}
                             size="sm"
                           />
                         )}

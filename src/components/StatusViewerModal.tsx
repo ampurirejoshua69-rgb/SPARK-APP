@@ -211,6 +211,7 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
                   <VerifiedBadge
                     followersCount={user.followersCount}
                     isVerified={user.isVerified}
+                    badgeColor={user.verificationBadgeColor}
                     size="sm"
                   />
                 </div>

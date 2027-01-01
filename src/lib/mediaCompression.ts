@@ -257,15 +257,35 @@ export async function trimAndCompressVideo(
 
     let rafId = 0;
     await new Promise<void>((resolve) => {
+      let finished = false;
+      let lastMediaTime = start;
+      let lastProgressAt = Date.now();
+      let hardTimer = 0;
+      let stallCheckTimer = 0;
+
+      const finishLoop = () => {
+        if (finished) return;
+        finished = true;
+        cancelAnimationFrame(rafId);
+        window.clearTimeout(hardTimer);
+        window.clearInterval(stallCheckTimer);
+        video.pause();
+        resolve();
+      };
+
       const drawFrame = () => {
+        if (finished) return false;
         hdrDrawer?.drawFrame(video, 0, 0, targetW, targetH);
         const elapsed = Math.max(0, video.currentTime - start);
+        if (Math.abs(video.currentTime - lastMediaTime) > 0.02) {
+          lastMediaTime = video.currentTime;
+          lastProgressAt = Date.now();
+        }
         const pct = Math.min(99, Math.round((elapsed / clipDuration) * 100));
         opts.onProgress?.(pct);
 
         if (video.currentTime >= end || video.ended) {
-          video.pause();
-          resolve();
+          finishLoop();
           return false;
         }
         return true;
@@ -293,11 +313,17 @@ export async function trimAndCompressVideo(
         rafId = requestAnimationFrame(renderLoop);
       }
 
-      window.setTimeout(() => {
-        cancelAnimationFrame(rafId);
-        video.pause();
-        resolve();
-      }, Math.ceil((clipDuration + 2.5) * 1000));
+      stallCheckTimer = window.setInterval(() => {
+        if (finished) return;
+        if (video.paused && !video.ended) {
+          void video.play().catch(() => {});
+        }
+        if (Date.now() - lastProgressAt > 12_000) {
+          finishLoop();
+        }
+      }, 1500);
+
+      hardTimer = window.setTimeout(finishLoop, Math.ceil((clipDuration + 6) * 1000));
     });
 
     if (recorder.state !== 'inactive') {
